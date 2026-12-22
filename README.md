@@ -26,9 +26,9 @@ deduplicated alert per new advisory to the channels you choose.
 
 Each release publishes a `linux/amd64` and `linux/arm64` image to
 `ghcr.io/mikomiel/advisory-radar`, with build provenance and an SBOM attestation.
-Replace `X.Y.Z` with a release version
-([image tags](docs/deployment.md#image-tags-updates-and-rollback)), pull the image
-and verify it:
+Replace `X.Y.Z` with a release version, pull the image and verify it. Up to
+`v0.6.0` the image tag starts with `v`
+([image tags](docs/deployment.md#image-tags-updates-and-rollback)):
 
 ```bash
 docker pull ghcr.io/mikomiel/advisory-radar:X.Y.Z
