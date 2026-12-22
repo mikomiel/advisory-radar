@@ -22,6 +22,19 @@ deduplicated alert per new advisory to the channels you choose.
 - Keeps state in one JSON document, SQLite or PostgreSQL; `/healthz` and
   `/metrics` are unauthenticated for probes and scrapers.
 
+## Install
+
+Each release publishes a `linux/amd64` and `linux/arm64` image to
+`ghcr.io/mikomiel/advisory-radar`, with build provenance and an SBOM attestation.
+Replace `X.Y.Z` with a release version
+([image tags](docs/deployment.md#image-tags-updates-and-rollback)), pull the image
+and verify it:
+
+```bash
+docker pull ghcr.io/mikomiel/advisory-radar:X.Y.Z
+gh attestation verify oci://ghcr.io/mikomiel/advisory-radar:X.Y.Z --repo mikomiel/advisory-radar
+```
+
 ## Quickstart
 
 Create the configuration directory and the login token, then start it:
@@ -40,13 +53,12 @@ so nothing is sent until you enable one. To deliver alerts, add its variable to 
 and run `docker compose up -d` again. `--wait` returns once the container reports healthy;
 if it does not, `docker compose logs advisory-radar` says why.
 
-`docker compose up -d` pulls `ghcr.io/mikomiel/advisory-radar:latest`, which the
-`v*.*.*` tag workflow publishes ([Status](#status); `0.1.0` was the first public
-release). The compose file and the Podman quadlet need an image that has the `healthcheck`
-command and a `/data` owned by the image's user, which releases up to 0.3.1 lack: use a
-later release, or build this checkout first with
+`docker compose up -d` pulls `ghcr.io/mikomiel/advisory-radar:latest`, the newest
+release ([Install](#install)). The compose file and the Podman quadlet need an image that has
+the `healthcheck` command and a `/data` owned by the image's user, which releases up to 0.3.1
+lack: use a later release, or build this checkout first with
 `docker build -t ghcr.io/mikomiel/advisory-radar:latest .`. To follow one release instead of
-`latest`, set `ADVISORY_RADAR_TAG=vX.Y.Z` in `.env`
+`latest`, set `ADVISORY_RADAR_TAG=X.Y.Z` in `.env`
 ([image tags](docs/deployment.md#image-tags-updates-and-rollback)).
 
 Open http://localhost:8080 and sign in with the token in `.env`. The compose file
@@ -116,16 +128,9 @@ vulnerabilities.
 
 ## Status
 
-`0.1.0` was the first public release. Version numbers follow SemVer. Releases
-are prepared by [Release Please](https://github.com/googleapis/release-please)
-from the conventional commits merged to `main`: merging its release pull request
-creates the `vX.Y.Z` tag, and the tag publishes a multi-arch image to
-`ghcr.io/mikomiel/advisory-radar`, with build provenance and an SBOM attestation
-bound to the pushed digest:
-
-```bash
-gh attestation verify oci://ghcr.io/mikomiel/advisory-radar:<tag> --repo mikomiel/advisory-radar
-```
+`0.1.0` was the first public release. Version numbers follow SemVer, and
+[Release Please](https://github.com/googleapis/release-please) prepares each release
+from the Conventional Commits merged to `main` ([releases](CONTRIBUTING.md#releases)).
 
 Deliberately not here yet: a per-host agent, cross-source deduplication beyond
 the watch window, and a hosted service.

@@ -5,7 +5,7 @@
 #
 # Compose reads .env twice: to fill the ${...} placeholders in this file, and, through env_file below, to pass the
 # variables into the container. Pin a release in .env instead of following the newest one:
-#   ADVISORY_RADAR_TAG=vX.Y.Z          see docs/deployment.md#image-tags-updates-and-rollback
+#   ADVISORY_RADAR_TAG=X.Y.Z           see docs/deployment.md#image-tags-updates-and-rollback
 services:
   advisory-radar:
     image: ghcr.io/mikomiel/advisory-radar:${ADVISORY_RADAR_TAG:-latest}

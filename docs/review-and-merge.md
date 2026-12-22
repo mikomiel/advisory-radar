@@ -262,47 +262,32 @@ so the limit does not apply there.
 
 ## Release tags
 
-`release-please` opens the release pull request, merging it creates the `vX.Y.Z` tag, and the tag
-starts `.github/workflows/release.yml`, which builds, pushes and signs the image. Anyone who can push
-a tag starts that job, so it checks the tag before it builds or pushes anything:
+`release-please` opens the release pull request. Merging it creates the `vX.Y.Z` tag and a draft GitHub
+Release, and the tag starts `.github/workflows/release.yml`. The workflow uses the shared release actions of
+`mikomiel/merge-guard`, which own the steps and their checks:
 
-- The tag's commit must be an ancestor of `origin/main`. The checkout fetches the whole history for
-  this, and a checkout without `origin/main` fails the job instead of skipping the check.
-- The version in the tag name must equal `[project] version` in `pyproject.toml`, which only the
-  release pull request changes. A pre-release tag such as `v1.2.0-rc1` therefore builds only when
-  `pyproject.toml` carries exactly that version.
-- `latest` moves only when the tag is the highest stable `vX.Y.Z` tag that is a release of `main`,
-  compared as versions (`v0.10.0` is above `v0.9.0`). A stable tag is a release of `main` when it passes
-  the two checks above, read at its own commit: that commit is an ancestor of `origin/main`, and the tag
-  name equals `[project] version` in `pyproject.toml` there. A stray higher tag that fails one of them (a
-  `v999.0.0` on a side commit, on a commit that carries another version, or on no commit at all) does not
-  hold `latest` back from the real releases below it. Any other tag publishes its own version tag and
-  leaves `latest` where it was. Two tags pushed within one build window can still leave `latest` on the
-  lower one; the next release moves it.
+- A tag must be exactly `vMAJOR.MINOR.PATCH`, so a pre-release tag is refused. Its commit must be on `main`,
+  its version must match `.release-please-manifest.json` and `pyproject.toml` at that commit, and the tag
+  must still be at the commit that started the run.
+- `latest` goes only to the highest tag that is a release of `main`, compared as versions. A stray higher tag
+  that is not one does not hold it back. The workflow decides this immediately before it tags the image, so a
+  slow or repeated run of an older release does not move `latest` back.
+- The image gets its tags only after it is attested and both platforms can be pulled without an account.
+- The GitHub Release is published last.
 
-These checks make a wrong tag fail instead of publish. They run inside the job, so they do not stop a
-person with write access from starting it with a tag on a commit of `main`. The build step sets
-`context: .`, so it builds the checkout that the checks read, not what the build action's own default Git
-context would read again at build time; a tag moved after the checkout cannot change what is built. Which
-commit the checkout holds is up to `actions/checkout`, and nothing in the job compares it with
-`GITHUB_SHA`, which the ancestry check names. Neither this point nor the build action's handling of a
-path context was checked against the pinned actions here. Two repository settings finish
-the control. Neither is visible in the source, and this change neither verifies nor applies either
-one; both are owner actions:
+The checks run in the workflow of the tagged commit. They make a wrong tag fail instead of publish, but they
+do not stop a person with write access. Repository settings add to them. They are not visible in the source,
+and `finalize` fails when the published release is not immutable, so immutable releases must be on.
 
-1. **A tag ruleset for `v*`.** In Settings, Rules, Rulesets, create a tag ruleset on `v*` that restricts
-   creation, update and deletion, so that only the identity that owns `RELEASE_PLEASE_TOKEN` can still
-   create such a tag. A ruleset's bypass list takes roles, teams, apps and deploy keys rather than a
-   named user, so pick the entry that covers that identity and nothing wider; these mechanics were not
-   checked here. release-please creates the tag with that token when the release pull request merges,
-   so a ruleset that also blocks that identity stops the release at the tag.
-2. **`RELEASE_PLEASE_TOKEN` in an environment restricted to `main`.** The `release-please` job reads it
-   as `secrets.RELEASE_PLEASE_TOKEN`, a plain secret, so a workflow file on any branch that a writer can
-   push can ask for it. Create a deployment environment whose deployment branches are limited to `main`,
-   move the secret there, and only then add `environment:` to that job in
-   `.github/workflows/release-please.yml`. Adding `environment:` first is wrong: GitHub creates a
-   missing environment on first reference, with no protection, so the job would keep working while
-   protecting nothing. The job carries no `environment:` today, on purpose.
+1. **A tag ruleset for `v*`.** It blocks moving and deleting `v*` tags. It does not restrict creation.
+2. **`RELEASE_PLEASE_TOKEN` in an environment restricted to `main`.** This is an owner action that this
+   source neither verifies nor applies. The `release-please` job reads the token as
+   `secrets.RELEASE_PLEASE_TOKEN`, a plain secret, so a workflow file on any branch that a writer can push
+   can ask for it. Create a deployment environment whose deployment branches are limited to `main`, move the
+   secret there, and only then add `environment:` to that job in `.github/workflows/release-please.yml`.
+   Adding `environment:` first is wrong: GitHub creates a missing environment on first reference, with no
+   protection, so the job would keep working while protecting nothing. The job carries no `environment:`
+   today, on purpose.
 
 ## CI container checks
 
