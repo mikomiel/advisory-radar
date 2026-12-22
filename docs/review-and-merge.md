@@ -4,7 +4,7 @@ This page owns the detailed merge policy. [CONTRIBUTING.md](../CONTRIBUTING.md)
 is the contributor-facing summary; the README links here instead of repeating
 the policy.
 
-`main` is protected by **four required status checks** — `ci`, `gate`, `review`
+`main` is protected by **three required status checks** — `ci`, `review`
 and `dependency-review` — all strict (require the branch to be up to date).
 `review` is not a workflow that runs tests — it is the review itself, published
 as a status:
@@ -84,7 +84,7 @@ as a status:
   an exempt one has none. **GitHub's own auto-merge is a separate switch**, and while
   repository setting `allow_auto_merge` is on, anyone
   with write access can enable it on an exempt bump and GitHub will merge once `ci`,
-  `gate`, `review` and `dependency-review` are green — no approval involved. If "a person merges every bump" is meant
+  `review` and `dependency-review` are green — no approval involved. If "a person merges every bump" is meant
   literally, turn that setting off: there is no other use for it here, because the merge
   is this repository's own workflow.
 - A green `review` means "not required" rather than "approved" in two cases: an exempt
@@ -200,10 +200,10 @@ exempt dependency update or the generated release pull request, without one bein
 and any check that is not terminal-success stops it.
 
 To enable the required checks on a copy of this repository
-(`contexts` replaces the whole list, so name all four):
+(`contexts` replaces the whole list, so name all three):
 
 ```
-echo '{"strict": true, "contexts": ["ci", "gate", "review", "dependency-review"]}' \
+echo '{"strict": true, "contexts": ["ci", "review", "dependency-review"]}' \
   | gh api -X PATCH repos/<owner>/<repo>/branches/main/protection/required_status_checks --input -
 ```
 

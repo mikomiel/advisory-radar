@@ -28,7 +28,6 @@ contribution-friendly; the rules below keep it safe for everyone.
 | Context | What it proves |
 | --- | --- |
 | `ci` | Lint, tests, the image smoke test and the secret scan passed. |
-| `gate` | The trusted default-branch workflow published the gate status. |
 | `review` | An approving review exists at this exact commit, or the pull request is one of the two exempt shapes (a Dependabot update, the generated release pull request). |
 | `dependency-review` | The change does not add a dependency with a known vulnerability. |
 
