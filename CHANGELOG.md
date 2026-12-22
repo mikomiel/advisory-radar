@@ -11,6 +11,13 @@ release decision: the `vX.Y.Z` tag it creates is what builds and publishes
 section by hand -- [CONTRIBUTING.md](CONTRIBUTING.md#releases) owns the release
 boundary.
 
+## [0.7.0](https://github.com/mikomiel/advisory-radar/compare/v0.6.0...v0.7.0) (2026-12-22)
+
+
+### Added
+
+* publish the image through the shared release actions ([#170](https://github.com/mikomiel/advisory-radar/issues/170)) ([946ce10](https://github.com/mikomiel/advisory-radar/commit/946ce10a7229a3626e72d11c50c24cbcf045570d))
+
 ## [0.6.0](https://github.com/mikomiel/advisory-radar/compare/v0.5.0...v0.6.0) (2026-11-19)
 
 
