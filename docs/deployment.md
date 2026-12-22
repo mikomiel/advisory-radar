@@ -170,24 +170,27 @@ paths are the absolute ones above and the container starts with `--user 10001:10
 
 ## Image tags, updates and rollback
 
-A release tag `vX.Y.Z` publishes `ghcr.io/mikomiel/advisory-radar:vX.Y.Z`, and a stable
-release also moves `latest`; a pre-release never does. The compose file and the quadlet in
-this repository rely on two things the image gained with them, the `healthcheck` command and
+A release tag `vX.Y.Z` publishes `ghcr.io/mikomiel/advisory-radar:X.Y.Z`, and the highest
+release also moves `latest`. Images from releases after `v0.6.0` are tagged `X.Y.Z` without
+`v`; images up to and including `v0.6.0` keep their `vX.Y.Z` tag and stay available.
+
+The compose file and the quadlet in this repository rely on two things the image gained with
+them, the `healthcheck` command and
 a `/data` owned by UID 10001. Releases up to 0.3.1 have neither, so run a later release or
 build this checkout (`docker build -t ghcr.io/mikomiel/advisory-radar:latest .`).
 
 **Pin a release.** With `latest`, any pull can change the application, so pin the tag you
 have read the notes for ([CHANGELOG.md](../CHANGELOG.md)). In Compose set
-`ADVISORY_RADAR_TAG=vX.Y.Z` in `.env`; in the quadlet set
-`Image=ghcr.io/mikomiel/advisory-radar:vX.Y.Z`. A tag can in principle be moved; to pin the
-exact bytes use the digest (`docker buildx imagetools inspect <image>:vX.Y.Z` prints it) as
+`ADVISORY_RADAR_TAG=X.Y.Z` in `.env`; in the quadlet set
+`Image=ghcr.io/mikomiel/advisory-radar:X.Y.Z`. A tag can in principle be moved; to pin the
+exact bytes use the digest (`docker buildx imagetools inspect <image>:X.Y.Z` prints it) as
 `ghcr.io/mikomiel/advisory-radar@sha256:<digest>` in the compose `image:` line or in `Image=`.
 
 **Verify a release.** Every release image carries a build provenance attestation signed by
 the release workflow. Check a tag before you first run it:
 
 ```bash
-gh attestation verify oci://ghcr.io/mikomiel/advisory-radar:vX.Y.Z --repo mikomiel/advisory-radar
+gh attestation verify oci://ghcr.io/mikomiel/advisory-radar:X.Y.Z --repo mikomiel/advisory-radar
 ```
 
 **Update.** Read the release notes, then copy the data first: stop the service and copy the
@@ -210,7 +213,7 @@ first.
 `podman auto-update` is opt-in and the quadlet does not enable it. It re-pulls the tag a unit
 names, so turning it on (`AutoUpdate=registry` and the `podman-auto-update.timer`) means
 following that tag unattended: on `latest` every stable release is applied without a review,
-and on a pinned `vX.Y.Z` it changes nothing. Enable it only for a tag policy you have
+and on a pinned `X.Y.Z` it changes nothing. Enable it only for a tag policy you have
 chosen on purpose.
 
 ## Exposing the web UI

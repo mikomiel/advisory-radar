@@ -2,8 +2,8 @@
 #
 # release-please keeps one release pull request open: the next version in `pyproject.toml` and
 # `src/advisory_radar/__init__.py`, a generated `CHANGELOG.md` section, and `.release-please-manifest.json`.
-# Merging that pull request is the release decision; release-please then creates the `vX.Y.Z` tag and the
-# GitHub Release, and that tag starts `release.yml`, which builds and publishes the image.
+# Merging that pull request is the release decision; release-please then creates the `vX.Y.Z` tag and a DRAFT
+# GitHub Release, and that tag starts `release.yml`, which publishes the image and then, last, the draft.
 #
 # The release pull request always changes a sensitive path (`pyproject.toml` and the manifest), so
 # `scripts/guard_sensitive_paths.py` never lets `automerge` take it: a person merges it.

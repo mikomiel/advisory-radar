@@ -28,7 +28,6 @@ contribution-friendly; the rules below keep it safe for everyone.
 | Context | What it proves |
 | --- | --- |
 | `ci` | Lint, tests, the image smoke test and the secret scan passed. |
-| `gate` | The trusted default-branch workflow published the gate status. |
 | `review` | An approving review exists at this exact commit, or the pull request is one of the two exempt shapes (a Dependabot update, the generated release pull request). |
 | `dependency-review` | The change does not add a dependency with a known vulnerability. |
 
@@ -83,17 +82,19 @@ and `src/advisory_radar/__init__.py`, the generated `CHANGELOG.md` section, and
   recognised by the generator's exact output — branch, author, the five release
   files and a diff that is only the version bump — and is described in
   [docs/review-and-merge.md](docs/review-and-merge.md).
-- The merge creates the `vX.Y.Z` tag and the GitHub Release. The tag starts the
+- The merge creates the `vX.Y.Z` tag and a draft GitHub Release. The tag starts the
   `release` workflow, which pushes `linux/amd64` and `linux/arm64` to
-  `ghcr.io/mikomiel/advisory-radar` under the version tag and, only when the tag
+  `ghcr.io/mikomiel/advisory-radar` under the `X.Y.Z` tag and, only when the tag
   is the highest stable `vX.Y.Z` tag that is a release of `main`, `latest`, with
-  build provenance and an SBOM attestation bound to the pushed digest. A tag is
-  a release of `main` when it passes the same two checks as the release itself:
-  its commit is an ancestor of `origin/main`, and the version in its name equals
-  `[project] version` in `pyproject.toml` at that commit. A pre-release, or a
-  tag below the highest release of `main`, leaves `latest` where it was, and a
-  higher tag that fails either check does not hold `latest` back. The full rule
-  is in [docs/review-and-merge.md](docs/review-and-merge.md#release-tags).
+  build provenance and an SBOM attestation. The image gets its tags only after it
+  is attested and both platforms can be pulled without an account, and the GitHub
+  Release is published last.
+- The workflow refuses a tag that is not exactly `vMAJOR.MINOR.PATCH`, is not on
+  `main`, does not match `.release-please-manifest.json` and `pyproject.toml` at
+  its commit, or moved after the run started. The full rule is in
+  [docs/review-and-merge.md](docs/review-and-merge.md#release-tags).
+- To continue a failed release, run `gh run rerun <run-id> --failed`. When that
+  run is gone, run `gh workflow run release.yml --ref vX.Y.Z`.
 
 ## Code style
 

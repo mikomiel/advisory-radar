@@ -552,8 +552,8 @@ def test_the_contributor_guide_describes_the_exemptions_and_the_latest_tag_as_th
 
     The Dependabot exemption is no longer "touches only manifests" (docs/review-and-merge.md and the planner own
     its conditions), and ``latest`` moves only for the highest stable tag that is a release of main, one that passes
-    the ancestry and version checks of the release itself (release.yml owns that rule; the guide points at the page
-    that describes it).
+    the ancestry and version checks of the release itself (the shared release actions that release.yml uses own that
+    rule; the guide points at the page that describes it).
     """
     guide = " ".join((ROOT / "CONTRIBUTING.md").read_text().split())
     assert "touches only manifests" not in guide, "the Dependabot exemption is described as manifests only"
@@ -565,7 +565,8 @@ def test_the_contributor_guide_describes_the_exemptions_and_the_latest_tag_as_th
     docs = (ROOT / "docs" / "review-and-merge.md").read_text()
     assert "\n## Release tags\n" in docs, "the guide links to a section that review-and-merge.md no longer has"
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
-    assert "highest stable" in release, "release.yml no longer applies the rule that the guide describes"
+    assert "/actions/release-image@" in release, "release.yml no longer applies the rule that the guide describes"
+    assert "latest" not in release, "release.yml decides `latest` by itself"
 
 
 def test_a_workflow_edit_that_only_moves_pins_is_exempt():
