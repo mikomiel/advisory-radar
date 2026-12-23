@@ -14,7 +14,7 @@ The repository variable `MERGE_GUARD_ACTIVE` selects the merge automation. Exact
 Only the maintainer changes the variable. With `true`, these rules replace the ones below:
 
 - Every approval, also one from a maintainer, must end with the line `Reviewed-Head: <full head SHA>` and must
-  not be edited later. A new head needs a new approval.
+  not be edited later. A new head needs a new approval, and so does a change of the base branch.
 - No pull request is exempt from the review. A dependency update and the release pull request need an approval too.
 - The policy lists the ordinary paths. A person merges every other path, also `LICENSE` and `.gitignore`.
 
