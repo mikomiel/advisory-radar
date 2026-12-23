@@ -4,6 +4,23 @@ This page owns the detailed merge policy. [CONTRIBUTING.md](../CONTRIBUTING.md)
 is the contributor-facing summary; the README links here instead of repeating
 the policy.
 
+The repository variable `MERGE_GUARD_ACTIVE` selects the merge automation. Exactly one of the two runs:
+
+| Value | Workflows | Policy |
+|---|---|---|
+| unset, or not `true` | `review-gate`, `automerge` | `scripts/review_state.py`, `scripts/guard_sensitive_paths.py` |
+| `true` | `merge-guard review`, `merge-guard merge` | `.github/merge-guard.toml` |
+
+Only the maintainer changes the variable. With `true`, these rules replace the ones below:
+
+- Every approval, also one from a maintainer, must end with the line `Reviewed-Head: <full head SHA>` and must
+  not be edited later. A new head needs a new approval.
+- No pull request is exempt from the review. A dependency update and the release pull request need an approval too.
+- The policy lists the ordinary paths. A person merges every other path, also `LICENSE` and `.gitignore`.
+
+When a sensitive path changes, change both files until the previous automation is removed. The rest of this page
+describes the automation that runs while the variable is unset.
+
 `main` is protected by **three required status checks** — `ci`, `review`
 and `dependency-review` — all strict (require the branch to be up to date).
 `review` is not a workflow that runs tests — it is the review itself, published

@@ -61,7 +61,10 @@ uv run python scripts/check_no_estate_identifiers.py
   merges a change to `.github/`, `scripts/`, `tests/`, `deploy/`, the
   container files, the dependency files, the secret-scan configuration, the
   release files, or the root `AGENTS.md` and `CLAUDE.md`. Do not narrow that
-  list to unblock a pull request.
+  list to unblock a pull request. When the repository variable
+  `MERGE_GUARD_ACTIVE` is `true`, `.github/merge-guard.toml` owns the merge
+  policy instead, and an approval must end with the line
+  `Reviewed-Head: <full head SHA>`; see `docs/review-and-merge.md`.
 - Do not bump a version and do not edit `CHANGELOG.md`. The release pull
   request owns both. A person merges it, and that merge creates the tag and
   publishes the image. A source change does not authorize a release.
