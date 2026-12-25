@@ -2214,3 +2214,73 @@ def test_a_text_id_webhook_entry_is_still_released(tmp_path):
     stored = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
     assert "CVE-2026-4242" in stored["seen"]
     assert not (stored.get("webhook_inbox") or {}).get("wh"), "a text-named id must still release the entry"
+
+
+def test_web_pages_and_api_return_503_when_state_store_is_unavailable(tmp_path, monkeypatch, caplog):
+    from advisory_radar.storage import StoreUnavailable
+    from advisory_radar.web import _advisory_token
+
+    advisory_path = f"/advisories/{_advisory_token('CVE-2026-1')}"
+
+    secret = "https://hooks.example.net/TOP-SECRET-HOOK"
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        "sources:\n"
+        "  - id: feed\n"
+        "    type: rss\n"
+        "    url: https://feeds.example.net/advisories.xml\n"
+        "notifiers:\n"
+        "  - id: hook\n"
+        "    type: webhook\n"
+        "    url: ${HOOK}\n"
+        f"state_path: {tmp_path}/state.json\n"
+    )
+    environment = {
+        "ADVISORY_RADAR_AUTH_TOKEN": TOKEN,
+        "ADVISORY_RADAR_INSECURE_COOKIES": "1",
+        "HOOK": secret,
+    }
+    monkeypatch.setenv("ADVISORY_RADAR_INSECURE_COOKIES", "1")
+    runtime = Runtime.build(cfg_path, environment)
+    app = create_app(runtime, environment)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    # Fresh install with no state file yet must not show a state-unavailable warning on /sources.
+    login = client.post("/login", data={"token": TOKEN}, follow_redirects=False)
+    assert login.status_code == 303
+    fresh_sources = client.get("/sources")
+    assert fresh_sources.status_code == 200
+    assert "State store is unavailable" not in fresh_sources.text
+
+    for exc_factory in (
+        lambda: SourceError(f"corrupt state referencing {secret}"),
+        lambda: StoreUnavailable(f"cannot reach store using {secret}"),
+    ):
+        caplog.clear()
+        store = runtime.cfg.store()
+
+        def fail_load(factory=exc_factory):
+            raise factory()
+
+        monkeypatch.setattr(store, "load", fail_load)
+        monkeypatch.setattr(type(runtime.cfg), "store", lambda self, s=store: s)
+
+        with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+            for path in ("/", "/inbox", "/alerts", advisory_path, "/parked", "/runs"):
+                response = client.get(path)
+                assert response.status_code == 503, (path, response.status_code)
+                assert "State unavailable" in response.text
+                assert secret not in response.text
+            api = client.get("/api/state")
+            assert api.status_code == 503
+            assert api.json()["error"] == "state store is unavailable"
+            assert secret not in api.text
+            sources = client.get("/sources")
+            assert sources.status_code == 200
+            assert "State store is unavailable; source health could not be loaded." in sources.text
+            assert secret not in sources.text
+        assert secret not in caplog.text
+
+        # Unauthenticated requests still redirect to /login before reading state.
+        anon = TestClient(app, raise_server_exceptions=False)
+        assert anon.get("/", follow_redirects=False).status_code == 303
