@@ -1867,3 +1867,164 @@ def test_an_out_of_scope_webhook_retry_does_not_consume_a_queued_owner(tmp_path)
     assert stored.get("webhook_inbox", {}) == {}, "the filtered entry is still released from the inbox"
     assert "src:wh:wh:noise" not in stored["seen"], "the queued owner keeps its identifier"
     assert [entry["ids"] for entry in stored["pending"]] == [["src:wh:wh:noise"]]
+
+
+class _CountingStore:
+    def __init__(self, inner):
+        self._inner = inner
+        self.saves = 0
+
+    def load(self):
+        return self._inner.load()
+
+    def save(self, document):
+        self.saves += 1
+        self._inner.save(document)
+
+    def lock(self, *, blocking: bool = True):
+        return self._inner.lock(blocking=blocking)
+
+
+class _StaticSource:
+    kind = "rss"
+
+    def __init__(self, source_id: str, items: tuple[core.Item, ...] = ()):
+        self.id = source_id
+        self._items = items
+
+    def fetch(self, http, state):
+        return SourceWindow(self.id, self._items, False, "feeds.example.net")
+
+
+class _AckNotifier:
+    id = "fake"
+
+    def __init__(self):
+        self.sent = 0
+
+    def send(self, entry, http):
+        self.sent += 1
+        return 200
+
+
+@pytest.mark.parametrize("count", [1, 5])
+def test_idle_pass_saves_only_the_run_record(tmp_path, monkeypatch, count):
+    watch = tmp_path / "watchlist.json"
+    watch.write_text(
+        json.dumps(
+            {
+                "schema": "security-watchlist.v1",
+                "debian_source_packages": ["curl"],
+                "excluded_products": [],
+                "products": [{"id": "widget", "aliases": ["widget"], "domains": ["widget.example"]}],
+            }
+        )
+    )
+    sources_yaml = "".join(
+        f"  - id: s{i}\n    type: rss\n    url: https://feeds.example.net/{i}\n" for i in range(count)
+    )
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        f"sources:\n{sources_yaml}notifiers:\n  - id: fake\n    type: log\n"
+        f"state_path: {tmp_path}/state.json\nwatchlist: {watch}\n"
+    )
+    cfg = load_config(cfg_path, {})
+    sources = [_StaticSource(f"s{i}") for i in range(count)]
+    state = core.new_state()
+    state["seeded"] = {f"s{i}": True for i in range(count)}
+    state["windows"] = {f"s{i}": [] for i in range(count)}
+    save_state(cfg.state_path, state)
+
+    counting = _CountingStore(cfg.store())
+    monkeypatch.setattr(type(cfg), "store", lambda self: counting)
+    code = pipeline.run_pass(
+        cfg,
+        sources,
+        [_AckNotifier()],
+        http=lambda *a: (200, {}, b'{"vulnerabilities": []}'),
+        clock=lambda: 1792600000.0,
+        sleep=lambda s: None,
+    )
+    assert code == 0
+    assert counting.saves == 1
+
+
+def test_changed_source_and_pending_reevaluation_still_save_before_delivery(tmp_path, monkeypatch):
+    watch = tmp_path / "watchlist.json"
+    watch.write_text(
+        json.dumps(
+            {
+                "schema": "security-watchlist.v1",
+                "debian_source_packages": ["curl"],
+                "excluded_products": [],
+                "products": [{"id": "widget", "aliases": ["widget"], "domains": ["widget.example"]}],
+            }
+        )
+    )
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        "sources:\n  - id: s0\n    type: rss\n    url: https://feeds.example.net/0\n"
+        f"notifiers:\n  - id: fake\n    type: log\nstate_path: {tmp_path}/state.json\nwatchlist: {watch}\n"
+    )
+    cfg = load_config(cfg_path, {})
+    state = core.new_state()
+    state["seeded"] = {"s0": True}
+    state["windows"] = {"s0": []}
+    save_state(cfg.state_path, state)
+
+    item = core.Item(
+        "g1",
+        "widget CVE-2026-1234",
+        "https://feeds.example.net/1",
+        "widget fix",
+        1792599900,
+        ("CVE-2026-1234",),
+    )
+    notifier = _AckNotifier()
+    counting = _CountingStore(cfg.store())
+    monkeypatch.setattr(type(cfg), "store", lambda self: counting)
+    code = pipeline.run_pass(
+        cfg,
+        [_StaticSource("s0", (item,))],
+        [notifier],
+        http=lambda *a: (404, {}, b""),
+        clock=lambda: 1792600000.0,
+        sleep=lambda s: None,
+    )
+    assert code == 1 or code == 0
+    assert notifier.sent == 1
+    # 1 changed source save + 1 pre-delivery save + 1 ack save + 1 final run save
+    assert counting.saves == 4
+
+    # An idle-sources pass whose reevaluate() queued a pending message still saves before delivery.
+    counting2 = _CountingStore(cfg.store())
+    notifier2 = _AckNotifier()
+    monkeypatch.setattr(type(cfg), "store", lambda self: counting2)
+
+    def fake_reevaluate(st, *args, **kwargs):
+        st["pending"].append(
+            {
+                "kind": "escalation",
+                "tag": "critical",
+                "title": "Escalated",
+                "body": "Body",
+                "ids": ["CVE-2026-1234"],
+                "cves": ["CVE-2026-1234"],
+                "levels": {"CVE-2026-1234": "critical"},
+                "source": "watch",
+                "link": "",
+            }
+        )
+
+    monkeypatch.setattr(core, "reevaluate", fake_reevaluate)
+    pipeline.run_pass(
+        cfg,
+        [_StaticSource("s0", (item,))],
+        [notifier2],
+        http=lambda *a: (404, {}, b""),
+        clock=lambda: 1792600100.0,
+        sleep=lambda s: None,
+    )
+    assert notifier2.sent == 1
+    # 0 source saves + 1 pre-delivery save + 1 ack save + 1 final run save
+    assert counting2.saves == 3

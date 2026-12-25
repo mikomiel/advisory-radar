@@ -124,14 +124,14 @@ def test_the_advisories_a_full_pass_delivers_are_not_in_the_history_of_the_targe
 # --- what is measured -------------------------------------------------------------------------------------------
 
 
-def test_a_pass_saves_the_document_once_per_stage_and_once_per_acknowledgement(tiny_report):
-    """The deployment guide states ``sources + 3 + delivered messages``: this is the pass it was counted from."""
+def test_a_pass_saves_the_document_once_when_idle_and_per_stage_when_busy(tiny_report):
+    """An idle pass writes only the run record; a busy pass saves source, pre-delivery, acks, and run."""
     for row in stores(tiny_report):
         idle, full = row["passes"]["idle"], row["passes"]["full"]
 
-        assert (idle["delivered"], idle["saves"], idle["acknowledgements"]) == (0, 1 + 3, 0)
+        assert (idle["delivered"], idle["saves"], idle["acknowledgements"]) == (0, 1, 0)
         assert full["delivered"] == core.DELIVERY_CAP
-        assert full["saves"] == 1 + 3 + core.DELIVERY_CAP
+        assert full["saves"] == 3 + core.DELIVERY_CAP
         assert full["acknowledgements"] == core.DELIVERY_CAP, "one save follows each message that went out"
         assert 0 < idle["saving_seconds"] <= idle["seconds"]
         assert 0 < full["saving_seconds"] <= full["seconds"]

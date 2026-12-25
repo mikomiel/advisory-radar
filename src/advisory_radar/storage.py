@@ -287,7 +287,7 @@ class SqliteStore:
         A fault here is the store being unusable -- a full disk, a read-only database -- not a pass-level
         error, so it is translated into the refusal the pipeline and the CLI already report.
         """
-        payload = serialize_json(document)
+        payload = serialize_json(document, compact=True)
         try:
             connection = self._connect()
             try:
@@ -582,7 +582,7 @@ class PostgreSqlStore:
 
     def save(self, document: dict) -> None:
         """One upsert, committed on its own: the row is replaced whole or not at all."""
-        payload = serialize_json(document)
+        payload = serialize_json(document, compact=True)
         with self._connection() as connection:
             self._prepare(connection)
             self._run(connection, _POSTGRES_UPSERT, (payload,))

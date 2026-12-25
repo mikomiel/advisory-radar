@@ -538,13 +538,13 @@ then synced, so a document a save returned for survives a power cut. The directo
 effort, because a filesystem that cannot sync a directory keeps the guarantee it had before. It
 is a second flush per save, which costs real time on a slow disk.
 
-The JSON state file is written on one line, without indentation, because it is the one document
-that grows. A file written indented by an earlier version is read as it is and rewritten compactly
-by the next save, and `python -m json.tool state.json` indents it again for reading. The files
-people open and edit, `settings.json` and `watchlist.json`, stay indented, and the SQLite and
-PostgreSQL stores keep the indented text. The KEV cache beside the state file is written the same
-compact way. It is a convenience and not part of the document: when it cannot be written the pass
-logs a warning and uses the catalog it has just downloaded.
+The state document is written on one line, without indentation, in all three stores (JSON, SQLite,
+and PostgreSQL), because it is the one document that grows. A file or SQL row written indented by an
+earlier version is read as it is and rewritten compactly by the next save, and `python -m json.tool
+state.json` indents it again for reading. The files people open and edit, `settings.json` and
+`watchlist.json`, stay indented. The KEV cache beside the state file is written the same compact
+way. It is a convenience and not part of the document: when it cannot be written the pass logs a
+warning and uses the catalog it has just downloaded.
 
 `advisory-radar migrate --config /config/config.yml --to sqlite:////data/state.db` copies
 the document read through the configured store into another one. It refuses a target that
@@ -562,9 +562,10 @@ on the target database first.
 ### State size and retention
 
 The state is one document and every store keeps it whole: a page loads all of it and a save writes
-all of it. A pass saves it once after each source, once before the first message is sent, once for
-each notifier that accepts a message, once after delivery and once for the run record, which is
-`sources + 3` saves plus one per acknowledgement. Most of the document is bounded: `watch` drops a
+all of it. An idle pass saves once at the end to record the run. When work happens, a pass saves
+once after each source whose stored state changed, once before the first POST when pending messages
+are ready to deliver, once for each notifier that accepts a message, and once for the run record.
+Most of the document is bounded: `watch` drops a
 CVE after 14 days, the KEV cache lasts a day and `runs` keeps the last 200 passes. Two parts grow
 with use: `seen`, one short record for every identifier ever reported, and `deliveries`, one
 snapshot of about 0.5 KiB for every delivered message.
@@ -644,14 +645,14 @@ At the target both stores are inside both budgets: `/alerts` takes 0.53 s with t
 `/alerts`. It still passes at 1.5 times the target (0.89 s and 0.94 s) and at twice the seen set
 alone (0.80 s with both stores), with a margin that run-to-run noise can use up, and it fails at
 twice the target (1.2 s and 1.3 s) and at four times the seen set (1.2 s and 1.3 s). A save stays
-under 2 s in every row, at most 1.15 s. The SQLite and PostgreSQL stores keep the indented text,
-which is 1.5 times the compact JSON file (24.8 against 16.9 MiB at the target).
+under 2 s in every row, at most 1.15 s. In that historical run, SQLite and PostgreSQL kept indented
+text (1.5 times the compact JSON file, 24.8 against 16.9 MiB at the target); current releases store
+compact JSON in all three stores.
 
-**What a pass writes.** The same run counted the saves of a real pass with one source and one
-notifier at the target, and the bytes each save handed to the kernel (`/proc/self/io`, so Linux
-only). A pass with nothing to do saves 4 times. A pass that delivers the most messages one pass
-may, 5, saves 9 times, because each acknowledgement saves the document again to record that one
-message:
+**What a pass writes.** The table below is from that historical run (one source and one notifier at
+the target, bytes handed to the kernel via `/proc/self/io`), before idle-pass write skipping and
+compact SQLite/PostgreSQL storage were added. Current releases save once on an idle pass (for the
+run record) and skip the redundant post-delivery save:
 
 | store | pass | saves | written MiB | each save, times the document | time in saves (s) |
 |---|---|---|---|---|---|
@@ -675,7 +676,7 @@ load takes 100 MiB with the JSON file and 108 MiB with SQLite, a save 34 and 50 
 
 The first pass over the four-year history moved 9,982 deliveries into a 5.1 MiB archive file in
 0.39 s and cut the document from 16.9 to 11.8 MiB. PostgreSQL is not measured, because it needs a
-server; it keeps the same text as SQLite.
+server; it keeps the same compact text as JSON and SQLite.
 
 Run it from a checkout of the same release (the image carries no `scripts/`), on the volume that
 holds the state:

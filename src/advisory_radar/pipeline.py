@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import logging
 import time
@@ -489,6 +490,16 @@ def _run_pass(
     claimed_before = core._claimed(state)
     budget_carried = 0
     for source, window in units:
+        was_seeded = source.id in (state.get("seeded") or {})
+        pending_before = len(state["pending"])
+        seen_before = len(state["seen"])
+        watch_before = len(state.get("watch") or {})
+        retry_before = dict(state.get("enrich_retry") or {})
+        epending_before = dict(state.get("enrich_pending") or {})
+        previous_window = windows.get(source.id)
+        validator_before = copy.deepcopy((state.get("validators") or {}).get(source.id))
+        cursor_before = copy.deepcopy((state.get("cursors") or {}).get(source.id))
+        inbox_before = len((state.get("webhook_inbox") or {}).get(source.id, []))
         if window is None:
             host = ""
             items = []
@@ -557,8 +568,9 @@ def _run_pass(
             carried[source.id] = [core.item_to_state(item) for item in left]
             if intel.out_of_time():
                 budget_carried += len(left)  # carried either way; the spent budget makes the pass incomplete
+        new_window = [item.guid for item in window.items] if window is not None else None
         if window is not None:
-            windows[source.id] = [item.guid for item in window.items]
+            windows[source.id] = new_window
             # Health follows the same rule as the validators: recorded only once this window's candidates are
             # durable, so a crash between fetch and classification cannot report a source healthy for work it
             # never queued.
@@ -612,7 +624,21 @@ def _run_pass(
             else:
                 state.get("webhook_inbox", {}).pop(source.id, None)
 
-        if not dry_run:
+        source_changed = (
+            not was_seeded
+            or bool(earlier)
+            or bool(left)
+            or len(state["pending"]) != pending_before
+            or len(state["seen"]) != seen_before
+            or len(state.get("watch") or {}) != watch_before
+            or (state.get("enrich_retry") or {}) != retry_before
+            or (state.get("enrich_pending") or {}) != epending_before
+            or (window is not None and (bool(window.problems) or new_window != (previous_window or [])))
+            or (state.get("validators") or {}).get(source.id) != validator_before
+            or (state.get("cursors") or {}).get(source.id) != cursor_before
+            or (source.kind == "webhook" and len((state.get("webhook_inbox") or {}).get(source.id, [])) != inbox_before)
+        )
+        if not dry_run and source_changed:
             store.save(state)
 
     if not carried:
@@ -664,7 +690,8 @@ def _run_pass(
 
     if watching is not None:
         applicability.record_facts(state, intel.affected, now)
-    store.save(state)  # pending is durable before the first POST
+    if state["pending"] and notifiers:
+        store.save(state)  # pending is durable before the first POST
     queued, parked_before = len(state["pending"]), len(state["parked"])
     if not notifiers and state["pending"]:
         LOG.error(
@@ -685,7 +712,6 @@ def _run_pass(
             quiet_hours=cfg.quiet_hours,
             **language_kwargs,
         )
-    store.save(state)
     newly_parked = len(state["parked"]) - parked_before
     sent = queued - len(state["pending"]) - newly_parked
     LOG.info("pass: %d sent, %d parked, %d pending", sent, newly_parked, len(state["pending"]))
