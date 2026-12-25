@@ -673,3 +673,108 @@ def test_the_pass_judges_each_source_with_its_own_thresholds(tmp_path, monkeypat
 
     assert code == 0
     assert seen == {"php-releases": Thresholds(critical_cvss=7.0), "later": DEFAULT_THRESHOLDS}
+
+
+def test_adobe_commerce_bulletins_match_source_product_cvss_and_kev_routes():
+    from advisory_radar import adobe
+
+    bulletin = adobe.Bulletin(
+        "APSB26-99",
+        1,
+        ("CVE-2026-1001",),
+        "https://helpx.adobe.com/security/products/magento/apsb26-99.html",
+    )
+    detail = adobe.Detail(
+        cves=(adobe.CveDetail("CVE-2026-1001", "critical", False, 9.8),),
+        affected=(("Adobe Commerce", ("2.4.7-p1",)),),
+        fixed=(("Adobe Commerce", ("2.4.7-p2",)),),
+        hotfix_note="",
+        exploited=True,
+    )
+    msg_kev = core._adobe_new_message(bulletin, detail, "yes", kev_listed=True)
+    msg_no_kev = core._adobe_new_message(bulletin, detail, "no", kev_listed=False)
+    msg_unknown_kev = core._adobe_new_message(bulletin, detail, "unknown", kev_listed=None)
+    msg_followup = core._adobe_kev_message(bulletin, ["CVE-2026-1001"])
+
+    assert msg_kev["source_id"] == "adobe-commerce"
+    assert msg_kev["products"] == ["magento", "adobe-commerce"]
+    assert msg_kev["scores"] == {"CVE-2026-1001": 9.8}
+    assert msg_kev["kev"] is True
+    assert msg_followup["source_id"] == "adobe-commerce"
+    assert msg_followup["products"] == ["magento", "adobe-commerce"]
+    assert msg_followup["scores"] == {}
+    assert msg_followup["kev"] is True
+
+    routes = [
+        {
+            "match": {"source": "adobe-commerce", "product": "magento", "min_cvss": 9.0, "kev": True},
+            "notifiers": ("p",),
+        },
+        {"match": {"product": "adobe-commerce", "kev": False}, "notifiers": ("q",)},
+    ]
+    assert routing.select(msg_kev, routes, ["d"], ["p", "q", "d"]) == (["p"], "route 1")
+    assert routing.select(msg_no_kev, routes, ["d"], ["p", "q", "d"]) == (["q"], "route 2")
+    assert routing.select(msg_unknown_kev, routes, ["d"], ["p", "q", "d"]) == (["d"], "default")
+    kev_routes = [{"match": {"source": "adobe-commerce", "kev": True}, "notifiers": ("p",)}]
+    assert routing.select(msg_followup, kev_routes, ["d"], ["p", "d"]) == (["p"], "route 1")
+
+
+@pytest.mark.parametrize(
+    ("kev_known", "kev", "expected"),
+    [(True, frozenset({"CVE-2026-2001"}), True), (True, frozenset(), False), (False, frozenset(), None)],
+)
+def test_adobe_pass_records_routing_fields_and_kev_evidence(kev_known, kev, expected):
+    from advisory_radar import adobe
+
+    state = {
+        "pending": [],
+        "adobe": {"window": ["APSB26-01"], "seen": {"APSB26-01": {"cves": [], "at": NOW - 3600, "exploited": False}}},
+    }
+    caas = json.dumps(
+        {
+            "cards": [
+                {
+                    "contentArea": {
+                        "title": "APSB26-01",
+                        "detailText": adobe.COMMERCE_MNEMONIC,
+                        "description": "Priority 2",
+                    },
+                    "search": {"search": ""},
+                },
+                {
+                    "contentArea": {
+                        "title": "APSB26-02",
+                        "detailText": adobe.COMMERCE_MNEMONIC,
+                        "description": "Priority 1",
+                    },
+                    "search": {"search": "CVE-2026-2001"},
+                },
+            ]
+        }
+    ).encode()
+    detail_html = (
+        b'<div class="accordion"><div>CVE-2026-2001</div><div>'
+        b"<p>Severity: Critical</p>"
+        b"<p>Authentication required to exploit? No</p>"
+        b"<p>CVSS base score: 9.8</p>"
+        b"</div></div>"
+        b'<div class="table"><div><div>Product</div><div>Version</div></div>'
+        b"<div><div>Adobe Commerce</div><div>2.4.7-p1</div></div></div>"
+        b'<div class="table"><div><div>Product</div><div>Updated Version</div></div>'
+        b"<div><div>Adobe Commerce</div><div>2.4.7-p2</div></div></div>"
+    )
+
+    def http(method, url, headers, body):
+        if url == adobe.CAAS_URL:
+            return 200, {}, caas
+        if url == adobe.detail_url("APSB26-02"):
+            return 200, {}, detail_html
+        return 404, {}, b""
+
+    assert core.adobe_pass(state, http, kev, kev_known, NOW) is True
+    assert len(state["pending"]) == 1
+    queued = state["pending"][0]
+    assert queued["source_id"] == "adobe-commerce"
+    assert queued["products"] == ["magento", "adobe-commerce"]
+    assert queued["kev"] is expected
+    assert queued["scores"] == {"CVE-2026-2001": 9.8}

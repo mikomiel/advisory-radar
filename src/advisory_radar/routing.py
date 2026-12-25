@@ -68,7 +68,7 @@ def _matches(entry: dict, match: object) -> bool:
     if not isinstance(match, dict) or not match or set(match) - MATCH_KEYS:
         return False
     if "source" in match:
-        # An entry with no source id (an escalation, an Adobe bulletin) never matches a source rule.
+        # An entry with no source id (an escalation) never matches a source rule.
         source_id = entry.get("source_id")
         if not isinstance(source_id, str) or source_id != match["source"]:
             return False
