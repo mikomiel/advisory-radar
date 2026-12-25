@@ -148,11 +148,23 @@ def test_webhook_intake_and_source_roundtrip(tmp_path):
     environment = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, "ADVISORY_RADAR_WEBHOOK_SECRET": WEBHOOK_SECRET}
     app = create_app(Runtime.build(cfg_path, environment), environment)
     client = TestClient(app)
-    # an unconfigured source id is refused outright, before any authentication is considered
-    assert client.post("/webhooks/other", json={"title": "x"}).status_code == 404
+    # Authentication runs before checking whether source_id is configured.
+    assert client.post("/webhooks/other", json={"title": "x"}).status_code == 401
+    assert (
+        client.post(
+            "/webhooks/other",
+            json={"title": "x"},
+            headers={"Authorization": f"Bearer {WEBHOOK_SECRET}"},
+        ).status_code
+        == 404
+    )
     # a configured source without the bearer secret is unauthorized, and writes nothing
     assert client.post("/webhooks/wh", json={"title": "x"}).status_code == 401
     assert not (tmp_path / "state.json").exists()
+    # When webhook ingestion has no secret configured, the endpoint stays disabled (404).
+    disabled_env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN}
+    disabled_client = TestClient(create_app(Runtime.build(cfg_path, disabled_env), disabled_env))
+    assert disabled_client.post("/webhooks/other", json={"title": "x"}).status_code == 404
     response = client.post(
         "/webhooks/wh",
         json={"title": "Vendor advisory CVE-2026-7777", "text": "fixes CVE-2026-7777", "url": "https://v.example/a"},

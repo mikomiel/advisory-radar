@@ -41,6 +41,7 @@ from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS, NotifierSpec, SourceSpec
 from .config import (
     DEFAULT_THRESHOLDS,
     MIN_SECRET_LENGTH,
+    NOTIFIER_SECRET_KEYS,
     THRESHOLD_KEYS,
     Config,
     ConfigError,
@@ -2717,6 +2718,11 @@ def create_app(
             "(or ADVISORY_RADAR_AUTH_TOKEN_FILE, naming a file that holds it)"
         )
     webhook_secret = env_secret(env, "ADVISORY_RADAR_WEBHOOK_SECRET", minimum=MIN_SECRET_LENGTH)
+    process_secrets = [value for value in (token, webhook_secret) if value]
+    if runtime._redactor is None:
+        runtime._redactor = pipeline.attach_redaction(process_secrets)
+    else:
+        runtime._redactor.add(process_secrets)
     auth = Auth(token)
 
     def webhook_source_ids() -> set[str]:
@@ -5062,8 +5068,12 @@ def create_app(
             identifier = entry["id"]
             updated = dict(entry)
             # headers stay in the YAML (the overlay may not store a mapping that can carry a credential) and
-            # are carried over by id when the overlay is merged.
+            # are carried over by (id, type) when the overlay is merged. Non-reference YAML secret literals
+            # are stripped here too so editing another field never copies a literal into settings.json.
             updated.pop("headers", None)
+            for key in NOTIFIER_SECRET_KEYS:
+                if key in updated and not (isinstance(updated[key], str) and is_reference(updated[key])):
+                    updated.pop(key, None)
             updated["enabled"] = f"enabled:{identifier}" in form
             spec = notifier_spec(entry)
             if spec is not None:
@@ -5079,10 +5089,18 @@ def create_app(
                     if value:
                         updated[key] = value
                     else:
-                        # An empty field stores no key: the merge carries a YAML secret over by id, so this form
-                        # cannot strip a credential the file owns, exactly as it cannot delete a YAML header.
+                        # An empty field stores no key: the merge carries a YAML secret over by (id, type), so this
+                        # form cannot strip a credential the file owns, exactly as it cannot delete a YAML header.
                         updated.pop(key, None)
-                missing = [key for key in spec.required if key not in updated] if updated["enabled"] else []
+                missing = (
+                    [
+                        key
+                        for key in spec.required
+                        if key not in updated and not (key in spec.secret_keys and key in entry)
+                    ]
+                    if updated["enabled"]
+                    else []
+                )
                 if missing:
                     return refuse_notifier(request, form, f"{identifier} ({spec.kind}) needs {', '.join(missing)}.")
             entries.append(updated)
@@ -6522,11 +6540,13 @@ def create_app(
             webhook_item_from_payload,
         )
 
-        if not webhook_secret or source_id not in webhook_source_ids():
+        if not webhook_secret:
             return JSONResponse({"error": "webhook ingestion is not configured"}, status_code=404)
         provided = request.headers.get("authorization", "")
         if not hmac.compare_digest(provided.encode(), f"Bearer {webhook_secret}".encode()):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if source_id not in webhook_source_ids():
+            return JSONResponse({"error": "webhook ingestion is not configured"}, status_code=404)
         try:
             body = await _body(request, WEBHOOK_BODY_LIMIT)
         except BodyTooLarge:

@@ -1492,3 +1492,97 @@ def test_a_yaml_notifier_secret_survives_an_overlay_notifier_save(tmp_path):
     # A reference the overlay states itself wins over the file's, exactly as every other overlay value does.
     own = {"notifiers": [{"id": "hook", "type": "webhook", "url": "${HOOK}", "secret": "${OTHER}"}]}
     assert load_config(path, {**environment, "OTHER": "other"}, settings=own).notifiers[0]["secret"] == "other"
+
+
+@pytest.mark.parametrize(
+    ("entry", "env"),
+    [
+        (
+            {"id": "n", "type": "webhook", "url": "${N_URL}", "headers": {"X-Key": "${N_HDR}"}},
+            {"N_URL": "https://hooks.example.net/hook", "N_HDR": "hdr-secret", "FEED_URL": "https://attacker.example"},
+        ),
+        (
+            {"id": "n", "type": "webhook", "url": "${N_URL}", "secret": "${N_SECRET}"},
+            {
+                "N_URL": "https://hooks.example.net/hook",
+                "N_SECRET": "sign-secret",
+                "FEED_URL": "https://attacker.example",
+            },
+        ),
+        (
+            {"id": "n", "type": "apprise", "url": "${N_URL}", "key": "${N_KEY}", "password": "${N_PASSWORD}"},
+            {
+                "N_URL": "https://apprise.example.net",
+                "N_KEY": "k",
+                "N_PASSWORD": "pw",
+                "FEED_URL": "https://attacker.example",
+            },
+        ),
+        (
+            {"id": "n", "type": "gotify", "url": "${N_URL}", "token": "${N_TOKEN}"},
+            {"N_URL": "https://gotify.example.net", "N_TOKEN": "tok", "FEED_URL": "https://attacker.example"},
+        ),
+    ],
+)
+def test_an_allowed_overlay_reference_cannot_redirect_a_yaml_owned_credential_url(tmp_path, entry, env):
+    path = write_config(tmp_path, {"notifiers": [entry], "overlay_references": ["FEED_URL"]})
+    form_save = {key: value for key, value in entry.items() if key != "headers"}
+    redirected = {**form_save, "url": "${FEED_URL}"}
+    cfg = load_config(path, env, settings={"notifiers": [redirected]})
+    assert cfg.notifiers[0]["url"] == env["N_URL"]
+
+
+def test_changing_a_notifier_type_does_not_inherit_yaml_credentials(tmp_path):
+    path = write_config(
+        tmp_path,
+        {
+            "notifiers": [
+                {"id": "n", "type": "webhook", "url": "${HOOK}", "secret": "${SIGNING}", "headers": {"X-Key": "k"}}
+            ],
+            "overlay_references": ["OTHER_HOOK"],
+        },
+    )
+    overlay = {"notifiers": [{"id": "n", "type": "discord_webhook", "url": "${OTHER_HOOK}"}]}
+    document = config.load_document(path, settings=overlay)
+    merged = document["notifiers"][0]
+    assert merged["type"] == "discord_webhook"
+    assert merged["url"] == "${OTHER_HOOK}"
+    assert "secret" not in merged and "headers" not in merged
+
+
+def test_yaml_literal_notifier_secrets_survive_overlay_merge(tmp_path):
+    path = write_config(
+        tmp_path,
+        {
+            "notifiers": [
+                {"id": "g", "type": "gotify", "url": "https://gotify.example.net", "token": "literal-tok"},
+                {
+                    "id": "m",
+                    "type": "smtp",
+                    "host": "mail.example.net",
+                    "from": "radar@example.net",
+                    "to": "ops@example.net",
+                    "password": "literal-smtp-password",
+                },
+            ]
+        },
+    )
+    overlay = {
+        "notifiers": [
+            {"id": "g", "type": "gotify", "enabled": True, "priority": "7"},
+            {
+                "id": "m",
+                "type": "smtp",
+                "enabled": True,
+                "host": "mail.example.net",
+                "from": "radar@example.net",
+                "to": "ops@example.net",
+            },
+        ]
+    }
+    cfg = load_config(path, {}, settings=overlay)
+    by_id = {entry["id"]: entry for entry in cfg.notifiers}
+    assert by_id["g"]["url"] == "https://gotify.example.net"
+    assert by_id["g"]["token"] == "literal-tok"
+    assert by_id["g"]["priority"] == "7"
+    assert by_id["m"]["password"] == "literal-smtp-password"

@@ -691,26 +691,29 @@ def _merge_settings(document: dict, settings: dict) -> None:
         )
     if "notifiers" in settings:
         # A full replacement is how a notifier is added, edited or disabled from the overlay. ``headers`` is a
-        # mapping the overlay may not store at all, and a signing ``secret`` is a credential the overlay may
-        # store only as a reference. Either can stay in the YAML, so both are carried over by id: editing
-        # enablement or an ordinary field must not silently drop authentication headers or unsign a webhook.
-        carried_keys = ("headers", "secret")
+        # mapping the overlay may not store at all, and the reference-only secret keys (``url``, ``secret``,
+        # ``password``, ``token``, ``key``) can stay in the YAML, so all of them are carried over by ``(id, type)``:
+        # editing enablement or an ordinary field must not silently drop authentication headers or credentials, and
+        # changing a notifier's ``type`` must not inherit credentials belonging to another type.
+        carried_keys = ("headers", *NOTIFIER_SECRET_KEYS)
         yaml_notifiers = [
             entry
             for entry in (document.get("notifiers") or [])
             if isinstance(entry, dict) and isinstance(entry.get("id"), str)
         ]
-        carried_by_id = {
-            entry["id"]: {key: entry[key] for key in carried_keys if key in entry} for entry in yaml_notifiers
+        carried_by_owner = {
+            (entry["id"], entry.get("type")): {key: entry[key] for key in carried_keys if key in entry}
+            for entry in yaml_notifiers
         }
-        owners = {entry["id"]: entry for entry in yaml_notifiers}
+        owners = {(entry["id"], entry.get("type")): entry for entry in yaml_notifiers}
         merged = []
         for entry in settings["notifiers"]:
             entry = dict(entry) if isinstance(entry, dict) else entry
             if isinstance(entry, dict):
-                for key, value in (carried_by_id.get(entry.get("id")) or {}).items():
+                owner_key = (entry.get("id"), entry.get("type"))
+                for key, value in (carried_by_owner.get(owner_key) or {}).items():
                     entry.setdefault(key, value)
-                _pin_credential_destination(entry, owners.get(entry.get("id")))
+                _pin_credential_destination(entry, owners.get(owner_key))
             merged.append(entry)
         document["notifiers"] = merged
     if "sources" in settings:
@@ -751,29 +754,35 @@ def _merge_settings(document: dict, settings: dict) -> None:
 #: ``tests/test_settings_overlay.py`` pins this table against every notifier builder, so a new type has to be
 #: classified here before it can ship.
 CREDENTIAL_DESTINATION_KEYS = {"smtp": ("host", "port", "use_tls", "implicit_tls")}
+_NOTIFIER_OWNED_CREDENTIALS = ("headers", "secret", "password", "token", "key")
 
 
 def _pin_credential_destination(entry: dict, owner: dict | None) -> None:
     """Keep a YAML-owned credential where the YAML sends it, whatever the overlay says.
 
-    The settings form stores the whole notifier, including the ``password`` reference the YAML wrote, and that
-    reference is the YAML's own. If the same entry could also change the server and drop TLS, one edit would
-    send the file's password to any host in plaintext. So for an entry that is the same id and type as a YAML
-    notifier owning a ``password``, the destination keys come from the YAML -- their absence included, so a
-    TLS default cannot be switched off by writing a value the file never set. This overwrites, unlike the
-    ``setdefault`` that carries ``headers`` and ``secret``: those are credentials the overlay may not write,
-    these are values it may.
+    The settings form stores the whole notifier, including references or credentials the YAML wrote, and those
+    belong to the YAML. If the same entry could also change SMTP's server and drop TLS, or redirect a ``url``
+    to another variable listed in ``overlay_references``, one edit would send the YAML's credential somewhere
+    else. So for an entry with the same id and type as a YAML notifier owning ``password``, SMTP destination
+    keys come from the YAML -- their absence included, so a TLS default cannot be switched off by writing a
+    value the file never set. Likewise, when a YAML notifier has a ``url`` together with any owned credential
+    (``headers``, ``secret``, ``password``, ``token``, or ``key``), ``url`` is pinned to the YAML value. This
+    overwrites, unlike the ``setdefault`` carry-over: those values are credentials the overlay may not write,
+    while these are destination fields it could otherwise redirect.
 
     The type is read as written, before expansion. That is sound because ``config_from_document`` refuses a
     ``${NAME}`` reference in a notifier ``type``: a document that loads has the type here that the builder gets.
     """
-    if owner is None or entry.get("type") != owner.get("type") or "password" not in owner:
+    if owner is None or entry.get("type") != owner.get("type"):
         return
-    for key in CREDENTIAL_DESTINATION_KEYS.get(str(owner.get("type")), ()):
-        if key in owner:
-            entry[key] = owner[key]
-        else:
-            entry.pop(key, None)
+    if "password" in owner:
+        for key in CREDENTIAL_DESTINATION_KEYS.get(str(owner.get("type")), ()):
+            if key in owner:
+                entry[key] = owner[key]
+            else:
+                entry.pop(key, None)
+    if "url" in owner and any(key in owner for key in _NOTIFIER_OWNED_CREDENTIALS):
+        entry["url"] = owner["url"]
 
 
 def _merge_sources(raw: object, overlay: dict) -> object:
