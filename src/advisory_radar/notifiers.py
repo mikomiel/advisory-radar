@@ -209,14 +209,15 @@ class GotifyNotifier:
 
     def __init__(self, notifier_id: str, url: str, token: str, priority: int = 5) -> None:
         self.id = notifier_id
-        self.url = f"{url.rstrip('/')}/message?token={token}"
+        self.url = f"{url.rstrip('/')}/message"
+        self.token = token
         self.priority = priority
 
     def send(self, entry: dict, http: Http) -> int:
         return _post_json(
             http,
             self.url,
-            {},
+            {"X-Gotify-Key": self.token},
             {
                 "title": entry["title"],
                 "message": entry["body"],
@@ -224,6 +225,30 @@ class GotifyNotifier:
                 "extras": {"client::display": {"contentType": "text/markdown"}},
             },
         )
+
+
+def _smtp_header_value(value: str, name: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"smtp {name} must not be empty")
+    if "\r" in cleaned or "\n" in cleaned:
+        raise ValueError(f"smtp {name} must not contain newline characters")
+    return cleaned
+
+
+def _smtp_recipients(raw: object) -> list[str]:
+    if isinstance(raw, list):
+        if not all(isinstance(item, str) for item in raw):
+            raise ValueError("smtp to must be a comma-separated string or list of addresses")
+        parts = raw
+    elif isinstance(raw, str):
+        parts = raw.split(",")
+    else:
+        raise ValueError("smtp to must be a comma-separated string or list of addresses")
+    recipients = [_smtp_header_value(item, "to") for item in parts if item.strip()]
+    if not recipients:
+        raise ValueError("smtp to must contain at least one recipient")
+    return recipients
 
 
 class SmtpNotifier:
@@ -244,23 +269,28 @@ class SmtpNotifier:
         self.id = notifier_id
         self.host = host
         self.port = port
-        self.from_addr = from_addr
-        self.to = to
+        self.from_addr = _smtp_header_value(from_addr, "from")
+        if not to:
+            raise ValueError("smtp to must contain at least one recipient")
+        self.to = [_smtp_header_value(addr, "to") for addr in to]
         self.username = username
         self.password = password
         self.starttls = starttls
         self.implicit_tls = implicit_tls
 
     def send(self, entry: dict, http: Http) -> int:
+        import email.utils
         import smtplib
+        import ssl
         from email.message import EmailMessage
 
         message = EmailMessage()
         message["Subject"] = entry["title"]
         message["From"] = self.from_addr
         message["To"] = ", ".join(self.to)
+        message["Date"] = email.utils.formatdate(localtime=True)
+        message["Message-ID"] = email.utils.make_msgid()
         message.set_content(entry["body"])
-        import ssl
 
         # A validating context: without it smtplib does not check the server's certificate, and an
         # interception would hand over the configured credentials and silently swallow the message.
@@ -284,7 +314,11 @@ class SmtpNotifier:
                 LOG.warning("smtp: %d recipient(s) refused the message", count)
                 return 0
             return 200
-        except (OSError, smtplib.SMTPException):
+        except (OSError, smtplib.SMTPException) as exc:
+            detail = str(exc)
+            if self.password:
+                detail = detail.replace(self.password, "[redacted]")
+            LOG.warning("smtp %s: delivery failed (%s): %s", self.id, type(exc).__name__, log_safe(detail))
             return 0
 
     def _login(self, smtp) -> None:
@@ -322,7 +356,7 @@ NOTIFIER_BUILDERS = {
         cfg["host"],
         int(cfg.get("port", 587)),
         cfg["from"],
-        [a.strip() for a in str(cfg["to"]).split(",") if a.strip()],
+        _smtp_recipients(cfg["to"]),
         cfg.get("username"),
         cfg.get("password"),
         # `use_tls: true` is STARTTLS on the submission port (587); implicit TLS (465) is `implicit_tls: true`.
