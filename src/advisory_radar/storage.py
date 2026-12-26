@@ -3,7 +3,8 @@
 The pipeline owns the document and ``state.py`` owns its JSON primitives and schema tag; a store owns only
 where those bytes are kept and the exclusive lock around a pass. Both promises are the same for every store
 because the pipeline depends on them: a save is atomic, so no reader ever sees half a document, and the lock
-excludes every other writer -- a pass saves inside it after every source and every delivery.
+excludes every other writer -- a pass saves inside it when source state changes, before delivery,
+after each acknowledgement, and at the end of the pass.
 
 A configured PostgreSQL URL embeds a password, so nothing here renders the value it was given. Refusals name
 the supported forms, ``PostgreSqlStore.__repr__`` names host and database only, and a driver message is
@@ -219,8 +220,9 @@ class SqliteStore:
     """The document in a one-row SQLite table, with the lock in a sidecar database.
 
     The lock is not a transaction on the document database. A ``BEGIN IMMEDIATE`` held for the whole pass
-    would collide with this store's own ``save()``, which the pipeline calls inside the lock after every
-    source and every delivery; folding the pass into one write transaction instead would roll back the record
+    would collide with this store's own ``save()``, which the pipeline calls inside the lock when source
+    state changes, before delivery, after each acknowledgement, and at the end of the pass; folding the pass
+    into one write transaction instead would roll back the record
     of messages already sent and resend them. The sidecar gives the same cross-process exclusion without
     coupling the lock to the document's write transaction.
 
@@ -287,7 +289,7 @@ class SqliteStore:
         A fault here is the store being unusable -- a full disk, a read-only database -- not a pass-level
         error, so it is translated into the refusal the pipeline and the CLI already report.
         """
-        payload = serialize_json(document)
+        payload = serialize_json(document, compact=True)
         try:
             connection = self._connect()
             try:
@@ -582,7 +584,7 @@ class PostgreSqlStore:
 
     def save(self, document: dict) -> None:
         """One upsert, committed on its own: the row is replaced whole or not at all."""
-        payload = serialize_json(document)
+        payload = serialize_json(document, compact=True)
         with self._connection() as connection:
             self._prepare(connection)
             self._run(connection, _POSTGRES_UPSERT, (payload,))
