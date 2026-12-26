@@ -17,6 +17,7 @@ Only the maintainer changes the variable. With `true`, these rules replace the o
   not be edited later. A new head needs a new approval, and so does a change of the base branch.
 - No pull request is exempt from the review. A dependency update and the release pull request need an approval too.
 - The policy lists the ordinary paths. A person merges every other path, also `LICENSE` and `.gitignore`.
+- A person merges every pull request from a fork, whatever it changes.
 
 When a sensitive path changes, change both files until the previous automation is removed. The rest of this page
 describes the automation that runs while the variable is unset.
