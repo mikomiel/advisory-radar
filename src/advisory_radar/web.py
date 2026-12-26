@@ -1752,6 +1752,15 @@ FORM_BODY_LIMIT = 64 * 1024
 OPML_FEED_LIMIT = 100
 
 
+def _notifier_field_text(value: object) -> str:
+    """Render a plain notifier field for an HTML text input, joining list values with commas."""
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
+    if value is None:
+        return ""
+    return str(value)
+
+
 def notifier_form_keys(spec: NotifierSpec) -> tuple[str, ...]:
     """The keys the /config form edits as plain text for one notifier type, in the catalogue's order.
 
@@ -3748,9 +3757,14 @@ def create_app(
             # again in the next. A key the type does not read is not the form's to change, so it stays as written.
             fields = " ".join(
                 f"<label>{key}<input type='text' name='field:{esc(identifier)}:{key}' "
-                f"value='{esc(entry.get(key, '') if draft is None else draft.get(f'field:{identifier}:{key}', ''))}' "
+                f"value='{esc(shown)}' "
                 f"aria-label='{esc(key)} for {esc(identifier)}'></label>"
                 for key in (notifier_form_keys(spec) if spec else ())
+                for shown in [
+                    _notifier_field_text(entry.get(key, ""))
+                    if draft is None
+                    else draft.get(f"field:{identifier}:{key}", "")
+                ]
             )
             # A credential position is shown only when it is a reference: echoing a literal value into the page
             # would publish the secret the field exists to keep out of the configuration file.
@@ -5070,7 +5084,13 @@ def create_app(
                 # Only a key the row rendered is the form's to set or clear; any other key stays as written.
                 for key in notifier_form_keys(spec):
                     value = first(form, f"field:{identifier}:{key}").strip()
-                    if value:
+                    if isinstance(entry.get(key), list):
+                        parts = [part.strip() for part in value.split(",") if part.strip()]
+                        if parts:
+                            updated[key] = parts
+                        else:
+                            updated.pop(key, None)
+                    elif value:
                         updated[key] = value
                     else:
                         updated.pop(key, None)

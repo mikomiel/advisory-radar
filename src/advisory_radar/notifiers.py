@@ -205,7 +205,7 @@ class NtfyNotifier:
 
 
 class GotifyNotifier:
-    """A Gotify server: POST /message?token=..."""
+    """A Gotify server: POST /message with the application token in X-Gotify-Key."""
 
     def __init__(self, notifier_id: str, url: str, token: str, priority: int = 5) -> None:
         self.id = notifier_id
@@ -227,7 +227,9 @@ class GotifyNotifier:
         )
 
 
-def _smtp_header_value(value: str, name: str) -> str:
+def _smtp_header_value(value: object, name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"smtp {name} must be a string")
     cleaned = value.strip()
     if not cleaned:
         raise ValueError(f"smtp {name} must not be empty")
@@ -315,10 +317,13 @@ class SmtpNotifier:
                 return 0
             return 200
         except (OSError, smtplib.SMTPException) as exc:
-            detail = str(exc)
-            if self.password:
-                detail = detail.replace(self.password, "[redacted]")
-            LOG.warning("smtp %s: delivery failed (%s): %s", self.id, type(exc).__name__, log_safe(detail))
+            code = getattr(exc, "smtp_code", None)
+            if isinstance(code, int):
+                LOG.warning("smtp %s: delivery failed (%s, code %d)", log_safe(self.id), type(exc).__name__, code)
+            elif isinstance(exc, OSError) and exc.errno is not None:
+                LOG.warning("smtp %s: delivery failed (%s, errno %d)", log_safe(self.id), type(exc).__name__, exc.errno)
+            else:
+                LOG.warning("smtp %s: delivery failed (%s)", log_safe(self.id), type(exc).__name__)
             return 0
 
     def _login(self, smtp) -> None:

@@ -271,7 +271,7 @@ def test_smtp_recipients_headers_validation_and_redacted_errors(monkeypatch, cap
     for bad_to in ([], ["   "], "", " , ", [123], "a@example.net\r\nBcc: x@example.net", ["a\nb@example.net"]):
         with pytest.raises(ValueError):
             build_notifier({**base, "to": bad_to}, {})
-    for bad_from in ("", "  ", "radar@example.net\r\nBcc: x@example.net", "radar\n@example.net"):
+    for bad_from in ("", "  ", None, 123, "radar@example.net\r\nBcc: x@example.net", "radar\n@example.net"):
         with pytest.raises(ValueError):
             build_notifier({**base, "to": "ops@example.net", "from": bad_from}, {})
 
@@ -314,7 +314,30 @@ def test_smtp_recipients_headers_validation_and_redacted_errors(monkeypatch, cap
     with caplog.at_level(logging.WARNING, logger="advisory_radar"):
         assert list_notifier.send({"title": "Alert", "body": "Body"}, lambda *a: (0, {}, b"")) == 0
     assert "delivery failed" in caplog.text
+    assert "SMTPAuthenticationError" in caplog.text and "535" in caplog.text
     assert "super-secret-smtp-password" not in caplog.text
+
+    backslash_pw = r"p\w'secret"
+    backslash_notifier = build_notifier({**base, "to": "ops@example.net", "password": backslash_pw}, {})
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        assert backslash_notifier.send({"title": "Alert", "body": "Body"}, lambda *a: (0, {}, b"")) == 0
+    assert "delivery failed" in caplog.text
+    assert "SMTPAuthenticationError" in caplog.text and "535" in caplog.text
+    assert backslash_pw not in caplog.text
+    assert r"p\\w" not in caplog.text
+    assert "secret" not in caplog.text
+
+    class TimeoutSMTP(FakeSMTP):
+        def send_message(self, message):
+            raise TimeoutError("timed out")
+
+    monkeypatch.setattr(smtplib, "SMTP", TimeoutSMTP)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        assert list_notifier.send({"title": "Alert", "body": "Body"}, lambda *a: (0, {}, b"")) == 0
+    assert "delivery failed" in caplog.text
+    assert "TimeoutError" in caplog.text
     direct = SmtpNotifier("m", "h", 587, "f@example.net", ["t@example.net"], None, None, True, False)
     assert isinstance(direct, SmtpNotifier)
 
