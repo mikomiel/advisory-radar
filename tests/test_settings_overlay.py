@@ -1586,3 +1586,25 @@ def test_yaml_literal_notifier_secrets_survive_overlay_merge(tmp_path):
     assert by_id["g"]["token"] == "literal-tok"
     assert by_id["g"]["priority"] == "7"
     assert by_id["m"]["password"] == "literal-smtp-password"
+
+
+@pytest.mark.parametrize(
+    "yaml_notifiers",
+    [
+        [],
+        [{"id": "g-renamed", "type": "gotify", "url": "https://gotify.example.net", "token": "literal-tok"}],
+        [{"id": "g", "type": "ntfy", "url": "https://ntfy.example.net", "topic": "alerts"}],
+    ],
+)
+def test_orphan_overlay_notifier_missing_yaml_credentials_gives_actionable_error(tmp_path, yaml_notifiers):
+    path = write_config(tmp_path, {"notifiers": yaml_notifiers})
+    overlay = {"notifiers": [{"id": "g", "type": "gotify", "enabled": True, "priority": "7"}]}
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, {}, settings=overlay)
+    message = str(caught.value)
+    assert "'g'" in message and "gotify" in message
+    assert "url" in message and "token" in message
+    assert "settings.json" in message
+
+    disabled_overlay = {"notifiers": [{"id": "g", "type": "gotify", "enabled": False, "priority": "7"}]}
+    assert load_config(path, {}, settings=disabled_overlay).notifiers == ()

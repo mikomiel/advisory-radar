@@ -1765,9 +1765,10 @@ def notifier_form_keys(spec: NotifierSpec) -> tuple[str, ...]:
 
 #: The one credential-bearing key a configured notifier's row edits, as an environment reference: ``secret`` signs
 #: a generic webhook's requests, and a value that is not a whole ``${NAME}``/``${NAME_FILE}`` reference is refused
-#: when the overlay is saved. It is the only one because the overlay merge carries the YAML's ``secret`` over by
-#: id, so an empty field cannot strip a credential the file owns; ``url``, ``password``, ``token`` and ``key`` have
-#: no such carry-over, so they are collected only when a notifier is added, never re-submitted by a row.
+#: when the overlay is saved. The overlay merge carries ``headers`` and YAML-owned credential keys (``url``,
+#: ``secret``, ``password``, ``token``, ``key``) over by ``(id, type)``, so an empty field cannot strip a
+#: credential the file owns; ``url``, ``password``, ``token`` and ``key`` remain collected only when a notifier is
+#: added, never re-submitted by a row.
 NOTIFIER_REFERENCE_KEYS = ("secret",)
 
 
@@ -5545,7 +5546,8 @@ def create_app(
             "references are set when the notifier is added, so to point one elsewhere add a new notifier and "
             "disable the old one, or edit the YAML. An smtp notifier whose password the YAML holds keeps its "
             "host, port and TLS flags from the YAML too, so a saved edit cannot send that password "
-            "elsewhere.</p>"
+            "elsewhere. Any notifier whose YAML entry holds a credential alongside its <code>url</code> keeps "
+            "that <code>url</code> from the YAML, and literal YAML secrets stay in the YAML.</p>"
             f"{notifier_catalogue_table()}"
             f'<form method="post" action="/config/notifiers">{csrf}{form_state}'
             f"{notifier_form_entries(notifiers, running, draft_notifiers)}"

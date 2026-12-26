@@ -21,7 +21,7 @@ from pathlib import Path
 import yaml
 
 from .budget import DEFAULT_PASS_BUDGET_SECONDS, MAX_PASS_BUDGET_SECONDS, MIN_PASS_BUDGET_SECONDS
-from .catalogue import SOURCE_SPECS
+from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS
 from .delivery import QuietHours, parse_quiet_hours
 from .inventory import INVENTORY_NAME
 from .messages import DEFAULT_LANGUAGE, LANGUAGES
@@ -714,6 +714,15 @@ def _merge_settings(document: dict, settings: dict) -> None:
                 for key, value in (carried_by_owner.get(owner_key) or {}).items():
                     entry.setdefault(key, value)
                 _pin_credential_destination(entry, owners.get(owner_key))
+                spec = NOTIFIER_SPECS.get(entry.get("type")) if isinstance(entry.get("type"), str) else None
+                if spec is not None and entry.get("enabled", True) is not False:
+                    missing_secrets = [key for key in spec.required if key in spec.secret_keys and key not in entry]
+                    if missing_secrets:
+                        raise ConfigError(
+                            f"settings: notifier {entry.get('id')!r} ({spec.kind}) is missing required credential "
+                            f"key(s) {', '.join(missing_secrets)} (the matching YAML entry may have been removed, "
+                            "renamed, or changed type; update or remove it in settings.json)"
+                        )
             merged.append(entry)
         document["notifiers"] = merged
     if "sources" in settings:
@@ -754,7 +763,7 @@ def _merge_settings(document: dict, settings: dict) -> None:
 #: ``tests/test_settings_overlay.py`` pins this table against every notifier builder, so a new type has to be
 #: classified here before it can ship.
 CREDENTIAL_DESTINATION_KEYS = {"smtp": ("host", "port", "use_tls", "implicit_tls")}
-_NOTIFIER_OWNED_CREDENTIALS = ("headers", "secret", "password", "token", "key")
+_NOTIFIER_OWNED_CREDENTIALS = ("headers", *(key for key in NOTIFIER_SECRET_KEYS if key != "url"))
 
 
 def _pin_credential_destination(entry: dict, owner: dict | None) -> None:
