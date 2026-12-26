@@ -173,9 +173,9 @@ wins**, so the most specific rule goes first. A rule matches on one or more of:
 
 | Match key | Matches when |
 |---|---|
-| `source` | the message came from the source with that id; an escalation or an Adobe bulletin has no source, so it never matches a source rule |
+| `source` | the message came from the source with that id; an escalation has no source, so it never matches a source rule; Adobe Commerce bulletins use `adobe-commerce` |
 | `tag` | the message's severity is exactly that value (`critical` or `warning`) |
-| `product` | the item matched that watchlist product id; a message without a product match, such as an escalation, never matches a product rule |
+| `product` | the item matched that watchlist product id; Adobe Commerce bulletins carry `magento` and `adobe-commerce`; a message without a product match, such as an escalation, never matches a product rule |
 | `ids` | any id in the message matches the pattern, case-insensitively (`CVE-2026-*`, `GHSA-*`) |
 | `min_cvss` | the highest CVSS measured for a CVE the message names is at least this number (`0 < x <= 10`) |
 | `epss_gte` | the highest EPSS measured for a CVE the message names is at least this number (`0 < x <= 1`) |
@@ -187,17 +187,21 @@ measured score never satisfies a numeric predicate — an advisory with no CVE i
 advisory-level OSV label, not a CVE measurement — and an unmeasured KEV membership, because
 the catalog could not be read, satisfies neither `kev: true` nor `kev: false`: the rule
 describes evidence the message does not have, and a route chosen for a fact nobody observed
-is worse than no rule. An escalation carries the score and EPSS of the CVE it names, so the
-predicates apply to it; it carries no source and no product, so it matches no `source` rule
-and no `product` rule, and `/thresholds` with the message kind set to Escalation shows which
-of your rules that skips.
+is worse than no rule. Adobe Commerce bulletins carry `source_id: "adobe-commerce"`,
+`products: ["magento", "adobe-commerce"]`, `scores` from the bulletin's CVEs when detail pages
+are available, and `kev` (`true`, `false`, or `None` when the KEV catalog could not be read; KEV
+follow-ups set `kev: true` and `scores: {}`). An escalation carries the score and EPSS of the CVE
+it names, so the predicates apply to it; it carries no source and no product, so it matches no
+`source` rule and no `product` rule, and `/thresholds` with the message kind set to Escalation
+shows which of your rules that skips.
 
 A `match.tag` outside `critical` and `warning` is refused when the configuration loads: a
 message can carry no other tag, so such a rule could never fire. A `match.min_cvss` outside
 0..10, a `match.epss_gte` outside 0..1 and a `match.kev` that is not a boolean are refused the
 same way — a rule outside the range a score occupies could never fire either. A rule naming a
 source id that no source defines still loads — a rule may be staged before its source — and
-`/config` reports it as inert until that source exists.
+`/config` reports it as inert until that source exists (when `adobe_commerce: true`, `/config` also
+recognises `adobe-commerce` as a configured source).
 
 Every key present in one rule must match. `notifiers` names the enabled channels the
 message goes to, and `default` is used when no rule matches. Every id must name an

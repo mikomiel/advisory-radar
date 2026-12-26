@@ -44,6 +44,7 @@ from .config import (
     THRESHOLD_KEYS,
     Config,
     ConfigError,
+    _bool_option,
     config_from_document,
     env_secret,
     expand_entry,
@@ -5279,6 +5280,14 @@ def create_app(
         configured_source_ids = {
             effective_id(entry) for entry in sources if isinstance(entry, dict) and isinstance(entry.get("id"), str)
         }
+        raw_adobe = document.get("adobe_commerce", False)
+        if isinstance(raw_adobe, str):
+            raw_adobe = expand_text(raw_adobe)
+        try:
+            if _bool_option(raw_adobe, "adobe_commerce"):
+                configured_source_ids.add(core.ADOBE_SOURCE_ID)
+        except ConfigError:
+            pass
         route_warnings = []
         for index, route in enumerate(routes, start=1):
             match = route.get("match") if isinstance(route, dict) else None

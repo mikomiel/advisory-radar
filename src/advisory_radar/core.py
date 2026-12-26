@@ -1543,8 +1543,9 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
     ``tag``/``source_id``/``source``/``levels``/``scores`` are the classification the message was sent with,
     and the identifiers, KEV-only CVEs and matched products answer the rest of the advisory page from the
     record alone. ``source`` is display text -- a feed item's advisory heading or an Adobe bulletin's name --
-    while ``source_id`` is the configured source the item was queued from and ``""`` for an escalation or a
-    bulletin, which are not feed items. ``at`` and ``outcome`` are the event's own time and result, so a later
+    while ``source_id`` is the configured source the item was queued from, ``ADOBE_SOURCE_ID`` for an Adobe
+    Commerce bulletin, and ``""`` for an escalation, which is not a feed item or bulletin. ``at`` and
+    ``outcome`` are the event's own time and result, so a later
     escalation or drop keeps its event beside the first-seen record instead of overwriting it. The body is
     deliberately absent: it is the rendered text, not a fact. ``queued_at`` travels too, because the message
     was owed from that moment: the inbox must not move an identifier's ownership when delivery succeeds.
@@ -2064,9 +2065,9 @@ def classify_new(
     here, so it keeps the language it was queued in when the setting changes later.
 
     ``source_id`` is the configured ``source.id`` the items came from, and each queued message records it with
-    the watchlist products the item matched. Routing reads both; a message queued elsewhere (an escalation, an
-    Adobe bulletin) has neither, so it falls through ``source``/``product`` rules to ``tag``, ``ids`` or the
-    default.
+    the watchlist products the item matched. Routing reads both; Adobe Commerce bulletins record
+    ``ADOBE_SOURCE_ID`` and ``ADOBE_PRODUCTS`` directly, while an escalation has neither, so it falls through
+    ``source``/``product`` rules to ``tag``, ``ids`` or the default.
 
     ``out_of_time`` says the pass budget is spent (``budget``). Nothing is looked up after that: the items still to
     do are returned, so they are carried and measured by a later pass, and an item whose lookups the budget cut
@@ -2699,11 +2700,21 @@ def _queued(entry: dict, now: int) -> dict:
     return entry
 
 
+ADOBE_SOURCE_ID = "adobe-commerce"
+ADOBE_PRODUCTS = ("magento", "adobe-commerce")
+
+
 def _adobe_new_message(
-    bulletin: adobe.Bulletin, detail: adobe.Detail | None, exploited: str, language: str = DEFAULT_LANGUAGE
+    bulletin: adobe.Bulletin,
+    detail: adobe.Detail | None,
+    exploited: str,
+    language: str = DEFAULT_LANGUAGE,
+    *,
+    kev_listed: bool | None = None,
 ) -> dict:
     decision = adobe_decision(bulletin, detail, exploited)
-    scores = [cve.cvss for cve in detail.cves if cve.cvss is not None] if detail else []
+    cve_scores = {cve.cve: cve.cvss for cve in detail.cves if cve.cvss is not None} if detail else {}
+    scores = list(cve_scores.values())
     no_details = messages.text(language, "adobe.no_details")
     head = [
         (messages.text(language, "adobe.label.bulletin"), bulletin.apsb),
@@ -2727,8 +2738,7 @@ def _adobe_new_message(
         lines.append((messages.text(language, "adobe.label.hotfix"), _md(detail.hotfix_note)))
     tag = "critical" if decision else "warning"
     title, body = render_adobe(tag, bulletin.apsb, head, lines, decision, bulletin.url, language=language)
-    # No source_id and no products: a bulletin is not a feed item, so routing falls through a source/product
-    # rule to tag, ids or the default.
+    # Expose source_id, products, CVSS scores and KEV state so routing rules can match Adobe Commerce bulletins.
     return {
         "kind": "adobe",
         "tag": tag,
@@ -2737,6 +2747,10 @@ def _adobe_new_message(
         "ids": [bulletin.apsb],
         "cves": [],
         "levels": {},
+        "source_id": ADOBE_SOURCE_ID,
+        "products": list(ADOBE_PRODUCTS),
+        "scores": cve_scores,
+        "kev": kev_listed,
         "source": f"Adobe Commerce {bulletin.apsb}",
         "link": bulletin.url,
     }
@@ -2750,7 +2764,7 @@ def _adobe_kev_message(bulletin: adobe.Bulletin, listed: Sequence[str], language
         (messages.text(language, "adobe.label.kev"), _shown_ids(listed, language)),
     ]
     title, body = render_adobe("critical", bulletin.apsb, head, [], True, bulletin.url, language=language)
-    # Same as a new bulletin: no source_id or products, so tag, ids or the default decide.
+    # Expose source_id, products and KEV state so routing rules can match KEV follow-up bulletins.
     return {
         "kind": "adobe-kev",
         "tag": "critical",
@@ -2759,6 +2773,10 @@ def _adobe_kev_message(bulletin: adobe.Bulletin, listed: Sequence[str], language
         "ids": [bulletin.apsb],
         "cves": [],
         "levels": {},
+        "source_id": ADOBE_SOURCE_ID,
+        "products": list(ADOBE_PRODUCTS),
+        "scores": {},
+        "kev": True,
         "source": f"Adobe Commerce {bulletin.apsb}",
         "link": bulletin.url,
     }
@@ -2940,7 +2958,10 @@ def adobe_pass(
         backlog.pop(bulletin.apsb, None)  # delivered: no longer outstanding
         cves = list(dict.fromkeys((*bulletin.cves, *(cve.cve for cve in detail.cves))) if detail else bulletin.cves)
         exploited = adobe_exploited(cves, detail, kev, kev_known)
-        state["pending"].append(_queued(_adobe_new_message(bulletin, detail, exploited, language), now))
+        kev_listed = any(cve in kev for cve in cves) if kev_known else None
+        state["pending"].append(
+            _queued(_adobe_new_message(bulletin, detail, exploited, language, kev_listed=kev_listed), now)
+        )
         seen[bulletin.apsb] = {"cves": cves, "at": now, "exploited": exploited == "yes"}
         queued += 1
     if retry:
