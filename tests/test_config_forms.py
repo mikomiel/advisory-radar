@@ -1046,3 +1046,62 @@ def test_the_form_given_back_can_be_corrected_and_saved(tmp_path):
     )
     assert saved.status_code == 303, saved.text
     assert page.overlay()["sources_added"][0]["token"] == "${NEW_TOKEN}"
+
+
+def test_smtp_list_recipients_roundtrip_through_notifiers_form(tmp_path):
+    from advisory_radar.notifiers import SmtpNotifier
+
+    body = """\
+sources: []
+notifiers:
+  - id: ops
+    type: ntfy
+    url: ${OPS_HOOK}
+    topic: advisories
+  - id: mail
+    type: smtp
+    host: smtp.example.net
+    from: radar@example.net
+    to:
+      - ops@example.net
+      - sec@example.net
+    password: ${SMTP_PASSWORD}
+overlay_references: [NEW_URL, NEW_PASSWORD, NEW_TOKEN, NEW_KEY, NEW_SECRET]
+"""
+    page = Page(tmp_path, body=body)
+    rows = notifier_rows(page.get().text)
+    assert "value='ops@example.net, sec@example.net'" in rows["mail"]
+    assert "['ops@example.net'" not in rows["mail"]
+
+    # Toggling another notifier keeps mail's YAML list recipients intact as a list.
+    mail_fields = {
+        "enabled:mail": "1",
+        "field:mail:host": "smtp.example.net",
+        "field:mail:port": "",
+        "field:mail:from": "radar@example.net",
+        "field:mail:to": "ops@example.net, sec@example.net",
+        "field:mail:username": "",
+        "field:mail:use_tls": "",
+        "field:mail:implicit_tls": "",
+        "field:ops:topic": "advisories",
+        "field:ops:priority": "",
+    }
+    response = page.post("/config/notifiers", **mail_fields)
+    assert response.status_code == 303, response.text
+    saved = {entry["id"]: entry for entry in page.overlay()["notifiers"]}
+    assert saved["mail"]["to"] == ["ops@example.net", "sec@example.net"]
+    live_mail = next(n for n in page.runtime.notifiers if isinstance(n, SmtpNotifier))
+    assert live_mail.to == ["ops@example.net", "sec@example.net"]
+
+    # Editing the comma-joined list saves back as a cleaned list.
+    edited = page.post("/config/notifiers", **{**mail_fields, "field:mail:to": "ops@example.net, eng@example.net"})
+    assert edited.status_code == 303, edited.text
+    saved = {entry["id"]: entry for entry in page.overlay()["notifiers"]}
+    assert saved["mail"]["to"] == ["ops@example.net", "eng@example.net"]
+    live_mail = next(n for n in page.runtime.notifiers if isinstance(n, SmtpNotifier))
+    assert live_mail.to == ["ops@example.net", "eng@example.net"]
+
+    # Clearing all recipients while enabled is refused.
+    cleared = page.post("/config/notifiers", **{**mail_fields, "field:mail:to": " , "})
+    assert cleared.status_code == 400
+    assert "needs to" in cleared.text
