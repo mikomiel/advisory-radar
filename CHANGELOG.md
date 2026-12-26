@@ -11,6 +11,13 @@ release decision: the `vX.Y.Z` tag it creates is what builds and publishes
 section by hand -- [CONTRIBUTING.md](CONTRIBUTING.md#releases) owns the release
 boundary.
 
+## [0.8.0](https://github.com/mikomiel/advisory-radar/compare/v0.7.0...v0.8.0) (2026-12-26)
+
+
+### Added
+
+* skip idle-pass saves and store compact JSON in SQL backends ([#196](https://github.com/mikomiel/advisory-radar/issues/196)) ([2b2738b](https://github.com/mikomiel/advisory-radar/commit/2b2738b12bf6aaee0a983c3b576aa27beee1183d))
+
 ## [0.7.0](https://github.com/mikomiel/advisory-radar/compare/v0.6.0...v0.7.0) (2026-12-22)
 
 
