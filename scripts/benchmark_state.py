@@ -28,7 +28,7 @@ leaves the machine. The work directory decides the filesystem the saves are meas
 volume uses with ``--workdir``; the report states the cost of one small ``fsync`` there, so that a number can be
 read against the disk it came from. The memory columns are what Python allocated above the baseline
 (``tracemalloc``), not the resident size of the process. PostgreSQL is not measured: it needs a server, and it
-keeps the same indented text the SQLite store does.
+keeps the same compact text the JSON and SQLite stores do.
 """
 
 from __future__ import annotations
@@ -486,8 +486,8 @@ def _run_pass(runtime: Runtime, items: list[core.Item], now: int) -> dict:
 
 
 def _document_size(document: dict, store: str) -> int:
-    """The bytes of the text a store keeps for ``document``: the JSON store writes it compact, SQLite indented."""
-    return len(serialize_json(document, compact=(store == "json")).encode("utf-8"))
+    """The bytes of the text a store keeps for ``document``: all stores write compact JSON."""
+    return len(serialize_json(document, compact=True).encode("utf-8"))
 
 
 def _measure_passes(runtime: Runtime, store: str, now: int) -> dict:
