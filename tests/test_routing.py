@@ -48,7 +48,7 @@ class TestSelect:
         routes = [{"match": {"source": "php-releases"}, "notifiers": ["matrix"]}]
         entry = {"source_id": "php-releases", "tag": "warning"}
         assert routing.select(entry, routes, (), ENABLED) == (["matrix"], "route 1")
-        # An entry without a source id (an escalation, an Adobe bulletin) never matches a source rule.
+        # An entry without a source id (such as an escalation) never matches a source rule.
         assert routing.select({"tag": "warning"}, routes, ["discord"], ENABLED) == (["discord"], "default")
         assert routing.select({"source_id": "other", "tag": "warning"}, routes, (), ENABLED) == (ENABLED, "all")
 
@@ -778,3 +778,46 @@ def test_adobe_pass_records_routing_fields_and_kev_evidence(kev_known, kev, expe
     assert queued["products"] == ["magento", "adobe-commerce"]
     assert queued["kev"] is expected
     assert queued["scores"] == {"CVE-2026-2001": 9.8}
+
+
+@pytest.mark.parametrize(
+    ("adobe_line", "env", "expect_inert"),
+    [
+        ("adobe_commerce: true", {}, False),
+        ('adobe_commerce: "${ENABLE_ADOBE}"', {"ENABLE_ADOBE": "true"}, False),
+        ("adobe_commerce: false", {}, True),
+        ("", {}, True),
+    ],
+)
+def test_config_route_checker_recognises_adobe_commerce(tmp_path, monkeypatch, adobe_line, env, expect_inert):
+    from fastapi.testclient import TestClient
+
+    from advisory_radar.runtime import Runtime
+    from advisory_radar.web import create_app
+
+    token = "test-auth-token-0123456789abcdef"
+    monkeypatch.setenv("ADVISORY_RADAR_INSECURE_COOKIES", "1")
+    cfg_path = tmp_path / "config.yml"
+    extra = f"{adobe_line}\n" if adobe_line else ""
+    cfg_path.write_text(
+        f"{extra}"
+        "sources: []\n"
+        "notifiers:\n"
+        "  - id: ops\n"
+        "    type: log\n"
+        "routes:\n"
+        "  - match:\n"
+        "      source: adobe-commerce\n"
+        "    notifiers: [ops]\n"
+        f"state_path: {tmp_path}/state.json\n"
+    )
+    environment = {"ADVISORY_RADAR_AUTH_TOKEN": token, "ADVISORY_RADAR_INSECURE_COOKIES": "1", **env}
+    runtime = Runtime.build(cfg_path, environment)
+    try:
+        client = TestClient(create_app(runtime, environment))
+        assert client.post("/login", data={"token": token}, follow_redirects=False).status_code == 303
+        page = client.get("/config")
+        assert page.status_code == 200
+        assert ("stays inert" in page.text) is expect_inert
+    finally:
+        runtime.detach_redaction()

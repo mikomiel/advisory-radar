@@ -200,7 +200,8 @@ message can carry no other tag, so such a rule could never fire. A `match.min_cv
 0..10, a `match.epss_gte` outside 0..1 and a `match.kev` that is not a boolean are refused the
 same way — a rule outside the range a score occupies could never fire either. A rule naming a
 source id that no source defines still loads — a rule may be staged before its source — and
-`/config` reports it as inert until that source exists.
+`/config` reports it as inert until that source exists (when `adobe_commerce: true`, `/config` also
+recognises `adobe-commerce` as a configured source).
 
 Every key present in one rule must match. `notifiers` names the enabled channels the
 message goes to, and `default` is used when no rule matches. Every id must name an

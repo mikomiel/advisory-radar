@@ -1543,8 +1543,9 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
     ``tag``/``source_id``/``source``/``levels``/``scores`` are the classification the message was sent with,
     and the identifiers, KEV-only CVEs and matched products answer the rest of the advisory page from the
     record alone. ``source`` is display text -- a feed item's advisory heading or an Adobe bulletin's name --
-    while ``source_id`` is the configured source the item was queued from and ``""`` for an escalation or a
-    bulletin, which are not feed items. ``at`` and ``outcome`` are the event's own time and result, so a later
+    while ``source_id`` is the configured source the item was queued from, ``ADOBE_SOURCE_ID`` for an Adobe
+    Commerce bulletin, and ``""`` for an escalation, which is not a feed item or bulletin. ``at`` and
+    ``outcome`` are the event's own time and result, so a later
     escalation or drop keeps its event beside the first-seen record instead of overwriting it. The body is
     deliberately absent: it is the rendered text, not a fact. ``queued_at`` travels too, because the message
     was owed from that moment: the inbox must not move an identifier's ownership when delivery succeeds.
@@ -2064,9 +2065,9 @@ def classify_new(
     here, so it keeps the language it was queued in when the setting changes later.
 
     ``source_id`` is the configured ``source.id`` the items came from, and each queued message records it with
-    the watchlist products the item matched. Routing reads both; a message queued elsewhere (an escalation, an
-    Adobe bulletin) has neither, so it falls through ``source``/``product`` rules to ``tag``, ``ids`` or the
-    default.
+    the watchlist products the item matched. Routing reads both; Adobe Commerce bulletins record
+    ``ADOBE_SOURCE_ID`` and ``ADOBE_PRODUCTS`` directly, while an escalation has neither, so it falls through
+    ``source``/``product`` rules to ``tag``, ``ids`` or the default.
 
     ``out_of_time`` says the pass budget is spent (``budget``). Nothing is looked up after that: the items still to
     do are returned, so they are carried and measured by a later pass, and an item whose lookups the budget cut
