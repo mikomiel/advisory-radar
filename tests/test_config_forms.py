@@ -1046,3 +1046,59 @@ def test_the_form_given_back_can_be_corrected_and_saved(tmp_path):
     )
     assert saved.status_code == 303, saved.text
     assert page.overlay()["sources_added"][0]["token"] == "${NEW_TOKEN}"
+
+
+def test_saving_notifiers_with_yaml_literal_secrets_keeps_literals_out_of_overlay(tmp_path):
+    body = (
+        "sources: []\n"
+        "notifiers:\n"
+        "  - id: gotify\n"
+        "    type: gotify\n"
+        "    url: https://gotify.example.net\n"
+        "    token: literal-gotify-token\n"
+        "  - id: ntfy\n"
+        "    type: ntfy\n"
+        "    url: https://ntfy.example.net\n"
+        "    topic: alerts\n"
+        "  - id: hook\n"
+        "    type: webhook\n"
+        "    url: https://hook.example.net/in\n"
+        "    secret: literal-webhook-secret\n"
+    )
+    page = Page(tmp_path, body=body)
+    # Toggling enabled and editing a plain field succeeds without copying literals into settings.json.
+    response = page.post(
+        "/config/notifiers",
+        **{
+            "enabled:gotify": "1",
+            "field:gotify:priority": "4",
+            "field:ntfy:topic": "alerts",
+            "enabled:hook": "1",
+        },
+    )
+    assert response.status_code == 303, response.text
+    raw_overlay = json.dumps(page.overlay())
+    assert "https://gotify.example.net" not in raw_overlay
+    assert "literal-gotify-token" not in raw_overlay
+    assert "https://ntfy.example.net" not in raw_overlay
+    assert "literal-webhook-secret" not in raw_overlay
+    by_id = {entry["id"]: entry for entry in page.runtime.cfg.notifiers}
+    assert by_id["gotify"]["token"] == "literal-gotify-token"
+    assert by_id["gotify"]["priority"] == "4"
+    assert "ntfy" not in by_id
+    assert by_id["hook"]["secret"] == "literal-webhook-secret"
+
+    # Clearing a plain required field on an enabled notifier is still refused.
+    refused_plain = page.post(
+        "/config/notifiers",
+        **{"enabled:ntfy": "1", "field:ntfy:topic": ""},
+    )
+    assert refused_plain.status_code == 400 and "ntfy (ntfy) needs topic." in refused_plain.text
+
+    # Typing a new literal secret into the webhook row is still refused.
+    refused_literal = page.post(
+        "/config/notifiers",
+        **{"enabled:hook": "1", "field:hook:secret": "new-typed-literal"},
+    )
+    assert refused_literal.status_code == 400
+    assert "new-typed-literal" not in refused_literal.text

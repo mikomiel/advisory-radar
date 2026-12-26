@@ -2214,3 +2214,31 @@ def test_a_text_id_webhook_entry_is_still_released(tmp_path):
     stored = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
     assert "CVE-2026-4242" in stored["seen"]
     assert not (stored.get("webhook_inbox") or {}).get("wh"), "a text-named id must still release the entry"
+
+
+def test_create_app_redacts_auth_and_webhook_process_secrets(tmp_path):
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(f"sources: []\nnotifiers: []\nstate_path: {tmp_path}/state.json\n")
+    auth_value = "auth-redaction-fixture-value"
+    webhook_value = "webhook-redaction-fixture-value"
+    environment = {"ADVISORY_RADAR_AUTH_TOKEN": auth_value, "ADVISORY_RADAR_WEBHOOK_SECRET": webhook_value}
+    runtime = Runtime.build(cfg_path, environment)
+    create_app(runtime, environment)
+    assert runtime._redactor is not None
+    assert runtime._redactor in LOG.filters
+    assert auth_value in runtime._redactor.raw
+    assert webhook_value in runtime._redactor.raw
+    record = logging.LogRecord(
+        "advisory_radar", logging.WARNING, __file__, 1, "values %s and %s", (auth_value, webhook_value), None
+    )
+    runtime._redactor.filter(record)
+    assert auth_value not in record.getMessage() and webhook_value not in record.getMessage()
+
+    # Runtime.from_config starts without a redactor; create_app installs one for the process secrets.
+    bare = Runtime.from_config(load_config(cfg_path, environment), environment=environment)
+    assert bare._redactor is None
+    create_app(bare, environment)
+    assert bare._redactor is not None
+    assert bare._redactor in LOG.filters
+    assert auth_value in bare._redactor.raw and webhook_value in bare._redactor.raw
+    bare.detach_redaction()

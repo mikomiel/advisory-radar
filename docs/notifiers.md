@@ -36,6 +36,11 @@ somewhere else, add a new notifier and disable the old one, or edit the YAML.
 
 An smtp notifier whose password the YAML holds keeps the host, port and TLS flags from the YAML too, so an edit
 made here cannot send that password to another server (see `configuration.md`, "Settings without a restart").
+Likewise, YAML-owned literal secrets (such as a literal `url`, `token`, `password`, `key`, or `secret`) stay in
+the YAML rather than being copied into `settings.json` when you save `/config#notifiers`, and a YAML-owned
+`url` paired with a YAML-owned credential (`headers`, `secret`, `password`, `token`, or `key`) stays pinned to
+the YAML value. Credentials are carried over by `(id, type)`, so changing a notifier's `type` never inherits
+credentials from another entry.
 
 ## Sending a test message
 Every enabled notifier row on `/config` has **Send test message**; a disabled row has none. It asks for
