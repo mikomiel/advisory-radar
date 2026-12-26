@@ -562,9 +562,13 @@ on the target database first.
 ### State size and retention
 
 The state is one document and every store keeps it whole: a page loads all of it and a save writes
-all of it. An idle pass saves once at the end to record the run. When work happens, a pass saves
-once after each source whose stored state changed, once before the first POST when pending messages
-are ready to deliver, once for each notifier that accepts a message, and once for the run record.
+all of it. An idle pass saves once at the end to record the run (along with routine
+`source_health` timestamps). When work happens, a pass saves once after each source whose
+stored state changed (candidates, queue/seen/watch/enrichment clocks, window problems or
+changed windows, feed validators, changedetection/CSAF cursors, or webhook inbox), once before
+the first POST when `pending` is non-empty and at least one notifier is enabled (including when
+quiet hours hold every message), once for each notifier that accepts a message, and once for the
+run record.
 Most of the document is bounded: `watch` drops a
 CVE after 14 days, the KEV cache lasts a day and `runs` keeps the last 200 passes. Two parts grow
 with use: `seen`, one short record for every identifier ever reported, and `deliveries`, one

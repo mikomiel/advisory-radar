@@ -1991,7 +1991,8 @@ def test_changed_source_and_pending_reevaluation_still_save_before_delivery(tmp_
         clock=lambda: 1792600000.0,
         sleep=lambda s: None,
     )
-    assert code == 1 or code == 0
+    # KEV returning 404 logs a warning rather than failing the pass, so delivery still exits 0.
+    assert code == 0
     assert notifier.sent == 1
     # 1 changed source save + 1 pre-delivery save + 1 ack save + 1 final run save
     assert counting.saves == 4
@@ -2028,3 +2029,64 @@ def test_changed_source_and_pending_reevaluation_still_save_before_delivery(tmp_
     assert notifier2.sent == 1
     # 0 source saves + 1 pre-delivery save + 1 ack save + 1 final run save
     assert counting2.saves == 3
+
+
+@pytest.mark.parametrize("bucket", ["feeds", "changedetection", "csaf"])
+def test_commit_changes_trigger_per_source_save(tmp_path, monkeypatch, bucket):
+    class _CommittingSource(_StaticSource):
+        def __init__(self, source_id: str, value: str):
+            super().__init__(source_id)
+            self._value = value
+
+        def commit(self, state: dict) -> None:
+            state.setdefault(bucket, {})[self.id] = {"cursor": self._value}
+
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        "sources:\n  - id: s0\n    type: rss\n    url: https://feeds.example.net/0\n"
+        f"notifiers:\n  - id: fake\n    type: log\nstate_path: {tmp_path}/state.json\n"
+    )
+    cfg = load_config(cfg_path, {})
+    state = core.new_state()
+    state["seeded"] = {"s0": True}
+    state["windows"] = {"s0": []}
+    state[bucket] = {"s0": {"cursor": "v1"}}
+    save_state(cfg.state_path, state)
+
+    # Warm-up pass records the initial policy digest and cursor before measuring idle vs changed saves.
+    pipeline.run_pass(
+        cfg,
+        [_CommittingSource("s0", "v1")],
+        [_AckNotifier()],
+        http=lambda *a: (200, {}, b'{"vulnerabilities": []}'),
+        clock=lambda: 1792599900.0,
+        sleep=lambda s: None,
+    )
+
+    # Same committed cursor -> idle pass: only final run-record save.
+    unchanged = _CountingStore(cfg.store())
+    monkeypatch.setattr(type(cfg), "store", lambda self: unchanged)
+    code = pipeline.run_pass(
+        cfg,
+        [_CommittingSource("s0", "v1")],
+        [_AckNotifier()],
+        http=lambda *a: (200, {}, b'{"vulnerabilities": []}'),
+        clock=lambda: 1792600000.0,
+        sleep=lambda s: None,
+    )
+    assert code == 0
+    assert unchanged.saves == 1
+
+    # Updated cursor with identical window and no advisories -> 1 source save + 1 final run save.
+    changed = _CountingStore(cfg.store())
+    monkeypatch.setattr(type(cfg), "store", lambda self: changed)
+    code = pipeline.run_pass(
+        cfg,
+        [_CommittingSource("s0", "v2")],
+        [_AckNotifier()],
+        http=lambda *a: (200, {}, b'{"vulnerabilities": []}'),
+        clock=lambda: 1792600100.0,
+        sleep=lambda s: None,
+    )
+    assert code == 0
+    assert changed.saves == 2

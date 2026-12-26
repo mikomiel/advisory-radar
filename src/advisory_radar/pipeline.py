@@ -104,6 +104,10 @@ def _adobe_turn(
     return ok, "ran"
 
 
+#: Top-level state maps owned per source id by ``source.commit(state)`` (feed validators and poll cursors).
+_SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf")
+
+
 def _drop_removed_sources(
     state: dict, declared_ids: Collection[str], enabled_ids: Collection[str], *, complete: bool
 ) -> None:
@@ -132,7 +136,7 @@ def _drop_removed_sources(
     else:
         for stale in [source_id for source_id in carried if source_id not in declared_ids]:
             carried.pop(stale, None)
-        for stored in (state.get("feeds"), state.get("changedetection"), state.get("csaf")):
+        for stored in (state.get(key) for key in _SOURCE_COMMIT_KEYS):
             if isinstance(stored, dict):
                 for stale in [source_id for source_id in stored if source_id not in declared_ids]:
                     stored.pop(stale, None)
@@ -497,8 +501,7 @@ def _run_pass(
         retry_before = dict(state.get("enrich_retry") or {})
         epending_before = dict(state.get("enrich_pending") or {})
         previous_window = windows.get(source.id)
-        validator_before = copy.deepcopy((state.get("validators") or {}).get(source.id))
-        cursor_before = copy.deepcopy((state.get("cursors") or {}).get(source.id))
+        commit_before = {key: copy.deepcopy((state.get(key) or {}).get(source.id)) for key in _SOURCE_COMMIT_KEYS}
         inbox_before = len((state.get("webhook_inbox") or {}).get(source.id, []))
         if window is None:
             host = ""
@@ -624,6 +627,9 @@ def _run_pass(
             else:
                 state.get("webhook_inbox", {}).pop(source.id, None)
 
+        # Routine ``source_health`` timestamp updates (``at``/``ok_at``) are intentionally excluded so idle passes
+        # do not write per source; ``window.problems`` still saves immediately, and routine timestamps persist on
+        # the final run-record save.
         source_changed = (
             not was_seeded
             or bool(earlier)
@@ -634,8 +640,7 @@ def _run_pass(
             or (state.get("enrich_retry") or {}) != retry_before
             or (state.get("enrich_pending") or {}) != epending_before
             or (window is not None and (bool(window.problems) or new_window != (previous_window or [])))
-            or (state.get("validators") or {}).get(source.id) != validator_before
-            or (state.get("cursors") or {}).get(source.id) != cursor_before
+            or any((state.get(key) or {}).get(source.id) != commit_before[key] for key in _SOURCE_COMMIT_KEYS)
             or (source.kind == "webhook" and len((state.get("webhook_inbox") or {}).get(source.id, [])) != inbox_before)
         )
         if not dry_run and source_changed:

@@ -1,7 +1,8 @@
 """Delivery history older than two years leaves the live state for a dated archive file.
 
-The state document is written whole by every save, and a pass saves it after each source, before delivery, after each
-delivered message and at the end, so whatever grows in it is paid for many times per pass. What grows without bound is
+The state document is written whole by every save, and a pass saves it whenever source state changes, before delivery
+when messages are pending with an enabled notifier, after each acknowledgement, and at the end, so whatever grows in it
+is paid for repeatedly during active passes. What grows without bound is
 the delivery history: one snapshot per delivered message, kept so that a page can show what was sent. After two years
 the pages are the only readers of that history, so a pass moves it to a file that nothing reads for its content.
 
