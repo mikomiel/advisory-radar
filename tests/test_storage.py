@@ -257,8 +257,33 @@ def test_the_sqlite_store_round_trips_a_nested_document(tmp_path):
     # reader never waits for a writing pass.
     raw = sqlite3.connect(path)
     try:
-        assert raw.execute("SELECT document FROM state WHERE id = 1").fetchone()[0] == serialize_json(DOCUMENT)
+        assert raw.execute("SELECT document FROM state WHERE id = 1").fetchone()[0] == serialize_json(
+            DOCUMENT, compact=True
+        )
         assert raw.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    finally:
+        raw.close()
+
+
+def test_the_sqlite_store_reads_indented_rows_and_rewrites_compactly(tmp_path):
+    path = tmp_path / "state.db"
+    store = storage.SqliteStore(path)
+    store.save(DOCUMENT)
+    raw = sqlite3.connect(path)
+    try:
+        indented = serialize_json(DOCUMENT, compact=False)
+        assert "\n" in indented
+        raw.execute("UPDATE state SET document = ? WHERE id = 1", (indented,))
+        raw.commit()
+    finally:
+        raw.close()
+    assert store.load() == DOCUMENT
+    store.save(DOCUMENT)
+    raw = sqlite3.connect(path)
+    try:
+        stored = raw.execute("SELECT document FROM state WHERE id = 1").fetchone()[0]
+        assert stored == serialize_json(DOCUMENT, compact=True)
+        assert stored.count("\n") == 1
     finally:
         raw.close()
 
@@ -734,7 +759,7 @@ def test_the_postgres_store_writes_the_serialised_document(monkeypatch):
     monkeypatch.setattr(store, "_connect", lambda: fake)
     store.save(DOCUMENT)
     upserts = [params for sql, params in fake.statements if "INSERT INTO state" in sql]
-    assert upserts == [(serialize_json(DOCUMENT),)]
+    assert upserts == [(serialize_json(DOCUMENT, compact=True),)]
     assert fake.closed
 
 
@@ -817,7 +842,7 @@ def test_an_operation_outside_the_lock_still_uses_its_own_connection(monkeypatch
     assert len(connections) == 1
     assert connections[0].closed
     assert [params for sql, params in connections[0].statements if "INSERT INTO state" in sql] == [
-        (serialize_json(DOCUMENT),)
+        (serialize_json(DOCUMENT, compact=True),)
     ]
 
 
