@@ -2223,12 +2223,15 @@ def test_web_pages_and_api_return_503_when_state_store_is_unavailable(tmp_path, 
     advisory_path = f"/advisories/{_advisory_token('CVE-2026-1')}"
 
     secret = "https://hooks.example.net/TOP-SECRET-HOOK"
+    webhook_secret = "webhook-bearer-secret-0123456789"
     cfg_path = tmp_path / "config.yml"
     cfg_path.write_text(
         "sources:\n"
         "  - id: feed\n"
         "    type: rss\n"
         "    url: https://feeds.example.net/advisories.xml\n"
+        "  - id: wh\n"
+        "    type: webhook\n"
         "notifiers:\n"
         "  - id: hook\n"
         "    type: webhook\n"
@@ -2237,17 +2240,21 @@ def test_web_pages_and_api_return_503_when_state_store_is_unavailable(tmp_path, 
     )
     environment = {
         "ADVISORY_RADAR_AUTH_TOKEN": TOKEN,
+        "ADVISORY_RADAR_WEBHOOK_SECRET": webhook_secret,
         "ADVISORY_RADAR_INSECURE_COOKIES": "1",
         "HOOK": secret,
     }
     monkeypatch.setenv("ADVISORY_RADAR_INSECURE_COOKIES", "1")
     runtime = Runtime.build(cfg_path, environment)
-    app = create_app(runtime, environment)
+    app = create_app(runtime, environment, run_pass=lambda **_: 0)
     client = TestClient(app, raise_server_exceptions=False)
 
     # Fresh install with no state file yet must not show a state-unavailable warning on /sources.
-    login = client.post("/login", data={"token": TOKEN}, follow_redirects=False)
-    assert login.status_code == 303
+    csrf = signed_in(client, TOKEN)
+    run_resp = client.post("/run", data={"csrf": csrf}, follow_redirects=False)
+    assert run_resp.status_code == 303
+    result_path = run_resp.headers["location"]
+    assert result_path.startswith("/?result=")
     fresh_sources = client.get("/sources")
     assert fresh_sources.status_code == 200
     assert "State store is unavailable" not in fresh_sources.text
@@ -2275,10 +2282,24 @@ def test_web_pages_and_api_return_503_when_state_store_is_unavailable(tmp_path, 
             assert api.status_code == 503
             assert api.json()["error"] == "state store is unavailable"
             assert secret not in api.text
+            webhook = client.post(
+                "/webhooks/wh",
+                json={"title": "Advisory"},
+                headers={"Authorization": f"Bearer {webhook_secret}"},
+            )
+            assert webhook.status_code == 503
+            assert webhook.headers["retry-after"] == "30"
+            assert webhook.json() == {"error": "state store is unavailable"}
+            assert secret not in webhook.text
+            result_page = client.get(result_path)
+            assert result_page.status_code == 200
+            assert "The state document cannot be read:" in result_page.text
+            assert secret not in result_page.text
             sources = client.get("/sources")
             assert sources.status_code == 200
             assert "State store is unavailable; source health could not be loaded." in sources.text
             assert secret not in sources.text
+        assert "state unavailable:" in caplog.text
         assert secret not in caplog.text
 
         # Unauthenticated requests still redirect to /login before reading state.

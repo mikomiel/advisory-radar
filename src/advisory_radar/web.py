@@ -2760,6 +2760,8 @@ def create_app(
         detail = pipeline.redact(str(exc), secret_values(runtime.cfg))
         LOG.warning("web %s: state unavailable: %s", request.url.path, log_safe(detail))
         authenticated = auth.valid(request)
+        if request.url.path.startswith("/webhooks/"):
+            return JSONResponse({"error": "state store is unavailable"}, status_code=503, headers={"Retry-After": "30"})
         if request.url.path.startswith("/api/"):
             message = detail if authenticated else "state store is unavailable"
             return JSONResponse({"error": "state store is unavailable", "detail": message}, status_code=503)
@@ -2951,9 +2953,10 @@ def create_app(
             # This page is the redirect from the pass request, and that pass failed because the state cannot be
             # read. Report the failure here rather than raising out of the redirect: the counts and last pass
             # would be guesses, so the page carries only this request's result and the read error.
+            detail = pipeline.redact(str(exc), secret_values(runtime.cfg))
             return page(
                 "Dashboard",
-                _run_notice(result) + _notice(f"The state document cannot be read: {esc(exc)}", "critical"),
+                _run_notice(result) + _notice(f"The state document cannot be read: {esc(detail)}", "critical"),
                 active="/",
                 actions=sign_out_form(request),
             )
