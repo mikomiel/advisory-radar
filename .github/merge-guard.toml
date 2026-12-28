@@ -39,5 +39,7 @@ ordinary = [
   "src/advisory_radar/*.json",
   "src/advisory_radar/csaf_schema/*.json",
   "src/advisory_radar/csaf_schema/*.md",
+  "tests/test_*.py",
+  "tests/inventory_fixtures.py",
 ]
 dependency_update_exemption = false

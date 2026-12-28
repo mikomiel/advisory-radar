@@ -156,6 +156,8 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one():
                 "src/advisory_radar/*.json",
                 "src/advisory_radar/csaf_schema/*.json",
                 "src/advisory_radar/csaf_schema/*.md",
+                "tests/test_*.py",
+                "tests/inventory_fixtures.py",
             ],
             "dependency_update_exemption": False,
         },
