@@ -89,6 +89,10 @@ def run(*paths: str, declared: int | None = None, payload: str | None = None) ->
         "tests/test_review_gate_workflow.py",
         "tests/test_review_signal.py",
         "tests/test_review_state.py",
+        "tests/test_regressions.py",
+        "tests/test_smoke.py",
+        "tests/test_storage.py",
+        "tests/test_ui.py",
         "tests/test_unlisted.py",
         # the workflows execute scripts/ on the default branch: the guard and the approval rule are policy
         "scripts/guard_sensitive_paths.py",

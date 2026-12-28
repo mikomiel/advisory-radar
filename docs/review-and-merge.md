@@ -57,8 +57,8 @@ as a status:
   the default branch acts on. `review-signal` starts `review-gate`, which republishes the status, and
   `review-gate`'s completion starts `automerge`, which asks for a fresh merge attempt. For an
   otherwise eligible pull request — approval at the exact head, checks green, no sensitive path — the
-  expected merge latency is minutes, not a guarantee: anything under `scripts/`, `tests/` or
-  `.github/` is for a person either way. The `*/5` and `*/30` schedules remain only as a backstop: GitHub
+  expected merge latency is minutes, not a guarantee: anything under `scripts/`, `.github/` or
+  non-ordinary files under `tests/` is for a person either way. The `*/5` and `*/30` schedules remain only as a backstop: GitHub
   runs fixed crons late, and an approval that arrives after `ci` has finished would otherwise wait
   hours for one.
 - **Dependency updates are exempt from the App review.** A pull
