@@ -8,6 +8,7 @@ waiting for anything.
 from __future__ import annotations
 
 import email.utils
+import gzip
 import http.client
 import json
 import logging
@@ -710,3 +711,142 @@ def test_the_transport_handles_malformed_and_ipv6_urls_without_leaking_secrets(m
     assert caplog.messages == ["http: GET https://[2001:db8::1]:8443 failed: connection refused"]
     for leaked in ("user", "secret", "path-secret", "supersecret", "raw-exc-secret", "/hook"):
         assert leaked not in caplog.text
+
+
+class _ChunkedResponse:
+    def __init__(self, chunks: list[bytes], headers: dict[str, str], status: int = 200) -> None:
+        self._chunks = list(chunks)
+        self.headers = headers
+        self.status = status
+        self.reads = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def close(self) -> None:
+        pass
+
+    def read1(self, size: int = -1) -> bytes:
+        self.reads += 1
+        if not self._chunks:
+            return b""
+        return self._chunks.pop(0)
+
+
+def test_the_transport_advertises_gzip_and_preserves_caller_accept_encoding(monkeypatch):
+    seen: list[dict[str, str]] = []
+
+    def opened(request, timeout):
+        seen.append(dict(request.headers))
+        return _ChunkedResponse([b"plain"], {})
+
+    monkeypatch.setattr(http_module._OPENER, "open", opened)
+    assert http_module.urllib_http("GET", "https://feeds.example.com/a", {}, None) == (200, {}, b"plain")
+    assert http_module.urllib_http("GET", "https://feeds.example.com/b", {"Accept-Encoding": "identity"}, None) == (
+        200,
+        {},
+        b"plain",
+    )
+    assert http_module.urllib_http("GET", "https://feeds.example.com/c", {"accept-encoding": "br"}, None) == (
+        200,
+        {},
+        b"plain",
+    )
+    assert http_module.header(seen[0], "Accept-Encoding") == "gzip"
+    assert [k for k in seen[1] if k.lower() == "accept-encoding"] == ["Accept-encoding"]
+    assert http_module.header(seen[1], "Accept-Encoding") == "identity"
+    assert [k for k in seen[2] if k.lower() == "accept-encoding"] == ["Accept-encoding"]
+    assert http_module.header(seen[2], "Accept-Encoding") == "br"
+
+
+def test_the_transport_decompresses_gzip_single_multi_member_and_empty_bodies(monkeypatch):
+    single = gzip.compress(b"hello advisory")
+    multi = gzip.compress(b"first ") + gzip.compress(b"second")
+
+    responses = [
+        _ChunkedResponse([single], {"Content-Encoding": "GZIP"}),
+        _ChunkedResponse([multi], {"Content-Encoding": " gzip "}),
+        _ChunkedResponse([], {"Content-Encoding": "gzip"}),
+        _ChunkedResponse([single[:5], single[5:]], {"Content-Encoding": "gzip"}),
+    ]
+    monkeypatch.setattr(http_module._OPENER, "open", lambda request, timeout: responses.pop(0))
+    assert http_module.urllib_http("GET", "https://feeds.example.com/1", {}, None)[2] == b"hello advisory"
+    assert http_module.urllib_http("GET", "https://feeds.example.com/2", {}, None)[2] == b"first second"
+    assert http_module.urllib_http("GET", "https://feeds.example.com/3", {}, None)[2] == b""
+    assert http_module.urllib_http("GET", "https://feeds.example.com/4", {}, None)[2] == b"hello advisory"
+
+
+def test_the_transport_caps_gzip_bombs_at_the_decompressed_limit(monkeypatch):
+    monkeypatch.setattr(http_module, "MAX_RESPONSE_BYTES", 1024)
+    bomb_chunk = gzip.compress(b"A" * (64 * 1024))
+    response = _ChunkedResponse(
+        [bomb_chunk, bomb_chunk, bomb_chunk],
+        {"Content-Encoding": "gzip", "Content-Length": str(len(bomb_chunk))},
+    )
+    monkeypatch.setattr(http_module._OPENER, "open", lambda request, timeout: response)
+    status, _, payload = http_module.urllib_http("GET", "https://feeds.example.com/bomb", {}, None)
+    assert status == 200
+    assert payload == b"A" * 1025
+    assert response.reads == 1, "reading stopped as soon as decompressed output reached MAX_RESPONSE_BYTES + 1"
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [b"not-gzip-at-all"],
+        [gzip.compress(b"hello world")[:-4]],
+        [gzip.compress(b"hello") + b"junk"],
+        [gzip.compress(b"hello"), b"junk"],
+        [gzip.compress(b"hello") + b"\x1f"],
+    ],
+    ids=["corrupt", "truncated", "trailing-same-chunk", "trailing-next-chunk", "trailing-truncated"],
+)
+def test_the_transport_rejects_corrupt_or_truncated_gzip_without_leaking_secrets(monkeypatch, caplog, chunks):
+    url = "https://user:secret@host.example:8443/feed/path-secret?token=supersecret"
+    monkeypatch.setattr(
+        http_module._OPENER, "open", lambda request, timeout: _ChunkedResponse(chunks, {"Content-Encoding": "gzip"})
+    )
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        assert http_module.urllib_http("GET", url, {}, None) == (0, {}, b"")
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and r.name == "advisory_radar"]
+    assert warnings == ["http: GET https://host.example:8443 failed: corrupt gzip response"]
+    for leaked in ("user", "secret", "path-secret", "supersecret", "/feed"):
+        assert leaked not in caplog.text
+
+
+def test_the_transport_preserves_non_get_and_http_error_status_on_gzip_bodies(monkeypatch):
+    monkeypatch.setattr(
+        http_module._OPENER,
+        "open",
+        lambda request, timeout: _ChunkedResponse([b"not-gzip"], {"Content-Encoding": "gzip"}, status=200),
+    )
+    assert http_module.urllib_http("POST", "https://hooks.example.com/x", {}, b"{}") == (
+        200,
+        {"Content-Encoding": "gzip"},
+        b"",
+    )
+
+    def fail_gzip_error(request, timeout):
+        body = _ChunkedResponse([gzip.compress(b"error detail")], {"Content-Encoding": "gzip"})
+        raise urllib.error.HTTPError(request.full_url, 503, "busy", {"Content-Encoding": "gzip"}, body)
+
+    monkeypatch.setattr(http_module._OPENER, "open", fail_gzip_error)
+    assert http_module.urllib_http("GET", "https://feeds.example.com/busy", {}, None) == (
+        503,
+        {"Content-Encoding": "gzip"},
+        b"error detail",
+    )
+
+    def fail_corrupt_error(request, timeout):
+        body = _ChunkedResponse([b"not-gzip"], {"Content-Encoding": "gzip"})
+        raise urllib.error.HTTPError(request.full_url, 502, "bad", {"Content-Encoding": "gzip"}, body)
+
+    monkeypatch.setattr(http_module._OPENER, "open", fail_corrupt_error)
+    assert http_module.urllib_http("GET", "https://feeds.example.com/bad", {}, None) == (
+        502,
+        {"Content-Encoding": "gzip"},
+        b"",
+    )
