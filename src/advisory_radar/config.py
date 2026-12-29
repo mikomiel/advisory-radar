@@ -584,14 +584,11 @@ def _url_secret_names(value: object) -> set[str]:
     at = authority_masked.rfind("@")
     if at >= 0:
         names |= _reference_names(authority[:at])
-        hostport = authority[at + 1 :]
-    else:
-        hostport = authority
-    for match in _ENV_RE.finditer(hostport):
+    for match in _ENV_RE.finditer(authority):
         default = match.group(2)
         if default is not None and not re.fullmatch(r"[A-Za-z0-9._:-]*", default):
-            # A non-host character inside a default can shift URL boundaries for the rest of hostport.
-            names |= _reference_names(hostport)
+            # A non-host character inside any authority default can shift URL boundaries for the whole authority.
+            names |= _reference_names(authority)
             break
     return names
 

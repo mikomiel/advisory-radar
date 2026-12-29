@@ -1235,6 +1235,7 @@ def test_ntfy_username_without_password_and_bearer_edits(tmp_path):
         ("feed-${PASS}", "PASS", "https://user@host:${PASS}@feeds.example.net/feed", "pw"),
         ("feed-${TOKEN}", "TOKEN", "https://${HOST:-feeds.example.net/a}${TOKEN}", "tok"),
         ("feed-${TOKEN}", "TOKEN", "${FEED_URL:-https://feeds.example.net}${TOKEN}", "tok"),
+        ("feed-${HOST}", "HOST", "https://${USER:-a/b}@${HOST}.example.net/feed", "h"),
     ],
 )
 def test_url_secret_names_rejects_default_delimiters_in_id(tmp_path, source_id, var, url, value):
@@ -1267,6 +1268,10 @@ def test_url_secret_names_allows_host_only_default_in_id(tmp_path):
         ("https://${HOST:-feeds.example.net?t=}${TOKEN}", {"HOST", "TOKEN"}),
         ("https://${HOST:-feeds.example.net#}${TOKEN}", {"HOST", "TOKEN"}),
         ("https://${USER:-a@b}:${PASS}.example.net/feed", {"USER", "PASS"}),
+        ("https://${USER:-a/b}@${HOST}.example.net/feed", {"USER", "HOST"}),
+        ("https://${USER:-a?b}@${HOST}.example.net/feed", {"USER", "HOST"}),
+        ("https://${USER:-a#b}@${HOST}.example.net/feed", {"USER", "HOST"}),
+        ("https://${USER:-alice}@${TENANT:-acme}.example.net/feed", {"USER"}),
         ("https://${USER}:${PASS}@${TENANT:-acme}.example.net/feed", {"USER", "PASS"}),
     ],
 )
