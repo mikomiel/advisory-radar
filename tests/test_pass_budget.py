@@ -626,11 +626,39 @@ def test_nvd_pacing_never_sleeps_past_the_budget():
             return 200, {}, json.dumps({"data": [row]}).encode()
         return 404, {}, b""
 
-    intel = core.Intel(http, {}, lambda: 0.0, slept.append, remaining=lambda: core.NVD_PACE_SECONDS - 1)
+    intel = core.Intel(
+        http, {}, lambda: 0.0, slept.append, remaining=lambda: core.NVD_PACE_SECONDS - 1, monotonic=lambda: 0.0
+    )
     deferred: set[str] = set()
     facts = intel.cves(["CVE-2026-4001"], deferred=deferred)
     assert slept == [], "the pacing sleep would end after the budget"
     assert deferred == {"CVE-2026-4001"} and not facts["CVE-2026-4001"].complete
+
+
+def test_nvd_pacing_admits_a_call_when_remaining_wait_fits_the_budget():
+    slept: list[float] = []
+    asked: list[str] = []
+    now = 100.0
+
+    def http(method, url, headers, body):
+        asked.append(url)
+        if url.startswith(core.CVE_ORG_URL):
+            record = {"cveMetadata": {"cveId": url.rsplit("/", 1)[1], "state": "PUBLISHED"}, "containers": {"cna": {}}}
+            return 200, {}, json.dumps(record).encode()
+        if url.startswith(core.EPSS_URL):
+            row = {"cve": url.split("cve=", 1)[1], "epss": "0.01", "percentile": "0.40"}
+            return 200, {}, json.dumps({"data": [row]}).encode()
+        return 404, {}, b""
+
+    intel = core.Intel(
+        http, {}, lambda: 0.0, slept.append, remaining=lambda: core.NVD_PACE_SECONDS - 1.0, monotonic=lambda: now
+    )
+    now += core.NVD_PACE_SECONDS - 2.0  # remaining wait (2s) < budget (5s) < full pace (6s)
+    deferred: set[str] = set()
+    facts = intel.cves(["CVE-2026-4001"], deferred=deferred)
+    assert slept == [pytest.approx(2.0)]
+    assert deferred == set() and facts["CVE-2026-4001"].complete
+    assert any(url.startswith(core.NVD_URL) for url in asked)
 
 
 def test_the_docs_name_the_budget_key_the_gauges_and_the_lock_and_shutdown_behaviour():
