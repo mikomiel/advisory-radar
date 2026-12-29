@@ -490,6 +490,7 @@ def test_check_valid_config_prints_summary_with_timezone_and_writes_nothing(tmp_
             "ADVISORY_RADAR_AUTH_TOKEN": "auth-token-0123456789abcdef",
             "ADVISORY_RADAR_WEBHOOK_SECRET": "hook-token-0123456789abcdef",
             "ADVISORY_RADAR_FORWARDED_ALLOW_IPS": "192.0.2.10,2001:db8::/32",
+            "ADVISORY_RADAR_ROOT_PATH": "/ops/radar/",
         }
 
         def forbid_http(*args: object, **kwargs: object) -> tuple[int, dict[str, str], bytes]:
@@ -617,6 +618,8 @@ def test_check_never_prints_secrets_from_yaml_file_db_or_env(tmp_path, monkeypat
         "invalid_saved_watchlist",
         "bad_forwarded_ips_wildcard",
         "bad_forwarded_ips_syntax",
+        "bad_root_path_scheme",
+        "bad_root_path_traversal",
         "short_auth_token",
         "conflicting_auth_token",
         "short_webhook_secret",
@@ -653,6 +656,10 @@ def test_check_rejects_invalid_inputs_with_exit_one_and_no_secret_leak(tmp_path,
             env["ADVISORY_RADAR_FORWARDED_ALLOW_IPS"] = "*"
         elif case == "bad_forwarded_ips_syntax":
             env["ADVISORY_RADAR_FORWARDED_ALLOW_IPS"] = "not-an-ip"
+        elif case == "bad_root_path_scheme":
+            env["ADVISORY_RADAR_ROOT_PATH"] = "https://evil.example"
+        elif case == "bad_root_path_traversal":
+            env["ADVISORY_RADAR_ROOT_PATH"] = "/../x"
         elif case == "short_auth_token":
             env["ADVISORY_RADAR_AUTH_TOKEN"] = "too-short-auth"
             leaked_markers.append("too-short-auth")
@@ -728,3 +735,82 @@ def test_test_notify_uses_shared_delivery_test_entry(tmp_path, monkeypatch):
     assert code == 0
     assert called_with == ["en"]
     assert sent and sent[0]["title"] == "shared-test-title"
+
+
+ROOT_PATH = "ADVISORY_RADAR_ROOT_PATH"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, ""),
+        ("", ""),
+        ("/", ""),
+        ("/radar", "/radar"),
+        ("/radar/", "/radar"),
+        ("/ops/radar", "/ops/radar"),
+        ("/ops/radar/", "/ops/radar"),
+    ],
+)
+def test_root_path_accepts_and_normalizes_valid_prefixes(value, expected):
+    from advisory_radar.config import root_path
+
+    env = {} if value is None else {ROOT_PATH: value}
+    assert root_path(env) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "radar",
+        "https://evil.example",
+        "/radar?x=1",
+        "/radar#x",
+        "/../x",
+        "/./x",
+        "/radar/.",
+        "//evil.example",
+        "/radar//x",
+        "/radar x",
+        "/radar:80",
+        "\\radar",
+        "/radar\\x",
+        "/radar\x00x",
+        "/rad\u00e4r",
+    ],
+)
+def test_root_path_rejects_invalid_prefixes(value):
+    from advisory_radar.config import ConfigError, root_path
+
+    with pytest.raises(ConfigError, match=ROOT_PATH):
+        root_path({ROOT_PATH: value})
+
+
+def test_run_passes_normalized_root_path_to_uvicorn(tmp_path, monkeypatch, caplog):
+    import uvicorn
+
+    cfg_path = write_config(tmp_path, 8080)
+    started: dict[str, object] = {}
+
+    def fake_run(app: object, **kwargs: object) -> None:
+        started.update(kwargs)
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)
+    monkeypatch.setattr(cli.pipeline, "run_pass", lambda *args, **kwargs: 0)
+    base_env = {"ADVISORY_RADAR_AUTH_TOKEN": "auth-token-0123456789abcdef"}
+
+    code = cli.main(["--config", str(cfg_path), "run"], env=base_env)
+    assert code == 0
+    assert started["root_path"] == ""
+
+    started.clear()
+    code = cli.main(["--config", str(cfg_path), "run"], env={**base_env, ROOT_PATH: "/ops/radar/"})
+    assert code == 0
+    assert started["root_path"] == "/ops/radar"
+
+    started.clear()
+    with caplog.at_level(logging.ERROR, logger=cli.LOG.name):
+        code = cli.main(["--config", str(cfg_path), "run"], env={**base_env, ROOT_PATH: "https://evil.example"})
+    assert code == 1
+    assert started == {}
+    assert f"config: {ROOT_PATH}:" in caplog.text

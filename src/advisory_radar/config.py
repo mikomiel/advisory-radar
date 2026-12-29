@@ -133,6 +133,32 @@ def forwarded_allow_ips(env: Mapping[str, str]) -> list[str]:
     return entries or list(DEFAULT_FORWARDED_ALLOW_IPS)
 
 
+ROOT_PATH_VARIABLE = "ADVISORY_RADAR_ROOT_PATH"
+
+
+def root_path(env: Mapping[str, str]) -> str:
+    """The URL path prefix the server is mounted under, from ``ADVISORY_RADAR_ROOT_PATH``.
+
+    Unset, empty, or ``/`` returns ``""``. Otherwise the value must start with ``/`` and use only
+    printable ASCII characters without whitespace, ``//``, ``?``, ``#``, ``:``, ``\\``, ``..``, or
+    ``.`` path segments. A single trailing ``/`` is stripped after validation.
+    """
+    value = env.get(ROOT_PATH_VARIABLE, "")
+    if value in ("", "/"):
+        return ""
+    if not value.startswith("/"):
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: must start with '/' (got {value!r})")
+    if any(ord(ch) <= 0x20 or ord(ch) >= 0x7F for ch in value):
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: must contain only printable ASCII without whitespace")
+    if any(bad in value for bad in ("//", "?", "#", ":", "\\", "..")):
+        raise ConfigError(
+            f"{ROOT_PATH_VARIABLE}: must not contain '//', '?', '#', ':', '\\\\', or '..' (got {value!r})"
+        )
+    if "." in value.split("/"):
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: must not contain '.' path segments (got {value!r})")
+    return value.removesuffix("/")
+
+
 def _expand(
     value: object, env: Mapping[str, str], resolved: list[str] | None = None, *, lenient: bool = False
 ) -> object:

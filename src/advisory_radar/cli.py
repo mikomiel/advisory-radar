@@ -28,6 +28,7 @@ from .config import (
     env_secret,
     forwarded_allow_ips,
     load_config,
+    root_path,
     secret_values,
 )
 from .delivery import QuietHours
@@ -252,11 +253,12 @@ def _check_watchlist(cfg: Config) -> str:
 
 
 def _check(config_path: Path, runtime: Runtime, environment: Mapping[str, str], *, clock: Callable[[], float]) -> int:
-    """Validate watchlist, proxy allowlist, and optional environment secrets offline, then print a summary."""
+    """Validate watchlist, proxy allowlist, root path, and optional environment secrets offline, then summarize."""
     cfg = runtime.cfg
     try:
         watchlist_status = _check_watchlist(cfg)
         forwarded_allow_ips(environment)
+        root_path(environment)
         env_secret(environment, "ADVISORY_RADAR_AUTH_TOKEN", minimum=MIN_SECRET_LENGTH)
         env_secret(environment, "ADVISORY_RADAR_WEBHOOK_SECRET", minimum=MIN_SECRET_LENGTH)
     except (ConfigError, SourceError) as exc:
@@ -545,6 +547,7 @@ def main(
             try:
                 app = create_app(runtime, environment, run_pass=one_pass)
                 forwarded = forwarded_allow_ips(environment)
+                prefix = root_path(environment)
             except ConfigError as exc:
                 # A missing, short or unreadable auth token or webhook secret, or a proxy list that trusts every
                 # client, is a startup error like a bad configuration file: one line, exit 1, and no scheduler or
@@ -570,6 +573,7 @@ def main(
                     port=runtime.cfg.web_port,
                     log_level="warning",
                     forwarded_allow_ips=forwarded,
+                    root_path=prefix,
                 )
             finally:
                 # Shutdown is not a reason to fetch and notify again: stop the schedule and leave. The wake
