@@ -15,6 +15,7 @@ import ipaddress
 import math
 import os
 import re
+import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -599,17 +600,18 @@ def _url_secret_names(value: object) -> set[str]:
     ]
     cut = min(ends) if ends else len(rest)
     authority, tail = rest[:cut], rest[cut:]
-    authority_masked = rest_masked[:cut]
     names = _reference_names(tail)
-    at = authority_masked.rfind("@")
-    if at >= 0:
-        names |= _reference_names(authority[:at])
     for match in _ENV_RE.finditer(authority):
         default = match.group(2)
         if default is not None and not re.fullmatch(r"[A-Za-z0-9._:-]*", default):
             # A non-host character inside any authority default can shift URL boundaries for the whole authority.
-            names |= _reference_names(authority)
-            break
+            return names | _reference_names(authority)
+    # Match ``http._host_of``: the transport unquotes the authority before splitting userinfo from the host, so
+    # an encoded ``%40`` delimiter puts a reference in userinfo exactly like a literal ``@``.
+    decoded_authority = urllib.parse.unquote(authority)
+    at = decoded_authority.rfind("@")
+    if at >= 0:
+        names |= _reference_names(decoded_authority[:at])
     return names
 
 
