@@ -229,7 +229,117 @@ def test_notifier_payload_shapes():
     assert ntfy_call[1] == "https://ntfy.example" and published["title"] == "CRITICAL: X"
     assert published["topic"] == "alerts" and published["priority"] == 3
     gotify_call = next(c for c in calls if "gotify" in c[1])
-    assert "token=tok" in gotify_call[1]
+    assert gotify_call[1] == "https://gotify.example/message"
+    assert "token=" not in gotify_call[1]
+    assert gotify_call[2]["X-Gotify-Key"] == "tok"
+
+
+def test_gotify_sends_special_character_token_in_header():
+    calls = []
+
+    def http(method, url, headers, body):
+        calls.append((method, url, dict(headers), body))
+        return 200, {}, b""
+
+    token = "a&b?c#d%20e=f"
+    entry = {"title": "T", "body": "B"}
+    assert GotifyNotifier("g", "https://gotify.example/", token).send(entry, http) == 200
+    assert calls[0][1] == "https://gotify.example/message"
+    assert calls[0][2]["X-Gotify-Key"] == token
+    assert "token=" not in calls[0][1]
+
+
+def test_smtp_recipients_headers_validation_and_redacted_errors(monkeypatch, caplog):
+    import logging
+    import smtplib
+
+    from advisory_radar.notifiers import SmtpNotifier, build_notifier
+
+    base = {
+        "id": "mail",
+        "type": "smtp",
+        "host": "smtp.example.net",
+        "from": "radar@example.net",
+        "username": "radar",
+        "password": "super-secret-smtp-password",
+    }
+    list_notifier = build_notifier({**base, "to": ["ops@example.net", " sec@example.net "]}, {})
+    assert list_notifier.to == ["ops@example.net", "sec@example.net"]
+    str_notifier = build_notifier({**base, "to": "a@example.net, b@example.net"}, {})
+    assert str_notifier.to == ["a@example.net", "b@example.net"]
+
+    for bad_to in ([], ["   "], "", " , ", [123], "a@example.net\r\nBcc: x@example.net", ["a\nb@example.net"]):
+        with pytest.raises(ValueError):
+            build_notifier({**base, "to": bad_to}, {})
+    for bad_from in ("", "  ", None, 123, "radar@example.net\r\nBcc: x@example.net", "radar\n@example.net"):
+        with pytest.raises(ValueError):
+            build_notifier({**base, "to": "ops@example.net", "from": bad_from}, {})
+
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=30):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def starttls(self, context=None):
+            pass
+
+        def ehlo(self):
+            pass
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, message):
+            sent.append(message)
+            return {}
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    assert list_notifier.send({"title": "Alert", "body": "Body"}, lambda *a: (0, {}, b"")) == 200
+    assert sent[0]["To"] == "ops@example.net, sec@example.net"
+    assert sent[0]["Date"]
+    assert sent[0]["Message-ID"]
+
+    class FailingSMTP(FakeSMTP):
+        def login(self, user, password):
+            raise smtplib.SMTPAuthenticationError(535, f"bad password {password}".encode())
+
+    monkeypatch.setattr(smtplib, "SMTP", FailingSMTP)
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        assert list_notifier.send({"title": "Alert", "body": "Body"}, lambda *a: (0, {}, b"")) == 0
+    assert "delivery failed" in caplog.text
+    assert "SMTPAuthenticationError" in caplog.text and "535" in caplog.text
+    assert "super-secret-smtp-password" not in caplog.text
+
+    backslash_pw = r"p\w'secret"
+    backslash_notifier = build_notifier({**base, "to": "ops@example.net", "password": backslash_pw}, {})
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        assert backslash_notifier.send({"title": "Alert", "body": "Body"}, lambda *a: (0, {}, b"")) == 0
+    assert "delivery failed" in caplog.text
+    assert "SMTPAuthenticationError" in caplog.text and "535" in caplog.text
+    assert backslash_pw not in caplog.text
+    assert r"p\\w" not in caplog.text
+    assert "secret" not in caplog.text
+
+    class TimeoutSMTP(FakeSMTP):
+        def send_message(self, message):
+            raise TimeoutError("timed out")
+
+    monkeypatch.setattr(smtplib, "SMTP", TimeoutSMTP)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        assert list_notifier.send({"title": "Alert", "body": "Body"}, lambda *a: (0, {}, b"")) == 0
+    assert "delivery failed" in caplog.text
+    assert "TimeoutError" in caplog.text
+    direct = SmtpNotifier("m", "h", 587, "f@example.net", ["t@example.net"], None, None, True, False)
+    assert isinstance(direct, SmtpNotifier)
 
 
 def test_every_built_in_is_configurable_through_yaml(tmp_path):
