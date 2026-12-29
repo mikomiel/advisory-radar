@@ -1,6 +1,6 @@
 # Configuration
 `config.yml` on the mounted volume configures sources, notifiers, routing,
-thresholds, storage and the web UI. Secrets come from environment variables or
+thresholds, storage and the web UI. Secrets come from environment variables (`${NAME}` or `${NAME:-default}`) or
 `${NAME_FILE}` references. The web UI edits the runtime-safe parts on `/config`,
 `/sources`, `/watchlist` and `/thresholds`; the YAML stays the owner of the
 start-bound settings.
@@ -28,6 +28,39 @@ needs no webhook. A disabled entry is not built and its `${...}` references are 
 While every notifier is disabled nothing is sent: advisories stay queued, and each pass logs
 `no enabled notifiers` while any wait. To turn it on, set `DISCORD_WEBHOOK_URL`, delete the
 `enabled: false` line and restart the container.
+
+### Environment references and typed options
+
+In `config.yml`, string values support three reference forms:
+
+- `${NAME}` — required environment variable (fails when unset).
+- `${NAME_FILE}` — required regular file named by the `NAME_FILE` environment variable; does not accept a `:-default`.
+- `${NAME:-default}` — uses `default` when `NAME` is unset or empty (`""`), matching POSIX/Compose
+  semantics. The default may be empty (for example `${NVD_API_KEY:-}`). Nesting `${...}` inside
+  `default` is refused, and literal default values are never added to log redaction (`RedactFilter`);
+  only non-empty values resolved from the environment are redacted.
+
+Overlay secret fields in `settings.json` stay strict: they accept only a whole `${NAME}` or
+`${NAME_FILE}` reference (never `:-default`). For `overlay_references` and credential-id checks,
+`${NAME:-default}` still registers `NAME`. In a source `url`, any non-host character in an authority
+default fails closed and marks all authority references as credential names, and a missing literal
+scheme scans the whole URL.
+
+Typed options accept environment-expanded strings without echoing invalid values in `ConfigError`:
+
+- **Booleans** (`sources[].enabled`, `notifiers[].enabled`, `routes[].match.kev`, `digest`,
+  `adobe_commerce`, `allow_private_sources`): real booleans or the documented spellings
+  `true`/`yes`/`on`/`1` and `false`/`no`/`off`/`0`/empty. Disabled entries (including
+  `enabled: "${ENABLE_FEED:-false}"`) still skip expanding their other `${...}` references.
+- **Integers** (`web.port` in `1..65535`, `inventory.max_age_days` in `1..3650`): real integers
+  (booleans are rejected) or unsigned ASCII integer strings such as `"${WEB_PORT:-8080}"`.
+- **Numbers** (`thresholds.*`, `sources[].thresholds.*`, `routes[].match.min_cvss`,
+  `routes[].match.epss_gte`): finite numbers or finite numeric strings (booleans, `nan`, and `inf`
+  are rejected).
+
+`advisory-radar healthcheck` expands `${NAME}`, `${NAME:-default}`, and `${NAME_FILE}` on `web.port`
+only (from the process environment, rejecting booleans and echoing no values) without reading unrelated secrets
+or merging the settings overlay.
 
 ## Watchlist
 
@@ -200,7 +233,7 @@ shows which of your rules that skips.
 
 A `match.tag` outside `critical` and `warning` is refused when the configuration loads: a
 message can carry no other tag, so such a rule could never fire. A `match.min_cvss` outside
-0..10, a `match.epss_gte` outside 0..1 and a `match.kev` that is not a boolean are refused the
+0..10, a `match.epss_gte` outside 0..1 and a `match.kev` that is not a boolean or documented boolean string are refused the
 same way — a rule outside the range a score occupies could never fire either. A rule naming a
 source id that no source defines still loads — a rule may be staged before its source — and
 `/config` reports it as inert until that source exists. `adobe-commerce` is permanently reserved
