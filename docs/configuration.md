@@ -184,15 +184,17 @@ it neither lowers the level nor lengthens the window. One at that level or above
 entry. Neither lowers what the numbers in force make of the CVE.
 
 `/thresholds`, linked from `/config`, previews one advisory: give it a CVSS, an EPSS, its
-KEV and SSVC state, a source, a product and the advisory's identifiers, and it shows the
-level, the reason, the exact metrics line and note the message would carry, and which route
-and notifiers would receive it. It judges the advisory with the previewed source's own block
-when it has one, says which numbers it used, and reads the live configuration without writing
-anything, so the link can be shared. A route that matches on identifiers needs them: without
-one the page says the destination cannot be predicted rather than guessing. A numeric or
-`kev` predicate needs the advisory's CVE id for the same reason: the classifier records a
-score per CVE it judged, so an advisory-level score is not a measurement a rule can read, and
-the page asks for the CVE id instead of inventing one.
+KEV and SSVC state, an inventory verdict (`applies`, `not_affected`, `unknown`), a source, a
+product and the advisory's identifiers, and it shows the level, the reason, the exact metrics
+line and note the message would carry, and which route and notifiers would receive it. It
+judges the advisory with the previewed source's own block when it has one, says which numbers
+it used, and reads the live configuration without writing anything, so the link can be shared.
+A route that matches on identifiers needs them: without one the page says the destination
+cannot be predicted rather than guessing. A numeric or `kev` predicate needs the advisory's
+CVE id for the same reason: the classifier records a score per CVE it judged, so an
+advisory-level score is not a measurement a rule can read, and the page asks for the CVE id
+instead of inventing one. An `inventory` predicate likewise needs an inventory verdict chosen
+above; without one the page says the destination cannot be predicted instead of guessing.
 
 Set the message kind to Escalation to preview the later message about a watched CVE instead.
 An escalation carries no source and no product, so a rule that names either never matches
@@ -220,6 +222,7 @@ wins**, so the most specific rule goes first. A rule matches on one or more of:
 | `min_cvss` | the highest CVSS measured for a CVE the message names is at least this number (`0 < x <= 10`) |
 | `epss_gte` | the highest EPSS measured for a CVE the message names is at least this number (`0 < x <= 1`) |
 | `kev` | `true` when at least one CVE the message names is in the KEV catalog, `false` when none is |
+| `inventory` | the advisory's inventory evidence is one of the listed statuses (`applies`, `not_affected`, `unknown`); requires an imported inventory, otherwise the rule never matches |
 
 The three predicates read only what the classification measured, which the queued message
 carries: the CVSS and EPSS of every CVE it judged, and its KEV membership. A message with no
@@ -235,6 +238,15 @@ follow-ups set `kev: true` and `scores: {}`). An escalation carries the score an
 it names, so the predicates apply to it; it carries no source and no product, so it matches no
 `source` rule and no `product` rule, and `/thresholds` with the message kind set to Escalation
 shows which of your rules that skips.
+
+A `match.inventory` value is a non-empty list of `applies`, `not_affected` and `unknown`; an
+unknown value or another shape is refused when the configuration loads. When an inventory is
+imported, the pass computes each message's status with the same evidence as the advisory page
+and uses it for this routing decision only: it is not added to the stored message, the state
+or a digest's text, and it does not change classification or priority. With no inventory
+imported, the pass supplies no inventory status, so a `match.inventory` rule does not match
+and the message falls through to later rules or the fallback, leaving existing routing
+unchanged.
 
 A `match.tag` outside `critical` and `warning` is refused when the configuration loads: a
 message can carry no other tag, so such a rule could never fire. A `match.min_cvss` outside
@@ -264,6 +276,22 @@ routes:
 default: [discord-security]
 ```
 
+With an inventory imported, an opt-in low-noise policy can keep `not_affected` off the urgent
+channel; list the critical rule first because the first matching route wins:
+
+```yaml
+routes:
+  - match: {tag: critical}
+    notifiers: [discord-security]
+  - match: {inventory: [applies]}
+    notifiers: [phone]
+  - match: {inventory: [unknown]}
+    notifiers: [review]
+  - match: {inventory: [not_affected]}
+    notifiers: [log]
+default: [discord-security]
+```
+
 The form refuses a default selection with no rule at all (with no rules every enabled
 notifier receives every message). With no `routes` block at all — or an empty list —
 nothing changes: every message goes to every enabled notifier. So does a message that matches no rule when no `default` is set
@@ -271,9 +299,10 @@ nothing changes: every message goes to every enabled notifier. So does a message
 with no notifier is a **failed pass**, not silence: delivery logs the error and the message
 stays queued until the configuration is fixed.
 
-The same rules are editable on `/config`: three fixed rows (a source id, a severity tag, a
-product id, an ids pattern, a minimum CVSS, a minimum EPSS, a KEV state and the notifiers to
-send to) plus a default selection. Saving
+The same rules are editable on `/config#routes`: three fixed rows (a source id, a severity tag,
+a product id, an ids pattern, a minimum CVSS, a minimum EPSS, a KEV state, an inventory
+verdict with checkboxes for `applies`, `not_affected` and `unknown`, and the notifiers to send
+to) plus a default selection. Saving
 replaces the whole block in the overlay, so a form with every row empty keeps the YAML's
 rules; a partly filled row is saved as written and the validator reports what is wrong. The
 notifier membership is judged once, after the merge, so a rule may select a notifier the
@@ -510,8 +539,11 @@ notification after its queue entry has left.
 
 ## Inventory
 
-An imported SBOM or scan result adds version-aware evidence to the advisory page and a filter to
-`/alerts`; it changes no routing, priority or notification. The web UI uploads a file on
+An imported SBOM or scan result adds version-aware evidence to the advisory page, a filter to
+`/alerts`, and -- only for routes that opt in with `match.inventory` -- a routing input. It never
+changes classification or priority, and without such a rule it changes no routing, digest or
+notification; with no inventory imported, a `match.inventory` rule never matches. The web UI
+uploads a file on
 `/inventory`, and the YAML can name a directory that a scanner or a CI job writes into:
 
 ```yaml
