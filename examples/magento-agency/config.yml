@@ -1,0 +1,60 @@
+# Starter preset: Magento / Adobe Commerce agency stack.
+# Copy this file to config/config.yml and copy watchlist.json into /data before first start (see README.md).
+# All notifiers ship disabled so the first start needs only ADVISORY_RADAR_AUTH_TOKEN.
+
+poll_interval: 15m
+state_path: /data/state.json
+
+# Built-in Adobe Commerce bulletins (reserved source id: adobe-commerce; products: magento, adobe-commerce).
+adobe_commerce: true
+
+# Optional free NVD key for faster CVE lookups (50 req/30s vs 5 anonymously).
+nvd_api_key: "${NVD_API_KEY:-}"
+
+# Batch non-urgent alerts per routing group; quiet hours never hold critical messages.
+digest: true
+quiet_hours: 22:00-07:00
+
+sources:
+  - id: debian-security
+    type: rss
+    url: https://www.debian.org/security/dsa.rdf
+  - id: php-releases
+    type: rss
+    url: https://www.php.net/releases/feed.php
+  - id: nginx-news
+    type: rss
+    url: https://nginx.org/index.rss
+
+# Uncomment ONLY after enabling BOTH discord and mail below (every route target must be enabled).
+# With only one notifier enabled, leave routes/default commented so all alerts go to it.
+# routes:
+#   - match: {kev: true}
+#     notifiers: [discord]
+#   - match: {source: adobe-commerce, tag: critical}
+#     notifiers: [discord]
+#   - match: {product: magento, tag: critical}
+#     notifiers: [discord]
+#   - match: {tag: critical}
+#     notifiers: [discord]
+# default: [mail]
+
+notifiers:
+  - id: discord
+    type: discord_webhook
+    enabled: false
+    url: ${DISCORD_WEBHOOK_URL}
+  - id: mail
+    type: smtp
+    enabled: false
+    host: smtp.example.com
+    port: 587
+    use_tls: true
+    from: radar@example.com
+    to: ops@example.com
+    username: radar@example.com
+    password: ${SMTP_PASSWORD}
+
+web:
+  host: 0.0.0.0
+  port: 8080

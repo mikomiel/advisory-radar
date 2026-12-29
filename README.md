@@ -70,7 +70,9 @@ instance you keep running needs TLS terminated in front of it
 Configuration is `config/config.yml` on the read-only `/config` mount, and state
 lives in the `advisory-radar-data` volume, which is `/data` in the container
 ([a directory works too](docs/deployment.md#state-in-a-directory-instead-of-a-volume));
-start from [examples/config.yml](examples/config.yml) and read
+start from [examples/config.yml](examples/config.yml) — or the starter presets for
+[Magento / Adobe Commerce](examples/magento-agency/) and
+[DevOps stacks](examples/devops-stack/) — and read
 [docs/configuration.md](docs/configuration.md). To validate the configuration,
 settings overlay, watchlist, and any configured environment secrets offline
 (with zero network calls and no state writes), run
