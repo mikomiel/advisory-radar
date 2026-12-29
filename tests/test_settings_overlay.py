@@ -1631,3 +1631,24 @@ def test_yaml_notifier_env_default_url_survives_notifiers_save(tmp_path):
     assert runtime.cfg.notifiers[0]["topic"] == "alerts"
     assert runtime.notifiers[0].send(sample, http) == 200
     assert sent == [(default_url, "advisories"), (default_url, "alerts")]
+
+
+def test_disabled_env_plugins_and_creds(tmp_path):
+    p = write_config(
+        tmp_path,
+        {
+            "sources": [{"id": "s", "type": "rss", "enabled": "${ES:-false}", "url": "${MS}"}],
+            "notifiers": [{"id": "n", "type": "log", "enabled": "${EN:-false}", "url": "${MN}"}],
+            "overlay_references": ["EN"],
+        },
+    )
+    c = load_config(p, {})
+    assert (c.sources, c.notifiers, c.secret_names, c.declared_source_ids) == ((), (), (), frozenset({"s"}))
+    u = {"sources": [{"id": "u", "type": "rss", "enabled": "${U}", "url": "${M}"}]}
+    assert config.config_from_document(u, p, {}, lenient=True).sources == ()
+    for en in ("${EN:-false}", "false"):
+        assert not load_config(p, {}, settings={"notifiers": [{"id": "g", "type": "gotify", "enabled": en}]}).notifiers
+    miss = {"notifiers": [{"id": "g", "type": "gotify", "enabled": "${EN:-true}"}]}
+    with pytest.raises(ConfigError, match="settings.json"):
+        load_config(p, {}, settings=miss)
+    assert [n["id"] for n in load_config(p, {}, settings=miss, lenient=True).notifiers] == ["g"]

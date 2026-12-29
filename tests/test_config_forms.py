@@ -511,6 +511,22 @@ def test_the_whole_confirmation_form_sends_when_nothing_changed_in_between(tmp_p
     assert [item["url"] for item in page.sent] == [ENV["OPS_HOOK"]]
 
 
+@pytest.mark.parametrize("e,v,on", [("${E:-false}", {}, 0), ("${E:-true}", {}, 1), ("${E:-false}", {"E": "yes"}, 1)])
+def test_env_enabled_forms(tmp_path, e, v, on):
+    s = f"sources:\n  - {{id: s, type: rss, enabled: '{e}', url: '${{MS}}'}}\n"
+    n = f"notifiers:\n  - {{id: o, type: ntfy, enabled: '{e}', url: '${{OPS_HOOK}}', topic: a}}\n{REFERENCES}"
+    pg = Page(tmp_path, body=s + n, extra_env={"MS": "https://f.example/r", **v} if on else v)
+    h = pg.get().text
+    r = notifier_rows(h)["o"]
+    assert ("checked" in r) is bool(on) and "not live yet" not in r and ("(disabled)" in h) is (not on)
+    if on:
+        assert "Accepted" in confirm(pg, "o").text
+    else:
+        assert pg.post("/config/notifiers/test", id="o").status_code == 409
+        assert pg.post("/config/notifiers", **{"field:o:topic": "a"}).status_code == 303
+        assert not pg.runtime.cfg.notifiers
+
+
 @pytest.mark.parametrize("kind", NOTIFIER_SPECS)
 def test_a_notifier_that_runs_as_saved_is_not_marked_and_is_bound_whatever_its_type(tmp_path, kind):
     example = NOTIFIER_SPECS[kind].example

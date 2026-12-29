@@ -337,7 +337,7 @@ def test_a_predicate_block_loads_with_typed_values(tmp_path):
             "routes[1]: match.epss_gte must be above 0 and at most 1",
         ),
         (
-            "routes:\n  - match: {kev: 'yes'}\n    notifiers: [discord]\n",
+            "routes:\n  - match: {kev: 'maybe'}\n    notifiers: [discord]\n",
             "routes[1]: match.kev must be true or false",
         ),
         (

@@ -1747,6 +1747,23 @@ def test_a_predicate_alone_is_a_rule(tmp_path):
     assert runtime.cfg.routes == ({"match": {"kev": True}, "notifiers": ("phone",)},)
 
 
+@pytest.mark.parametrize("raw,w", [("false", 0), ("yes", 1), ("${K:-false}", 0), ("${K:-1}", 1)])
+def test_kev_form(tmp_path, raw, w):
+    cfg = tmp_path / "config.yml"
+    cfg.write_text(PREDICATE_CONFIG.replace("kev: true", f"kev: {raw!r}") + f"state_path: {tmp_path}/state.json\n")
+    fe = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, **PREDICATE_ENV}
+    rt = Runtime.build(cfg, fe, clock=lambda: float(NOW))
+    save_state(rt.cfg.state_path, core.new_state())
+    cl = TestClient(create_app(rt, fe, clock=lambda: float(NOW)))
+    csrf, fp = config_form(cl, TOKEN)
+    ir, fl = raw.startswith("${"), str(bool(w)).lower()
+    assert (f"'{raw}' selected>{raw}" if ir else f"'{fl}' selected") in cl.get("/config").text
+    d = {"csrf": csrf, "fingerprint": fp, "route:1:kev": raw if ir else fl, "route:1:notifiers": ["phone"]}
+    assert cl.post("/config/routes", data=d, follow_redirects=False).status_code == 303
+    assert load_settings(settings_path(rt.cfg.state_path))["routes"][0]["match"]["kev"] == (raw if ir else bool(w))
+    assert rt.cfg.routes[0]["match"]["kev"] is bool(w)
+
+
 def test_a_refused_predicate_writes_nothing(tmp_path):
     client, token, runtime = predicate_client(tmp_path)
     csrf, fingerprint = config_form(client, token)
@@ -1836,7 +1853,7 @@ def test_a_kev_value_that_is_not_a_boolean_is_refused(tmp_path):
             "csrf": csrf,
             "fingerprint": fingerprint,
             "route:1:tag": "critical",
-            "route:1:kev": "yes",
+            "route:1:kev": "maybe",
             "route:1:notifiers": ["phone"],
         },
         follow_redirects=False,
