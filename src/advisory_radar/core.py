@@ -38,7 +38,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import adobe, delivery, enrichment, messages, routing
-from .config import DEFAULT_THRESHOLDS, Thresholds
+from .config import ADOBE_SOURCE_ID, DEFAULT_THRESHOLDS, Thresholds
 from .feeds import FeedExport
 from .feeds import parse_feed as parse_greader
 from .http import MESSAGE_LIMIT, Http, inert, log_safe, parse_json
@@ -2702,7 +2702,6 @@ def _queued(entry: dict, now: int) -> dict:
     return entry
 
 
-ADOBE_SOURCE_ID = "adobe-commerce"
 ADOBE_PRODUCTS = ("magento", "adobe-commerce")
 
 

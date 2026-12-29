@@ -821,3 +821,41 @@ def test_config_route_checker_recognises_adobe_commerce(tmp_path, monkeypatch, a
         assert ("stays inert" in page.text) is expect_inert
     finally:
         runtime.detach_redaction()
+
+
+@pytest.mark.parametrize(
+    ("adobe_line", "source_id", "enabled_line", "env", "expect_error"),
+    [
+        ("adobe_commerce: true", "adobe-commerce", "", {}, True),
+        (
+            'adobe_commerce: "${ENABLE_ADOBE}"',
+            "adobe-${VENDOR}",
+            "",
+            {"ENABLE_ADOBE": "true", "VENDOR": "commerce"},
+            True,
+        ),
+        ("adobe_commerce: false", "adobe-commerce", "", {}, False),
+        ("adobe_commerce: true", "adobe-commerce", "    enabled: false\n", {}, False),
+    ],
+)
+def test_adobe_commerce_source_id_reserved_when_enabled(
+    tmp_path, adobe_line, source_id, enabled_line, env, expect_error
+):
+    from advisory_radar.config import ConfigError
+
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        f"{adobe_line}\n"
+        "sources:\n"
+        f"  - id: {source_id}\n"
+        "    type: rss\n"
+        f"    url: {FEED_URL}\n"
+        f"{enabled_line}"
+        "notifiers: []\n"
+        f"state_path: {tmp_path}/state.json\n"
+    )
+    if expect_error:
+        with pytest.raises(ConfigError, match="adobe-commerce"):
+            load_config(cfg_path, env)
+    else:
+        load_config(cfg_path, env)
