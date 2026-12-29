@@ -1048,6 +1048,31 @@ def test_the_form_given_back_can_be_corrected_and_saved(tmp_path):
     assert page.overlay()["sources_added"][0]["token"] == "${NEW_TOKEN}"
 
 
+def test_saving_notifiers_with_yaml_literal_secrets_keeps_literals_out_of_overlay(tmp_path):
+    body = (
+        "sources: []\nnotifiers:\n"
+        "  - {id: g, type: gotify, url: https://gotify.example.net, token: lit-tok}\n"
+        "  - {id: n, type: ntfy, url: https://ntfy.example.net, topic: alerts}\n"
+        "  - {id: h, type: webhook, url: https://hook.example.net/in, secret: lit-sec}\n"
+    )
+    page = Page(tmp_path, body=body)
+    resp = page.post(
+        "/config/notifiers",
+        **{"enabled:g": "1", "field:g:priority": "4", "field:n:topic": "alerts", "enabled:h": "1"},
+    )
+    assert resp.status_code == 303, resp.text
+    raw = json.dumps(page.overlay())
+    for leaked in ("gotify.example.net", "lit-tok", "ntfy.example.net", "lit-sec"):
+        assert leaked not in raw
+    by_id = {e["id"]: e for e in page.runtime.cfg.notifiers}
+    assert by_id["g"]["token"] == "lit-tok" and by_id["g"]["priority"] == "4"
+    assert "n" not in by_id and by_id["h"]["secret"] == "lit-sec"
+    r1 = page.post("/config/notifiers", **{"enabled:n": "1", "field:n:topic": ""})
+    assert r1.status_code == 400 and "n (ntfy) needs topic." in r1.text
+    r2 = page.post("/config/notifiers", **{"enabled:h": "1", "field:h:secret": "new-lit"})
+    assert r2.status_code == 400 and "new-lit" not in r2.text
+
+
 def test_smtp_list_recipients_roundtrip_through_notifiers_form(tmp_path):
     from advisory_radar.notifiers import SmtpNotifier
 

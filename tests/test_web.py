@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import re
@@ -2215,6 +2216,38 @@ def test_a_text_id_webhook_entry_is_still_released(tmp_path):
     stored = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
     assert "CVE-2026-4242" in stored["seen"]
     assert not (stored.get("webhook_inbox") or {}).get("wh"), "a text-named id must still release the entry"
+
+
+def test_create_app_redacts_auth_and_webhook_process_secrets(tmp_path):
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(f"sources: []\nnotifiers: []\nstate_path: {tmp_path}/state.json\n")
+    a, h = "auth-redaction-fixture-value", "webhook-redaction-fixture-value"
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": a, "ADVISORY_RADAR_WEBHOOK_SECRET": h}
+    rt = Runtime.build(cfg_path, env)
+    create_app(rt, env)
+    assert rt._redactor in LOG.filters and {a, h} <= set(rt._redactor.raw)
+    rec = logging.LogRecord("advisory_radar", logging.WARNING, __file__, 1, "v %s %s", (a, h), None)
+    rt._redactor.filter(rec)
+    assert a not in rec.getMessage() and h not in rec.getMessage()
+    rt.detach_redaction()
+    bare = Runtime.from_config(load_config(cfg_path, env), environment=env)
+    assert bare._redactor is None
+    create_app(bare, env)
+    assert bare._redactor in LOG.filters and {a, h} <= set(bare._redactor.raw)
+    bare.detach_redaction()
+    cfg = load_config(cfg_path, env)
+    with TestClient(create_app(cfg, env)):
+        assert sum(isinstance(f, RedactFilter) for f in LOG.filters) == 1
+    assert not any(isinstance(f, RedactFilter) for f in LOG.filters)
+    for _ in range(3):
+        app = create_app(cfg, env)
+        assert sum(isinstance(f, RedactFilter) for f in LOG.filters) == 1
+        del app
+        gc.collect()
+    assert not any(isinstance(f, RedactFilter) for f in LOG.filters)
+    app = create_app(cfg, env)
+    app.state.detach_redaction()
+    assert not any(isinstance(f, RedactFilter) for f in LOG.filters)
 
 
 def test_web_pages_and_api_return_503_when_state_store_is_unavailable(tmp_path, monkeypatch, caplog):
