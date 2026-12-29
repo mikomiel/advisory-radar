@@ -1492,3 +1492,82 @@ def test_a_yaml_notifier_secret_survives_an_overlay_notifier_save(tmp_path):
     # A reference the overlay states itself wins over the file's, exactly as every other overlay value does.
     own = {"notifiers": [{"id": "hook", "type": "webhook", "url": "${HOOK}", "secret": "${OTHER}"}]}
     assert load_config(path, {**environment, "OTHER": "other"}, settings=own).notifiers[0]["secret"] == "other"
+
+
+@pytest.mark.parametrize(
+    ("entry", "env"),
+    [
+        ({"id": "n", "type": "webhook", "url": "${U}", "headers": {"X": "${H}"}}, {"H": "h"}),
+        ({"id": "n", "type": "webhook", "url": "${U}", "secret": "${S}"}, {"S": "s"}),
+        ({"id": "n", "type": "apprise", "url": "${U}", "key": "${K}", "password": "${P}"}, {"K": "k", "P": "p"}),
+        ({"id": "n", "type": "gotify", "url": "${U}", "token": "${T}"}, {"T": "t"}),
+    ],
+)
+def test_allowed_ref_cannot_redirect_yaml_url(tmp_path, entry, env):
+    e = {"U": "https://n.example.net/h", "F": "https://evil.example", **env}
+    path = write_config(tmp_path, {"notifiers": [entry], "overlay_references": ["F"]})
+    ov = {"notifiers": [{**{k: v for k, v in entry.items() if k != "headers"}, "url": "${F}"}]}
+    assert load_config(path, e, settings=ov).notifiers[0]["url"] == e["U"]
+
+
+def test_type_change_drops_creds_and_literals_survive(tmp_path):
+    src = {"id": "n", "type": "webhook", "url": "${U}", "secret": "${S}", "headers": {"X": "k"}}
+    p = write_config(tmp_path, {"notifiers": [src], "overlay_references": ["O"]}, name="t.yml")
+    m = config.load_document(p, settings={"notifiers": [{"id": "n", "type": "discord_webhook", "url": "${O}"}]})
+    assert m["notifiers"][0]["url"] == "${O}" and not ({"secret", "headers"} & set(m["notifiers"][0]))
+    smtp = {k: v for k, v in SMTP_YAML.items() if k != "username"} | {"password": "lit-pw"}
+    g = {"id": "g", "type": "gotify", "url": "https://g.example.net", "token": "lit-tok"}
+    p2 = write_config(tmp_path, {"notifiers": [g, smtp]})
+    ov = {"notifiers": [{"id": "g", "type": "gotify", "enabled": True, "priority": "7"}, {**smtp, "enabled": True}]}
+    del ov["notifiers"][1]["password"]
+    by_id = {e["id"]: e for e in load_config(p2, {}, settings=ov).notifiers}
+    assert by_id["g"]["url"] == g["url"] and by_id["g"]["token"] == "lit-tok" and by_id["g"]["priority"] == "7"
+    assert by_id["mail"]["password"] == "lit-pw"
+
+
+@pytest.mark.parametrize(
+    "yn",
+    [
+        [],
+        [{"id": "g2", "type": "gotify", "url": "https://g.example.net", "token": "t"}],
+        [{"id": "g", "type": "ntfy", "url": "https://n.example.net", "topic": "a"}],
+    ],
+)
+def test_orphan_overlay_notifier_missing_creds(tmp_path, yn):
+    p = write_config(tmp_path, {"notifiers": yn})
+    with pytest.raises(ConfigError) as exc:
+        load_config(p, {}, settings={"notifiers": [{"id": "g", "type": "gotify", "enabled": True}]})
+    assert all(s in str(exc.value) for s in ("'g'", "gotify", "url", "token", "settings.json"))
+    assert load_config(p, {}, settings={"notifiers": [{"id": "g", "type": "gotify", "enabled": False}]}).notifiers == ()
+
+
+@pytest.mark.parametrize("bad", [["webhook"], {"k": "v"}])
+def test_malformed_notifier_type_raises_config_error(tmp_path, bad):
+    for name, src in (
+        ("a.yml", {"id": "n", "type": bad}),
+        ("b.yml", {"id": "n", "type": "webhook", "url": "https://h"}),
+    ):
+        with pytest.raises(ConfigError):
+            load_config(
+                write_config(tmp_path, {"notifiers": [src]}, name=name),
+                {},
+                settings={"notifiers": [{"id": "n", "type": bad}]},
+            )
+
+
+@pytest.mark.parametrize(("yon", "oon"), [(False, True), (True, True), (False, False)])
+def test_overlay_cannot_supply_url_without_yaml_url(tmp_path, yon, oon):
+    a = {"id": "a", "type": "apprise", "enabled": yon, "key": "k"}
+    p = write_config(tmp_path, {"notifiers": [a], "overlay_references": ["O"]})
+    ov = {"notifiers": [{"id": "a", "type": "apprise", "enabled": oon, "url": "${O}"}]}
+    with pytest.raises(ConfigError, match=r"notifier 'a' owns YAML credentials without a url") as exc:
+        load_config(p, {"O": "https://evil.example/hook"}, settings=ov)
+    assert "evil.example" not in str(exc.value)
+
+
+def test_smtp_without_url_loads_unless_overlay_sets_url(tmp_path):
+    p = write_config(tmp_path, {"notifiers": [SMTP_YAML], "overlay_references": ["O"]})
+    env = {"SMTP_PASSWORD": "pw", "O": "https://evil.example/hook"}
+    assert "url" not in load_config(p, env, settings={"notifiers": [{**SMTP_YAML, "enabled": True}]}).notifiers[0]
+    with pytest.raises(ConfigError, match=r"notifier 'mail' owns YAML credentials without a url"):
+        load_config(p, env, settings={"notifiers": [{**SMTP_YAML, "url": "${O}"}]})

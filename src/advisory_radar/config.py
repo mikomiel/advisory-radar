@@ -21,7 +21,7 @@ from pathlib import Path
 import yaml
 
 from .budget import DEFAULT_PASS_BUDGET_SECONDS, MAX_PASS_BUDGET_SECONDS, MIN_PASS_BUDGET_SECONDS
-from .catalogue import SOURCE_SPECS
+from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS
 from .delivery import QuietHours, parse_quiet_hours
 from .inventory import INVENTORY_NAME
 from .messages import DEFAULT_LANGUAGE, LANGUAGES
@@ -702,25 +702,38 @@ def _merge_settings(document: dict, settings: dict) -> None:
     if "notifiers" in settings:
         # A full replacement is how a notifier is added, edited or disabled from the overlay. ``headers`` is a
         # mapping the overlay may not store at all, and a signing ``secret`` is a credential the overlay may
-        # store only as a reference. Either can stay in the YAML, so both are carried over by id: editing
-        # enablement or an ordinary field must not silently drop authentication headers or unsign a webhook.
-        carried_keys = ("headers", "secret")
+        # store only as a reference. Either can stay in the YAML, so carry all below over by ``(id, type)``.
+        carried_keys = ("headers", *NOTIFIER_SECRET_KEYS)
         yaml_notifiers = [
             entry
             for entry in (document.get("notifiers") or [])
-            if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and isinstance(entry.get("type"), str)
         ]
-        carried_by_id = {
-            entry["id"]: {key: entry[key] for key in carried_keys if key in entry} for entry in yaml_notifiers
+        carried_by_owner = {
+            (entry["id"], entry["type"]): {key: entry[key] for key in carried_keys if key in entry}
+            for entry in yaml_notifiers
         }
-        owners = {entry["id"]: entry for entry in yaml_notifiers}
+        owners = {(entry["id"], entry["type"]): entry for entry in yaml_notifiers}
         merged = []
         for entry in settings["notifiers"]:
             entry = dict(entry) if isinstance(entry, dict) else entry
             if isinstance(entry, dict):
-                for key, value in (carried_by_id.get(entry.get("id")) or {}).items():
+                entry_id, entry_type = entry.get("id"), entry.get("type")
+                owner_key = (
+                    (entry_id, entry_type) if isinstance(entry_id, str) and isinstance(entry_type, str) else None
+                )
+                for key, value in (carried_by_owner.get(owner_key) or {}).items():
                     entry.setdefault(key, value)
-                _pin_credential_destination(entry, owners.get(entry.get("id")))
+                _pin_credential_destination(entry, owners.get(owner_key))
+                spec = NOTIFIER_SPECS.get(entry_type) if owner_key is not None else None
+                if spec is not None and entry.get("enabled", True) is not False:
+                    missing_secrets = [k for k in spec.required if k in spec.secret_keys and k not in entry]
+                    if missing_secrets:
+                        raise ConfigError(
+                            f"settings: notifier {entry_id!r} ({spec.kind}) is missing required credential "
+                            f"key(s) {', '.join(missing_secrets)} (YAML entry removed, renamed, or type changed; "
+                            "update or remove it in settings.json)"
+                        )
             merged.append(entry)
         document["notifiers"] = merged
     if "sources" in settings:
@@ -761,6 +774,7 @@ def _merge_settings(document: dict, settings: dict) -> None:
 #: ``tests/test_settings_overlay.py`` pins this table against every notifier builder, so a new type has to be
 #: classified here before it can ship.
 CREDENTIAL_DESTINATION_KEYS = {"smtp": ("host", "port", "use_tls", "implicit_tls")}
+_NOTIFIER_OWNED_CREDENTIALS = ("headers", *(key for key in NOTIFIER_SECRET_KEYS if key != "url"))
 
 
 def _pin_credential_destination(entry: dict, owner: dict | None) -> None:
@@ -776,14 +790,23 @@ def _pin_credential_destination(entry: dict, owner: dict | None) -> None:
 
     The type is read as written, before expansion. That is sound because ``config_from_document`` refuses a
     ``${NAME}`` reference in a notifier ``type``: a document that loads has the type here that the builder gets.
+    Owned credentials also pin ``url`` to the YAML value, or refuse an overlay ``url`` when the YAML omits it.
     """
-    if owner is None or entry.get("type") != owner.get("type") or "password" not in owner:
+    if owner is None or entry.get("type") != owner.get("type"):
         return
-    for key in CREDENTIAL_DESTINATION_KEYS.get(str(owner.get("type")), ()):
+    for key in CREDENTIAL_DESTINATION_KEYS.get(str(owner.get("type")), ()) if "password" in owner else ():
         if key in owner:
             entry[key] = owner[key]
         else:
             entry.pop(key, None)
+    if any(key in owner for key in _NOTIFIER_OWNED_CREDENTIALS):
+        if "url" in owner:
+            entry["url"] = owner["url"]
+        elif "url" in entry:
+            raise ConfigError(
+                f"settings: notifier {entry.get('id')!r} owns YAML credentials without a url; "
+                "the overlay may not supply its url"
+            )
 
 
 def _merge_sources(raw: object, overlay: dict) -> object:
