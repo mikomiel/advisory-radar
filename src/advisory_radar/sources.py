@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from . import csaf, feeds, messages
 from .catalogue import SOURCE_SPECS
 from .core import Item, _host, dsa_id, extract_ids, stored_text_keys
-from .http import Http, json_text, parse_json
+from .http import Http, header, json_text, parse_json
 from .plugins import Source, SourceWindow
 
 
@@ -262,6 +262,16 @@ def _shaped(value: object, **kinds: type) -> bool:
     )
 
 
+def _strong_etag(value: object) -> str:
+    """Return ``value`` stripped when it is a strong ETag, else empty string."""
+    if not isinstance(value, str):
+        return ""
+    stripped = value.strip()
+    if not stripped or stripped.startswith(("W/", "w/")):
+        return ""
+    return stripped
+
+
 @dataclass(frozen=True)
 class _Stored:
     """What ``state["csaf"][id]`` holds that is still valid for this source: every field is checked, none trusted."""
@@ -272,6 +282,8 @@ class _Stored:
     retry: tuple[str, int, int] | None = None
     #: Documents given up on, by path: ``{"release": int, "since": int, "reason": str}``.
     given_up: dict[str, dict] = field(default_factory=dict)
+    etag: str = ""
+    caught_up: bool = False
 
 
 class CsafSource:
@@ -293,8 +305,10 @@ class CsafSource:
     ``csaf.LAG_LIMIT`` ago the window says so in ``problems`` too, which turns the source red and keeps it red
     until it has caught up.
 
-    State, under ``state["csaf"][id]``: the cursor, the one document being retried, and the documents given up on,
-    all written by ``commit`` and keyed by a digest of the directory URL (which is configuration and may be private).
+    State, under ``state["csaf"][id]``: the cursor, whether the previous pass caught up, the strong index ``etag``,
+    the one document being retried, and the documents given up on, all written by ``commit`` and keyed by a digest of
+    the directory URL (which is configuration and may be private). Conditional ``If-None-Match`` requests are sent
+    only when a cursor exists, the source is caught up with no retry pending, and a strong ETag was stored.
     """
 
     kind = "csaf"
@@ -320,50 +334,68 @@ class CsafSource:
         self._pending = None
         started = self._monotonic()
         now = int(self._clock())
-        rows = self._index(http, now)
         stored = self._stored(state, now)
-        cursor = stored.cursor
-        if cursor is None:
-            # A new source starts from the newest documents: the older ones are history, and a directory lists
-            # tens of thousands of them. Rows before the newest few are passed without being read.
-            cursor = _Cursor(0, frozenset()).advance(rows[: max(0, len(rows) - csaf.START_DOCUMENTS)])
+        # Send If-None-Match only with a strong ETag when caught up and not retrying: Last-Modified-only or weak
+        # ETags can miss same-second fractional revisions, and a 304 must never stall backlog draining.
+        conditional = stored.etag if stored.cursor is not None and stored.caught_up and stored.retry is None else ""
+        rows, fresh_etag = self._index(http, now, conditional)
         given_up = dict(stored.given_up)
         items: list[Item] = []
-        passed: list[csaf.Row] = []
         retry: dict | None = None
         retrying = ""
-        unread = [row for row in rows if cursor.is_new(row)]
-        for number, row in enumerate(unread[: csaf.MAX_DOCUMENTS]):
-            if number and self._monotonic() - started >= csaf.PASS_SECONDS:
-                break  # out of time: the rest is read next pass, and the first document of a pass is always read
-            given_up.pop(row.path, None)  # a newer revision replaces what was reported about the older one
-            try:
-                document = self._document(http, row)
-            except csaf.CsafError as exc:
-                same = stored.retry is not None and stored.retry[:2] == (row.listing, row.release)
-                attempt = stored.retry[2] + 1 if same and stored.retry else 1
-                if attempt < csaf.MAX_ATTEMPTS:
-                    # Stop here and read this document again next pass: going on would move the cursor past it.
-                    retry = {"path": row.listing, "release": row.release, "n": attempt}
-                    retrying = f"{row.path}: {exc} (attempt {attempt} of {csaf.MAX_ATTEMPTS})"
-                    break
-                given_up[row.path] = {"release": row.release, "since": now, "reason": str(exc)}
+        waiting: list[csaf.Row] = []
+        if rows is None:
+            if stored.cursor is None:
+                raise csaf.CsafError("changes.csv: HTTP 304")
+            cursor = stored.cursor
+            etag = stored.etag
+        else:
+            cursor = stored.cursor
+            if cursor is None:
+                # A new source starts from the newest documents: the older ones are history, and a directory lists
+                # tens of thousands of them. Rows before the newest few are passed without being read.
+                cursor = _Cursor(0, frozenset()).advance(rows[: max(0, len(rows) - csaf.START_DOCUMENTS)])
+            passed: list[csaf.Row] = []
+            unread = [row for row in rows if cursor.is_new(row)]
+            for number, row in enumerate(unread[: csaf.MAX_DOCUMENTS]):
+                if number and self._monotonic() - started >= csaf.PASS_SECONDS:
+                    break  # out of time: the rest is read next pass, and the first document of a pass is always read
+                given_up.pop(row.path, None)  # a newer revision replaces what was reported about the older one
+                try:
+                    document = self._document(http, row)
+                except csaf.CsafError as exc:
+                    same = stored.retry is not None and stored.retry[:2] == (row.listing, row.release)
+                    attempt = stored.retry[2] + 1 if same and stored.retry else 1
+                    if attempt < csaf.MAX_ATTEMPTS:
+                        # Stop here and read this document again next pass: going on would move the cursor past it.
+                        retry = {"path": row.listing, "release": row.release, "n": attempt}
+                        retrying = f"{row.path}: {exc} (attempt {attempt} of {csaf.MAX_ATTEMPTS})"
+                        break
+                    given_up[row.path] = {"release": row.release, "since": now, "reason": str(exc)}
+                    passed.append(row)
+                    continue
                 passed.append(row)
-                continue
-            passed.append(row)
-            item = _csaf_item(document, self.base + row.path)
-            if item is not None:
-                items.append(item)
-        cursor = cursor.advance(passed)
+                item = _csaf_item(document, self.base + row.path)
+                if item is not None:
+                    items.append(item)
+            cursor = cursor.advance(passed)
+            # What this pass did not reach, oldest first. A source is behind when the oldest of it has waited too long.
+            waiting = unread[len(passed) :]
+            etag = fresh_etag
         newest = sorted(given_up.items(), key=lambda entry: (-entry[1]["release"], entry[0]))
-        record: dict = {"dir": self._digest, "release": cursor.release, "at": sorted(cursor.at)}
+        record: dict = {
+            "dir": self._digest,
+            "release": cursor.release,
+            "at": sorted(cursor.at),
+            "caught_up": not waiting and retry is None,
+        }
+        if etag:
+            record["etag"] = etag
         if retry is not None:
             record["retry"] = retry
         if newest:
             record["given_up"] = dict(newest[: csaf.MAX_KEPT_PROBLEMS])
         self._pending = record
-        # What this pass did not reach, oldest first. A source is behind when the oldest of it has waited too long.
-        waiting = unread[len(passed) :]
         problems = []
         if waiting and now - waiting[0].release > csaf.LAG_LIMIT:
             age = _ago(now - waiting[0].release)
@@ -392,11 +424,16 @@ class CsafSource:
             group = state["csaf"] = {}
         group[self.id] = record
 
-    def _index(self, http: Http, now: int) -> tuple[csaf.Row, ...]:
-        status, _, raw = http("GET", self.base + "changes.csv", {"Accept": "text/csv, */*;q=0.1"}, None)
+    def _index(self, http: Http, now: int, etag: str = "") -> tuple[tuple[csaf.Row, ...] | None, str]:
+        headers = {"Accept": "text/csv, */*;q=0.1"}
+        if etag:
+            headers["If-None-Match"] = etag
+        status, response_headers, raw = http("GET", self.base + "changes.csv", headers, None)
+        if status == 304 and etag:
+            return None, ""
         if status != 200:
             raise csaf.CsafError("changes.csv: unreachable" if status == 0 else f"changes.csv: HTTP {status}")
-        return csaf.parse_index(raw, now)
+        return csaf.parse_index(raw, now), _strong_etag(header(response_headers, "ETag"))
 
     def _document(self, http: Http, row: csaf.Row) -> csaf.Document:
         status, _, raw = http("GET", self.base + row.path, {"Accept": "application/json"}, None)
@@ -434,7 +471,9 @@ class CsafSource:
                 and -csaf.FUTURE_SLACK < now - entry["since"] < csaf.PROBLEM_RETENTION
             ):
                 given_up[path] = {"release": entry["release"], "since": entry["since"], "reason": entry["reason"][:300]}
-        return _Stored(cursor, retrying, given_up)
+        etag = _strong_etag(record.get("etag"))
+        caught_up = record.get("caught_up") is True
+        return _Stored(cursor, retrying, given_up, etag, caught_up)
 
 
 def _ago(seconds: int) -> str:

@@ -339,8 +339,9 @@ before the next document, so one pass takes at most the limit plus one document.
 **Not done.** This source does not verify OpenPGP signatures or checksums, discover providers
 through provider metadata or ROLIE (configure the directory), keep the statements after the pass,
 or compare them with an inventory. It reads only the vulnerabilities that name a CVE, and does not
-interpret CPE or purl identifiers, flags or threats. It sends no conditional request, so each pass
-reads the whole index. An alert is raised once per CVE, so a revision that only changes the
+interpret CPE or purl identifiers, flags or threats. Once caught up with no retry pending, it sends
+`If-None-Match` when the server provides a strong ETag; otherwise (including `Last-Modified`-only or
+weak-ETag responses), each pass reads the whole index. An alert is raised once per CVE, so a revision that only changes the
 statements about a CVE already reported is read but does not report it again.
 
 ## Inbound webhook payloads
