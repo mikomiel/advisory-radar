@@ -1631,3 +1631,16 @@ def test_yaml_notifier_env_default_url_survives_notifiers_save(tmp_path):
     assert runtime.cfg.notifiers[0]["topic"] == "alerts"
     assert runtime.notifiers[0].send(sample, http) == 200
     assert sent == [(default_url, "advisories"), (default_url, "alerts")]
+
+
+def test_int_option_and_threshold_number_accept_strings_without_echo():
+    assert [config._int_option(v, "p", 1, 65535) for v in (1, "08080", " 65535 ")] == [1, 8080, 65535]
+    assert [config._threshold_number(v, "c") for v in (9, " 9.5 ")] == [9.0, 9.5]
+    for fn, args, bads in (
+        (config._int_option, ("p", 1, 65535), (True, False, "0", "65536", "0" * 5000, "9" * 5000, "bad-v")),
+        (config._threshold_number, ("c",), (True, "nan", "inf", 10**400, "bad-v")),
+    ):
+        for bad in bads:
+            with pytest.raises(ConfigError) as err:
+                fn(bad, *args)
+            assert "bad-v" not in str(err.value)
