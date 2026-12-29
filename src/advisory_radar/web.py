@@ -2904,10 +2904,36 @@ def create_app(
     def require_auth(request: Request) -> bool:
         return auth.valid(request)
 
+    state_cache_lock = threading.Lock()
+    state_cache: list[tuple[str, object, dict]] = []
+
     def load_state() -> dict:
         from . import core
 
-        return runtime.cfg.store().load() or core.new_state()
+        store = runtime.cfg.store()
+        store_key = repr(store)
+        token_fn = getattr(store, "version_token", None)
+        token = token_fn() if callable(token_fn) else None
+        if token is None:
+            loaded = store.load()
+            with state_cache_lock:
+                state_cache.clear()
+            return loaded if loaded is not None else core.new_state()
+        with state_cache_lock:
+            if state_cache and state_cache[0][0] == store_key and state_cache[0][1] == token:
+                return state_cache[0][2]
+        loaded = store.load()
+        if loaded is None:
+            with state_cache_lock:
+                state_cache.clear()
+            return core.new_state()
+        token_after = token_fn() if callable(token_fn) else None
+        with state_cache_lock:
+            if token_after == token:
+                state_cache[:] = [(store_key, token, loaded)]
+            elif state_cache and state_cache[0][0] == store_key and state_cache[0][1] == token:
+                state_cache.clear()
+        return loaded
 
     probe_lock = threading.Lock()
     probe_view: list[tuple[float, dict | None, Exception | None]] = []
@@ -2925,8 +2951,10 @@ def create_app(
         with probe_lock:
             now = monotonic()
             if not probe_view or now >= probe_view[0][0]:
+                from . import core
+
                 try:
-                    probe_view[:] = [(now + PROBE_CACHE_SECONDS, load_state(), None)]
+                    probe_view[:] = [(now + PROBE_CACHE_SECONDS, runtime.cfg.store().load() or core.new_state(), None)]
                 except (SourceError, StoreUnavailable) as exc:
                     probe_view[:] = [(now + PROBE_CACHE_SECONDS, None, exc)]
             return probe_view[0][1], probe_view[0][2]
@@ -3060,14 +3088,37 @@ def create_app(
             != "ok"
         )
         rows = inbox_rows(state, now=now, quiet_hours=runtime.cfg.quiet_hours)
-
-        def counted(filters: dict[str, str], *, start: int | None = None) -> int:
-            """How many inbox rows the same filters select, so a tile and its link cannot disagree."""
-            return sum(1 for row in rows if _matches_inbox(row, filters, start, None))
-
         today = _day_text(now)
         today_start = _day_start(today, "today")
-        delivered_today = counted({"state": "delivered"}, start=today_start)
+        undelivered_critical = held_count = parked_count = carried_count = pending_count = delivered_today = 0
+        # One pass matching _matches_inbox semantics so each tile and its /inbox link cannot disagree.
+        for row in rows:
+            is_open_critical = is_held = is_parked = is_carried = is_pending = is_delivered_today = False
+            for fact in row.get("facts") or ():
+                if fact.get("mention"):
+                    continue
+                fact_state = fact.get("state")
+                if fact_state in INBOX_OPEN_STATES and fact.get("tag") == "critical":
+                    is_open_critical = True
+                if fact_state == "held":
+                    is_held = True
+                    is_pending = True
+                elif fact_state == "pending":
+                    is_pending = True
+                elif fact_state == "parked":
+                    is_parked = True
+                elif fact_state == "carried":
+                    is_carried = True
+                elif fact_state == "delivered":
+                    at = _epoch(fact.get("at")) if isinstance(fact.get("at"), int) else None
+                    if at is not None and at >= today_start:
+                        is_delivered_today = True
+            undelivered_critical += is_open_critical
+            held_count += is_held
+            parked_count += is_parked
+            carried_count += is_carried
+            pending_count += is_pending
+            delivered_today += is_delivered_today
         deferred = len(pending) + len(parked) + carried
         code_text, code_tone = _exit_code(last.get("code"))
         left_by_budget = _budget_deferred(last)
@@ -3110,14 +3161,10 @@ def create_app(
         body = (
             _stats(
                 [
-                    (
-                        "Undelivered criticals",
-                        counted({"state": "open", "tag": "critical"}),
-                        "/inbox?state=open&tag=critical",
-                    ),
-                    ("Held by quiet hours", counted({"state": "held"}), "/inbox?state=held"),
-                    ("Parked", counted({"state": "parked"}), "/inbox?state=parked"),
-                    ("Awaiting classification", counted({"state": "carried"}), "/inbox?state=carried"),
+                    ("Undelivered criticals", undelivered_critical, "/inbox?state=open&tag=critical"),
+                    ("Held by quiet hours", held_count, "/inbox?state=held"),
+                    ("Parked", parked_count, "/inbox?state=parked"),
+                    ("Awaiting classification", carried_count, "/inbox?state=carried"),
                 ]
             )
             + _run_notice(result)
@@ -3133,8 +3180,7 @@ def create_app(
                 [
                     (
                         "Queued advisories",
-                        f"{counted({'state': 'pending'})} <a class='small' href='/inbox?state=pending'>"
-                        "open the queue</a>",
+                        f"{pending_count} <a class='small' href='/inbox?state=pending'>open the queue</a>",
                     ),
                     (
                         # Not "the oldest message": one entry with no clock could be older than every dated one.
