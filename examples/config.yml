@@ -27,7 +27,8 @@ state_path: /data/state.json
 # 50 with a key; the per-pass lookup budget is the same either way, so a key
 # buys time (about 0.6 s per call instead of 6 s), not breadth.
 # Request one at https://nvd.nist.gov/developers/request-an-api-key
-# nvd_api_key: ${NVD_API_KEY}
+# Supports ${NAME}, ${NAME_FILE}, and ${NAME:-default} (unset or empty uses default; no nesting).
+# nvd_api_key: "${NVD_API_KEY:-}"
 
 # The severity thresholds. These are the defaults; /config edits them without a restart,
 # and GET /thresholds previews what one advisory would be judged as and where it would go.
