@@ -61,12 +61,12 @@ uv run python scripts/check_no_estate_identifiers.py
   merges a change to `.github/`, `scripts/`, `tests/conftest.py`, the
   guard/CI/workflow/container/release test files, unlisted files under
   `tests/`, `deploy/`, the container files, the dependency files, the
-  secret-scan configuration, the release files, or the root `AGENTS.md` and
-  `CLAUDE.md`. Do not narrow that list to unblock a pull request. When the
-  repository variable `MERGE_GUARD_ACTIVE` is `true`,
-  `.github/merge-guard.toml` owns the merge policy instead, and an approval must
-  end with the line `Reviewed-Head: <full head SHA>`; see
-  `docs/review-and-merge.md`.
+  secret-scan configuration, the release files, `docs/maintenance/`, or the root
+  `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md`. Do not narrow that list to
+  unblock a pull request. When the repository variable `MERGE_GUARD_ACTIVE` is
+  `true`, `.github/merge-guard.toml` owns the merge policy instead, and an
+  approval must end with the line `Reviewed-Head: <full head SHA>`; see
+  `docs/maintenance/review-and-merge.md`.
 - Do not bump a version and do not edit `CHANGELOG.md`. The release pull
   request owns both. A person merges it, and that merge creates the tag and
   publishes the image. A source change does not authorize a release.
@@ -83,8 +83,9 @@ uv run python scripts/check_no_estate_identifiers.py
 
 ## Where to read more
 
-- For the merge policy, the review status and the exempt pull-request shapes,
-  read `docs/review-and-merge.md`.
+- For the merge policy, the review status and the legacy pre-switch exempt
+  shapes (when `MERGE_GUARD_ACTIVE` is `true`, no pull request is exempt from
+  review), read `docs/maintenance/review-and-merge.md`.
 - For a new source or a probe change, read `docs/sources.md`.
 - For thresholds, routing, delivery and storage settings, read
   `docs/configuration.md`.

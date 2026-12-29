@@ -12,12 +12,12 @@ contribution-friendly; the rules below keep it safe for everyone.
 3. For a behaviour change, open an issue first; a small fix can go straight to a
    pull request. Describe the change, the reason and how you tested it. `main` is
    protected: the required checks must be green and the `review` status must
-   approve the exact head commit — or the pull request is one of the two shapes
-   that need no review: a Dependabot update (a `dependabot/` branch of this
-   repository, the bot's own signed commits, only dependency manifests and the
-   pins of actions a workflow already uses), or the release pull request
-   release-please generates (see [Releases](#releases)). The full policy is in
-   [docs/review-and-merge.md](docs/review-and-merge.md).
+   approve the exact head commit. When `MERGE_GUARD_ACTIVE` is `true`
+   (`.github/merge-guard.toml`), no pull request is exempt from review —
+   including Dependabot updates and the generated release pull request (see
+   [Releases](#releases)). The full policy, including the legacy pre-switch
+   automation, is in
+   [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md).
 4. Keep PRs small and focused; a reviewer should be able to judge the whole
    diff in one read.
 
@@ -28,7 +28,7 @@ contribution-friendly; the rules below keep it safe for everyone.
 | Context | What it proves |
 | --- | --- |
 | `ci` | Lint, tests, the image smoke test and the secret scan passed. |
-| `review` | An approving review exists at this exact commit, or the pull request is one of the two exempt shapes (a Dependabot update, the generated release pull request). |
+| `review` | An approving review exists at this exact commit. When `MERGE_GUARD_ACTIVE` is `true`, no pull request is exempt (see [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md) for the legacy pre-switch automation). |
 | `dependency-review` | The change does not add a dependency with a known vulnerability. |
 
 If you rename a job, update the required contexts in the same change: renaming a
@@ -76,12 +76,11 @@ and `src/advisory_radar/__init__.py`, the generated `CHANGELOG.md` section, and
   `.release-please-manifest.json` is release policy and is merged by a person.
 - Merging the release pull request is the release decision. It always changes
   `pyproject.toml` and the manifest, so the merge automation never takes it: a
-  person merges it. Its `review` status is published as `success` without an
-  independent App review, because release-please opens it from the token owner's
-  account and no authoring session exists to request one. That exemption is
-  recognised by the generator's exact output — branch, author, the five release
-  files and a diff that is only the version bump — and is described in
-  [docs/review-and-merge.md](docs/review-and-merge.md).
+  person merges it. When `MERGE_GUARD_ACTIVE` is `true`, it also needs an
+  approving review at the exact head commit; there is no exemption for the
+  generated release pull request. The full policy, including the legacy
+  pre-switch automation, is in
+  [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md).
 - The merge creates the `vX.Y.Z` tag and a draft GitHub Release. The tag starts the
   `release` workflow, which pushes `linux/amd64` and `linux/arm64` to
   `ghcr.io/mikomiel/advisory-radar` under the `X.Y.Z` tag and, only when the tag
@@ -92,7 +91,7 @@ and `src/advisory_radar/__init__.py`, the generated `CHANGELOG.md` section, and
 - The workflow refuses a tag that is not exactly `vMAJOR.MINOR.PATCH`, is not on
   `main`, does not match `.release-please-manifest.json` and `pyproject.toml` at
   its commit, or moved after the run started. The full rule is in
-  [docs/review-and-merge.md](docs/review-and-merge.md#release-tags).
+  [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md#release-tags).
 - To continue a failed release, run `gh run rerun <run-id> --failed`. When that
   run is gone, run `gh workflow run release.yml --ref vX.Y.Z`.
 

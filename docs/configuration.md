@@ -29,6 +29,11 @@ While every notifier is disabled nothing is sent: advisories stay queued, and ea
 `no enabled notifiers` while any wait. To turn it on, set `DISCORD_WEBHOOK_URL`, delete the
 `enabled: false` line and restart the container.
 
+Stack-specific starter presets (config, scoped `watchlist.json`, and setup notes):
+
+- [examples/magento-agency/](../examples/magento-agency/) — Magento Open Source / Adobe Commerce, PHP, Nginx, Varnish, OpenSearch, Redis, MariaDB, RabbitMQ.
+- [examples/devops-stack/](../examples/devops-stack/) — Linux, OpenSSH, OpenSSL, systemd, Docker/containerd, Kubernetes, Traefik/Nginx, PostgreSQL, Redis, Terraform, GitLab/Forgejo.
+
 ### Environment references and typed options
 
 In `config.yml`, string values support three reference forms:
