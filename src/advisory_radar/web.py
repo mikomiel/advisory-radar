@@ -4050,6 +4050,8 @@ def create_app(
             for entry in entries or []:
                 if isinstance(entry, dict) and isinstance(entry.get("id"), str):
                     ids.add(effective_id(entry))
+        # Built-in Adobe Commerce bulletins permanently own ADOBE_SOURCE_ID; queued ones keep it across reloads.
+        ids.add(core.ADOBE_SOURCE_ID)
         return ids
 
     def new_source_from_form(form: dict[str, list[str]]) -> tuple[dict | None, str]:
@@ -5387,9 +5389,10 @@ def create_app(
         defaults = defaults if isinstance(defaults, list) else []
         added_ids = added_source_ids(dict(saved_document["settings"]))
         # Compared as the loader will see them: routing matches expanded values, and so does the warning.
+        # Built-in Adobe Commerce bulletins permanently own ADOBE_SOURCE_ID, so routes stay recognised across reloads.
         configured_source_ids = {
             effective_id(entry) for entry in sources if isinstance(entry, dict) and isinstance(entry.get("id"), str)
-        }
+        } | {core.ADOBE_SOURCE_ID}
         route_warnings = []
         for index, route in enumerate(routes, start=1):
             match = route.get("match") if isinstance(route, dict) else None
