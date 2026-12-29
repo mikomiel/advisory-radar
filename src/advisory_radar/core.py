@@ -3093,6 +3093,7 @@ def deliver(
     digest: bool = False,
     quiet_hours: delivery.QuietHours | None = None,
     language: str = DEFAULT_LANGUAGE,
+    inventory_status: Callable[[dict], str | None] | None = None,
 ) -> bool:
     """Deliver up to DELIVERY_CAP pending messages; False on a failed pass.
 
@@ -3155,6 +3156,7 @@ def deliver(
             routes=routes,
             default=default,
             enabled_ids=enabled_ids,
+            inventory_status=inventory_status,
         )
     return _deliver_grouped(
         state,
@@ -3168,6 +3170,7 @@ def deliver(
         digest=digest,
         quiet_hours=quiet_hours,
         language=language,
+        inventory_status=inventory_status,
     )
 
 
@@ -3214,6 +3217,7 @@ def _deliver_each(
     routes: Sequence[dict],
     default: Sequence[str],
     enabled_ids: list[str],
+    inventory_status: Callable[[dict], str | None] | None = None,
 ) -> bool:
     """The pre-digest delivery loop, kept whole: one message at a time, each with its own routing and attempts.
 
@@ -3231,7 +3235,9 @@ def _deliver_each(
                 failed = True
             continue
         already = set(entry.get("sent_to") or ())
-        selected, label = routing.select(entry, routes, default, enabled_ids)
+        v = inventory_status(entry) if inventory_status else None
+        e = entry if v is None else {**entry, "inventory": v}
+        selected, label = routing.select(e, routes, default, enabled_ids)
         targets = [notifier for notifier in notifiers if notifier.id in set(selected)]
         # One line per decision, before any POST: the notifiers this message is routed to and the rule that
         # chose them. No body and no credential ever reaches it.
@@ -3309,6 +3315,7 @@ def _deliver_grouped(
     digest: bool,
     quiet_hours: delivery.QuietHours | None,
     language: str,
+    inventory_status: Callable[[dict], str | None] | None = None,
 ) -> bool:
     """Deliver this pass's messages by routing group, batching each group through :func:`delivery.plan`.
 
@@ -3351,7 +3358,9 @@ def _deliver_grouped(
     groups: dict[frozenset[str], list[dict]] = {}
     targets_by_group: dict[frozenset[str], list] = {}
     for entry in candidates:
-        selected, label = routing.select(entry, routes, default, enabled_ids)
+        v = inventory_status(entry) if inventory_status else None
+        e = entry if v is None else {**entry, "inventory": v}
+        selected, label = routing.select(e, routes, default, enabled_ids)
         targets = [notifier for notifier in notifiers if notifier.id in set(selected)]
         # One line per decision, before any POST: the notifiers this message is routed to and the rule that
         # chose them. No body and no credential ever reaches it.

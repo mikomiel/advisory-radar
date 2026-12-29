@@ -717,6 +717,17 @@ def _run_pass(
             default=cfg.default_notifiers,
             digest=cfg.digest,
             quiet_hours=cfg.quiet_hours,
+            inventory_status=(
+                (
+                    lambda e: (
+                        applicability.evidence_for(
+                            state, watching, e.get("ids") or (), now, cfg.inventory_max_age_days
+                        ).status
+                    )
+                )
+                if watching is not None
+                else None
+            ),
             **language_kwargs,
         )
     newly_parked = len(state["parked"]) - parked_before

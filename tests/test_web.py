@@ -1865,6 +1865,52 @@ def test_a_kev_value_that_is_not_a_boolean_is_refused(tmp_path):
     assert runtime.cfg.routes[0]["match"]["kev"] is True, "the running rules are unchanged"
 
 
+def _inv_client(tmp_path: Path, inv: str = "[applies, unknown]", extra: dict[str, str] | None = None):
+    p = tmp_path / "config.yml"
+    p.write_text(
+        PREDICATE_CONFIG.replace("{min_cvss: 9.5, epss_gte: 0.3, kev: true}", f"{{inventory: {inv}}}")
+        + f"state_path: {tmp_path}/state.json\n"
+    )
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, **PREDICATE_ENV, **(extra or {})}
+    rt = Runtime.build(p, env, clock=lambda: float(NOW))
+    save_state(rt.cfg.state_path, core.new_state())
+    return TestClient(create_app(rt, env, clock=lambda: float(NOW))), rt
+
+
+def test_routes_form_and_preview_inventory(tmp_path):
+    cl, rt = _inv_client(tmp_path)
+    csrf, fp = config_form(cl, TOKEN)
+    page = cl.get("/config").text
+    assert all(f"name='route:1:inventory' value='{s}' checked" in page for s in ("applies", "unknown"))
+    assert "name='route:1:inventory' value='not_affected'>" in page
+    post = lambda **kw: cl.post("/config/routes", data={"csrf": csrf, "fingerprint": fp, **kw}, follow_redirects=False)  # noqa: E731
+    bad = post(**{"route:1:inventory": ["applies", "bogus"], "route:1:notifiers": ["phone"]})
+    assert bad.status_code == 400 and "match.inventory" in bad.text and not settings_path(rt.cfg.state_path).exists()
+    assert all(f"name='route:1:inventory' value='{s}' checked" in bad.text for s in ("applies", "bogus"))
+    assert (
+        post(**{"route:1:inventory": ["not_affected"], "route:1:notifiers": ["phone"], "default": ["ops"]}).status_code
+        == 303
+    )
+    assert rt.cfg.routes[0]["match"] == {"inventory": ["not_affected"]}
+    get = lambda **q: cl.get("/thresholds", params={"preview": "1", "cvss": "9.0", **q})  # noqa: E731
+    assert "inventory evidence" in get().text and "Routing:" not in get().text
+    assert "Routing: <b>route 1</b>" in get(inventory="not_affected").text
+    assert "Routing: <b>default</b>" in get(inventory="applies").text
+    assert "Routing: <b>route 1</b>" in get(kind="escalation", ids="CVE-2026-1234", inventory="not_affected").text
+    assert get(inventory="bad").status_code == 400
+    csrf, fp = config_form(cl, TOKEN)
+    assert post(**{"route:1:tag": "critical", "route:1:notifiers": ["phone"]}).status_code == 303
+    assert "inventory" not in rt.cfg.routes[0]["match"]
+    sub = tmp_path / "r"
+    sub.mkdir()
+    rcl, rrt = _inv_client(sub, "['${INV}']", {"INV": "applies"})
+    csrf, fp = config_form(rcl, TOKEN)
+    assert "value='${INV}' checked>${INV} (reference)" in rcl.get("/config").text
+    d = {"csrf": csrf, "fingerprint": fp, "route:1:inventory": ["${INV}"], "route:1:notifiers": ["phone"]}
+    assert rcl.post("/config/routes", data=d, follow_redirects=False).status_code == 303
+    assert load_settings(settings_path(rrt.cfg.state_path))["routes"][0]["match"]["inventory"] == ["${INV}"]
+
+
 def test_a_legacy_identity_utf8_cannot_encode_still_renders_the_alerts_page(tmp_path):
     """One stored identity that is not a Unicode scalar value must not turn the whole page into a 500."""
     client, token = make_client(tmp_path)

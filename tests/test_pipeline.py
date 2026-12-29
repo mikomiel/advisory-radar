@@ -2090,3 +2090,33 @@ def test_commit_changes_trigger_per_source_save(tmp_path, monkeypatch, bucket):
     )
     assert code == 0
     assert changed.saves == 2
+
+
+@pytest.mark.parametrize("with_inv", [True, False])
+def test_pipeline_routes_on_inventory(tmp_path, with_inv):
+    from advisory_radar import inventory
+    from inventory_fixtures import osv_scanner, scan_finding
+
+    make_policy(tmp_path)
+    p = tmp_path / "config.yml"
+    p.write_text(
+        "sources:\n  - id: test\n    type: rss\n    url: https://feeds.example.com/rss\n"
+        "notifiers:\n  - id: fake\n    type: webhook\n    url: https://hooks.example.com/f\n"
+        "  - id: r\n    type: webhook\n    url: https://hooks.example.com/r\n"
+        f"state_path: {tmp_path}/state.json\nwatchlist: {tmp_path}/watchlist.json\n"
+        "routes:\n  - match: {inventory: [applies]}\n    notifiers: [r]\ndefault: [fake]\n"
+    )
+    cfg = load_config(p, {})
+    if with_inv:
+        doc = osv_scanner(scan_finding("npm", "p", "1.0.0", "GHSA-aaaa-bbbb-cccc", aliases=("CVE-2026-4242",)))
+        inventory.save(
+            inventory.inventory_path(cfg.state_path),
+            inventory.parse(doc, name="s.json", now=1792600000, origin="upload"),
+        )
+    src, _ = rss_source(FEED)
+    fake, r = FakeNotifier(200), FakeNotifier(200)
+    r.id = "r"
+    rc = pipeline.run_pass(cfg, [src], [fake, r], http=fake_http, clock=lambda: 1792600000.0, sleep=lambda _: None)
+    assert rc == 0 and (len(r.sent), len(fake.sent)) == ((1, 0) if with_inv else (0, 1))
+    assert "inventory" not in (r.sent if with_inv else fake.sent)[0]
+    assert json.loads((tmp_path / "state.json").read_text())["pending"] == []

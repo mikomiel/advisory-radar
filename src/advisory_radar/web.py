@@ -4586,6 +4586,14 @@ def create_app(
                 f"<option value='true'{' selected' if kv == 'true' else ''}>in KEV</option>"
                 f"<option value='false'{' selected' if kv == 'false' else ''}>not in KEV</option>{ke}"
             )
+            raw_inv = match.get("inventory")
+            inv_vals = [str(v) for v in (raw_inv if isinstance(raw_inv, list) else [raw_inv]) if v not in (None, "")]
+            inv_boxes = "".join(
+                f"<label class='check'><input type='checkbox' name='route:{index}:inventory' value='{safe_text(v)}'"
+                f"{' checked' if v in inv_vals else ''}>{safe_text(v)}"
+                f"{' (reference)' if v not in applicability.STATUSES and _ENV_RE.search(v) else ''}</label>"
+                for v in dict.fromkeys((*applicability.STATUSES, *inv_vals))
+            )
             rows.append(
                 f"<tr><td><input type='text' name='route:{index}:source' "
                 # ``safe_text``: a runtime built from a bare Config renders the already-expanded document, and
@@ -4607,6 +4615,7 @@ def create_app(
                 f"aria-label='Rule {index} minimum EPSS'></td>"
                 f"<td><select name='route:{index}:kev' aria-label='Rule {index} KEV membership'>{kev_options}"
                 "</select></td>"
+                f"<td>{inv_boxes}</td>"
                 f"<td><select name='route:{index}:notifiers' multiple size='2' "
                 f"aria-label='Rule {index} notifiers'>{options}</select></td></tr>"
             )
@@ -4624,6 +4633,7 @@ def create_app(
             "<div class='scroll'><table><tr><th scope='col'>Source id</th><th scope='col'>Tag</th>"
             "<th scope='col'>Product id</th><th scope='col'>IDs pattern</th>"
             "<th scope='col'>Min CVSS</th><th scope='col'>Min EPSS</th><th scope='col'>KEV</th>"
+            "<th scope='col'>Inventory</th>"
             f"<th scope='col'>Notifiers</th></tr>{''.join(rows)}</table></div>"
             "<p><label>Default notifiers (when no rule matches)"
             f"<select name='default' multiple size='3'>{default_options}</select></label></p>"
@@ -5342,6 +5352,9 @@ def create_app(
                 # ``routes[1]: match.kev must be true or false`` and nothing is written. Dropping it, as the
                 # form used to, would silently broaden the rule to every message.
                 match["kev"] = kev
+            inv = [value.strip() for value in form.get(f"{prefix}:inventory", []) if value.strip()]
+            if inv:
+                match["inventory"] = inv
             selected = [value for value in form.get(f"{prefix}:notifiers", []) if value]
             if not match and not selected:
                 continue  # an entirely empty row is not a rule
@@ -5366,7 +5379,13 @@ def create_app(
         else:
             overlay.pop("routes", None)
             overlay.pop("default", None)
-        return commit_overlay(request, overlay)
+        return commit_overlay(
+            request,
+            overlay,
+            refuse=lambda m: render_config(
+                request, draft_section="routes", draft_routes=(routes, default), problem=m, status_code=400
+            ),
+        )
 
     @app.post("/reload", dependencies=[Depends(require_csrf)])
     def reload_configuration(request: Request):
@@ -5410,6 +5429,7 @@ def create_app(
         *,
         draft: Mapping[str, str] | None = None,
         draft_section: str = "",
+        draft_routes: tuple[list, list] | None = None,
         problem: str = "",
         result: str = "",
         status_code: int = 200,
@@ -5474,6 +5494,8 @@ def create_app(
         routes = routes if isinstance(routes, list) else []
         defaults = document.get("default")
         defaults = defaults if isinstance(defaults, list) else []
+        if draft_routes is not None:
+            routes, defaults = draft_routes
         added_ids = added_source_ids(dict(saved_document["settings"]))
         # Compared as the loader will see them: routing matches expanded values, and so does the warning.
         # Built-in Adobe Commerce bulletins permanently own ADOBE_SOURCE_ID, so routes stay recognised across reloads.
@@ -6115,6 +6137,9 @@ def create_app(
         kev_choice = (request.query_params.get("kev") or "").strip()
         if kev_choice not in ("", "yes", "unknown"):
             raise HTTPException(status_code=400, detail="kev must be empty, yes or unknown")
+        inventory_choice = (request.query_params.get("inventory") or "").strip()
+        if inventory_choice not in ("", *applicability.STATUSES):
+            raise HTTPException(status_code=400, detail="inventory must be empty, applies, not_affected or unknown")
         ssvc = (request.query_params.get("ssvc") or "").strip()
         if ssvc not in ("", "active"):
             raise HTTPException(status_code=400, detail="ssvc must be empty or active")
@@ -6263,6 +6288,11 @@ def create_app(
                         + " matches on KEV membership, which the catalogue cannot tell here, so the destination "
                         "cannot be predicted. Say whether the CVE is in KEV above."
                     )
+                if not inventory_choice and (inv_rules := rules_matching("inventory")):
+                    unpredictable.append(
+                        f"Rule {', '.join(inv_rules)} matches on inventory evidence, which was not given above, "
+                        "so the destination cannot be predicted. Choose an inventory verdict above."
+                    )
                 if unpredictable:
                     destination = _notice(" ".join(unpredictable), "warning")
                 else:
@@ -6293,6 +6323,8 @@ def create_app(
                             if kev_choice == "unknown"
                             else (kev_choice == "yes" if cve_identifiers else False),
                         }
+                    if inventory_choice:
+                        message["inventory"] = inventory_choice
                     selected, where = routing.select(
                         message,
                         cfg.routes,
@@ -6372,13 +6404,16 @@ def create_app(
             f"<label>Product id<input type='text' name='product' value='{esc(product)}'></label>"
             f"<label>Advisory ids<input type='text' name='ids' value='{esc(ids_text)}' "
             "placeholder='CVE-2026-1234 GHSA-abcd-...'></label>"
+            f"<label>Inventory<select name='inventory'>{choice('', '(not specified)', inventory_choice)}"
+            + "".join(choice(status, status, inventory_choice) for status in applicability.STATUSES)
+            + "</select></label>"
             "</div>"
             "<p class='muted small'>An escalation is the later message about one CVE whose score or exploitation "
             "status rose. It carries no source and no product, so a rule that names either never matches it: "
             "Source then only picks the thresholds that judge the CVE, Product id is ignored, and Advisory ids "
             "must give the CVE.</p>"
             "<button class='btn btn-primary' name='preview' value='1'>Preview</button>"
-            f" <a class='btn btn-quiet' href='/config'>Change the thresholds</a>"
+            " <a class='btn btn-quiet' href='/config'>Change the thresholds</a>"
             "</form>"
         )
         thresholds_now = (

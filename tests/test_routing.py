@@ -879,3 +879,53 @@ def test_adobe_commerce_source_id_always_reserved(tmp_path, adobe_line, source_i
     )
     with pytest.raises(ConfigError, match="adobe-commerce"):
         load_config(cfg_path, env)
+
+
+def test_inventory_statuses_and_matching():
+    from advisory_radar import applicability
+
+    assert frozenset(applicability.STATUSES) == routing.INVENTORY_STATUSES
+    r = [{"match": {"inventory": ["applies", "unknown"]}, "notifiers": ["phone"]}]
+    for s in ("applies", "unknown"):
+        assert routing.select({"inventory": s}, r, ("discord",), ENABLED) == (["phone"], "route 1")
+    for e in ({"inventory": "not_affected"}, {}, {"inventory": None}, {"inventory": 7}):
+        assert routing.select(e, r, ("discord",), ENABLED) == (["discord"], "default")
+    combo = [{"match": {"tag": "critical", "min_cvss": 9.0, "inventory": ["applies"]}, "notifiers": ["phone"]}]
+    base = {"tag": "critical", "scores": {"CVE-2026-1": 9.5}, "inventory": "applies"}
+    assert routing.select(base, combo, ("d",), ENABLED) == (["phone"], "route 1")
+    assert routing.select({**base, "inventory": "not_affected"}, combo, ("d",), ENABLED) == (["d"], "default")
+    for bad in ("applies", [], [1], ["bogus"]):
+        assert routing.select(base, [{"match": {"inventory": bad}}], (), ENABLED) == (ENABLED, "all")
+
+
+@pytest.mark.parametrize(
+    ("raw", "env", "ok", "sec"),
+    [
+        ("[applies, '${INV}', applies]", {"INV": "unknown"}, ["applies", "unknown"], ""),
+        ("applies", {}, None, ""),
+        ("[]", {}, None, ""),
+        ("[1]", {}, None, ""),
+        ("[bogus]", {}, None, "bogus"),
+        ("['${INV}']", {"INV": "SECRET-VAL"}, None, "SECRET-VAL"),
+    ],
+)
+def test_inventory_config_validation(tmp_path, raw, env, ok, sec):
+    p = write_config(tmp_path, f"routes:\n  - match: {{inventory: {raw}}}\n    notifiers: [discord]\n")
+    if ok is not None:
+        assert load_config(p, env).routes[0]["match"]["inventory"] == ok
+        return
+    with pytest.raises(ConfigError) as exc:
+        load_config(p, env)
+    assert "match.inventory" in str(exc.value) and (not sec or sec not in str(exc.value))
+
+
+@pytest.mark.parametrize("digest", [False, True])
+def test_deliver_inventory_status_no_mutation(digest):
+    e = dict(kind="new", tag="warning", title="T", body="b", ids=["CVE-2026-1"], cves=["CVE-2026-1"], levels={})
+    s = core.new_state()
+    s["pending"].append(e)
+    o, r = RecordingNotifier("fake"), RecordingNotifier("matrix")
+    rs = [{"match": {"inventory": ["applies"]}, "notifiers": ("matrix",)}]
+    fn = lambda _: "applies"  # noqa: E731
+    assert core.deliver(s, [o, r], None, NOW, routes=rs, default=("fake",), digest=digest, inventory_status=fn)
+    assert len(r.sent) == 1 and not o.sent and "inventory" not in e and "inventory" not in r.sent[0]
