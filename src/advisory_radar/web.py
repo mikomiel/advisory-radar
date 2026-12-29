@@ -44,6 +44,7 @@ from .config import (
     THRESHOLD_KEYS,
     Config,
     ConfigError,
+    _bool_option,
     config_from_document,
     env_secret,
     expand_entry,
@@ -3963,6 +3964,18 @@ def create_app(
         """The id this configured entry occupies once its references are expanded."""
         return expand_text(entry["id"]) or entry["id"]
 
+    def adobe_commerce_enabled(document: object) -> bool:
+        """Whether ``adobe_commerce`` expands to true in ``document``, or False when invalid."""
+        if not isinstance(document, dict):
+            return False
+        raw_adobe = document.get("adobe_commerce", False)
+        if isinstance(raw_adobe, str):
+            raw_adobe = expand_text(raw_adobe)
+        try:
+            return _bool_option(raw_adobe, "adobe_commerce")
+        except ConfigError:
+            return False
+
     def running_notifiers() -> tuple[Config, dict[str, tuple[Notifier, dict]]]:
         """The live configuration and, by id, each notifier it runs with the expanded entry it was built from.
 
@@ -4050,6 +4063,8 @@ def create_app(
             for entry in entries or []:
                 if isinstance(entry, dict) and isinstance(entry.get("id"), str):
                     ids.add(effective_id(entry))
+        if adobe_commerce_enabled(document):
+            ids.add(core.ADOBE_SOURCE_ID)
         return ids
 
     def new_source_from_form(form: dict[str, list[str]]) -> tuple[dict | None, str]:
@@ -5390,6 +5405,8 @@ def create_app(
         configured_source_ids = {
             effective_id(entry) for entry in sources if isinstance(entry, dict) and isinstance(entry.get("id"), str)
         }
+        if adobe_commerce_enabled(document):
+            configured_source_ids.add(core.ADOBE_SOURCE_ID)
         route_warnings = []
         for index, route in enumerate(routes, start=1):
             match = route.get("match") if isinstance(route, dict) else None

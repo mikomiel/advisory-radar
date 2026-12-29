@@ -369,8 +369,8 @@ def test_adobe_bulletin_and_kev_followup_render_across_ui(tmp_path):
 
     client = TestClient(create_app(cfg, {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN}, clock=lambda: float(later)))
     sign_in(client)
-    adobe_new = ["adobe", "delivered", "warning", APSB_NEW, CHANNEL, NO_VALUE]
-    adobe_kev = ["adobe-kev", "delivered", "critical", APSB_NEW, CHANNEL, NO_VALUE]
+    adobe_new = ["adobe", "delivered", "warning", APSB_NEW, CHANNEL, "adobe-commerce"]
+    adobe_kev = ["adobe-kev", "delivered", "critical", APSB_NEW, CHANNEL, "adobe-commerce"]
 
     alerts = client.get("/alerts").text
     assert APSB_NEW not in page_ids(alert_table(alerts))
@@ -392,7 +392,7 @@ def test_adobe_bulletin_and_kev_followup_render_across_ui(tmp_path):
         shown["Source id"],
         shown["Accepted by"],
         shown["Identifiers"],
-    ) == (APSB_NEW, "delivered", "critical", "adobe-kev", "not a feed source", CHANNEL, APSB_NEW)
+    ) == (APSB_NEW, "delivered", "critical", "adobe-kev", "adobe-commerce", CHANNEL, APSB_NEW)
     assert events(section(advisory.text, "Notifications")) == [adobe_kev, adobe_new]
 
 

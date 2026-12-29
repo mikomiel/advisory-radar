@@ -30,6 +30,9 @@ from .storage import Store, store_for
 from .watchlist import WATCHLIST_NAME
 
 _ENV_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?:_FILE)?\}")
+#: Virtual ``source_id`` carried by built-in Adobe Commerce bulletins; reserved for configured feed sources
+#: while ``adobe_commerce`` is enabled.
+ADOBE_SOURCE_ID = "adobe-commerce"
 
 
 class ConfigError(ValueError):
@@ -1046,6 +1049,12 @@ def config_from_document(
         len(expanded_ids) == len(set(expanded_ids)),
         "two plugin ids expand to the same value; ids must stay unique after ${...} expansion",
     )
+    adobe_commerce = _bool_option(document.get("adobe_commerce", False), "adobe_commerce")
+    if adobe_commerce:
+        _require(
+            ADOBE_SOURCE_ID not in declared_source_ids and all(entry["id"] != ADOBE_SOURCE_ID for entry in sources),
+            f"source id {ADOBE_SOURCE_ID!r} is reserved while adobe_commerce is enabled",
+        )
     # Routing is validated here, after expansion and after the disabled entries were dropped, so a route names
     # a notifier that will actually be built. An absent or empty block keeps the pre-routing behaviour.
     routes, default_notifiers = _routing(document, notifiers, strict=not lenient)
@@ -1170,7 +1179,7 @@ def config_from_document(
         inventory_max_age_days=inventory_max_age_days,
         inventory_mode=inventory_mode,
         hidden_source_hosts=hidden,
-        adobe_commerce=_bool_option(document.get("adobe_commerce", False), "adobe_commerce"),
+        adobe_commerce=adobe_commerce,
         allow_private_sources=_bool_option(document.get("allow_private_sources", False), "allow_private_sources"),
         nvd_api_key=raw_nvd_key.strip(),
         thresholds=thresholds,
