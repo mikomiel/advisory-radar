@@ -2965,7 +2965,12 @@ def adobe_pass(
         backlog.pop(bulletin.apsb, None)  # delivered: no longer outstanding
         cves = list(dict.fromkeys((*bulletin.cves, *(cve.cve for cve in detail.cves))) if detail else bulletin.cves)
         exploited = adobe_exploited(cves, detail, kev, kev_known)
-        kev_listed = any(cve in kev for cve in cves) if kev_known else None
+        if kev_known and any(cve in kev for cve in cves):
+            kev_listed: bool | None = True
+        elif kev_known and detail is not None:
+            kev_listed = False
+        else:
+            kev_listed = None
         state["pending"].append(
             _queued(_adobe_new_message(bulletin, detail, exploited, language, kev_listed=kev_listed), now)
         )

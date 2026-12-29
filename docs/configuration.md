@@ -192,7 +192,8 @@ describes evidence the message does not have, and a route chosen for a fact nobo
 is worse than no rule. Adobe Commerce bulletins carry `source_id: "adobe-commerce"`,
 `products: ["magento", "adobe-commerce"]`, `scores` from the bulletin's CVEs (keeping each CVE's
 highest CVSS score) when detail pages are available, and `kev` (`true`, `false`, or `None` when
-the KEV catalog could not be read; KEV follow-ups set `kev: true` and `scores: {}`). An escalation
+the KEV catalog could not be read, or when the detail page was unavailable and no card CVE is in
+KEV; KEV follow-ups set `kev: true` and `scores: {}`). An escalation
 carries the score and EPSS of the CVE it names, so the predicates apply to it; it carries no source
 and no product, so it matches no `source` rule and no `product` rule, and `/thresholds` with the
 message kind set to Escalation shows which of your rules that skips.

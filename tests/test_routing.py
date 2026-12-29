@@ -784,6 +784,56 @@ def test_adobe_pass_records_routing_fields_and_kev_evidence(kev_known, kev, expe
 
 
 @pytest.mark.parametrize(
+    ("kev", "expected"),
+    [(frozenset(), None), (frozenset({"CVE-2026-2001"}), True)],
+)
+def test_adobe_pass_without_detail_never_claims_kev_false(kev, expected):
+    from advisory_radar import adobe
+
+    state = {
+        "pending": [],
+        "adobe": {
+            "window": ["APSB26-01"],
+            "seen": {"APSB26-01": {"cves": [], "at": NOW - 3600, "exploited": False}},
+            "retry": {"APSB26-02": NOW - core.ADOBE_DETAIL_RETRY_SECONDS},
+        },
+    }
+    caas = json.dumps(
+        {
+            "cards": [
+                {
+                    "contentArea": {
+                        "title": "APSB26-01",
+                        "detailText": adobe.COMMERCE_MNEMONIC,
+                        "description": "Priority 2",
+                    },
+                    "search": {"search": ""},
+                },
+                {
+                    "contentArea": {
+                        "title": "APSB26-02",
+                        "detailText": adobe.COMMERCE_MNEMONIC,
+                        "description": "Priority 1",
+                    },
+                    "search": {"search": "CVE-2026-2001"},
+                },
+            ]
+        }
+    ).encode()
+
+    def http(method, url, headers, body):
+        if url == adobe.CAAS_URL:
+            return 200, {}, caas
+        return 404, {}, b""
+
+    assert core.adobe_pass(state, http, kev, True, NOW) is True
+    assert len(state["pending"]) == 1
+    queued = state["pending"][0]
+    assert queued["kev"] is expected
+    assert queued["scores"] == {}
+
+
+@pytest.mark.parametrize(
     ("adobe_line", "env", "expect_inert"),
     [
         ("adobe_commerce: true", {}, False),
