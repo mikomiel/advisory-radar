@@ -1905,7 +1905,9 @@ def test_routes_form_and_preview_inventory(tmp_path):
     sub.mkdir()
     rcl, rrt = _inv_client(sub, "['${INV}']", {"INV": "applies"})
     csrf, fp = config_form(rcl, TOKEN)
-    assert "value='${INV}' checked>${INV} (reference)" in rcl.get("/config").text
+    rp = rcl.get("/config").text
+    assert "value='${INV}' checked>${INV} (reference)" in rp and "value='applies'>applies</label>" in rp
+    assert "value='[redacted]'" not in rp
     d = {"csrf": csrf, "fingerprint": fp, "route:1:inventory": ["${INV}"], "route:1:notifiers": ["phone"]}
     assert rcl.post("/config/routes", data=d, follow_redirects=False).status_code == 303
     assert load_settings(settings_path(rrt.cfg.state_path))["routes"][0]["match"]["inventory"] == ["${INV}"]

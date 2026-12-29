@@ -4589,10 +4589,11 @@ def create_app(
             raw_inv = match.get("inventory")
             inv_vals = [str(v) for v in (raw_inv if isinstance(raw_inv, list) else [raw_inv]) if v not in (None, "")]
             inv_boxes = "".join(
-                f"<label class='check'><input type='checkbox' name='route:{index}:inventory' value='{safe_text(v)}'"
-                f"{' checked' if v in inv_vals else ''}>{safe_text(v)}"
+                f"<label class='check'><input type='checkbox' name='route:{index}:inventory' value='{lbl}'"
+                f"{' checked' if v in inv_vals else ''}>{lbl}"
                 f"{' (reference)' if v not in applicability.STATUSES and _ENV_RE.search(v) else ''}</label>"
                 for v in dict.fromkeys((*applicability.STATUSES, *inv_vals))
+                for lbl in (esc(v) if v in applicability.STATUSES else safe_text(v),)
             )
             rows.append(
                 f"<tr><td><input type='text' name='route:{index}:source' "
