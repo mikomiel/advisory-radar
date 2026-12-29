@@ -761,3 +761,83 @@ def test_intel_nvd_monotonic_pacing_and_budget_wait():
     assert facts["CVE-2026-4010"].complete
     assert deferred == {"CVE-2026-4011"} and not facts["CVE-2026-4011"].complete
     assert budget_slept == []
+
+
+@pytest.mark.parametrize(
+    "bad_entry",
+    ["bad", 123, [], {}, {"at": True}, {"at": "100"}, {"at": float("nan")}, {"at": float("inf")}, {"at": 10**400}],
+)
+def test_intel_nvd_cross_pass_pacing_fails_closed_on_malformed_entry(bad_entry):
+    slept: list[float] = []
+
+    def http(method, url, headers, body):
+        return 404, {}, b""
+
+    cache = {core.NVD_LAST_AT_KEY: bad_entry}
+    intel = core.Intel(http, cache, lambda: 100.0, slept.append, monotonic=lambda: 50.0)
+    assert intel._nvd("CVE-2026-4020") == (True, None, False)
+    assert slept == [pytest.approx(core.NVD_PACE_SECONDS)]
+    assert cache[core.NVD_LAST_AT_KEY] == {"at": 100.0}
+
+
+def test_intel_nvd_persists_pacing_across_instances_and_keeps_monotonic_within_one():
+    def http(method, url, headers, body):
+        if url.startswith(core.CVE_ORG_URL):
+            record = {"cveMetadata": {"cveId": url.rsplit("/", 1)[1], "state": "PUBLISHED"}, "containers": {"cna": {}}}
+            return 200, {}, json.dumps(record).encode()
+        if url.startswith(core.EPSS_URL):
+            rows = [{"cve": cve, "epss": "0.01", "percentile": "0.40"} for cve in url.split("cve=", 1)[1].split(",")]
+            return 200, {}, json.dumps({"data": rows}).encode()
+        return 404, {}, b""
+
+    wall = Clock(1000.0)
+    mono = Clock(10.0)
+    shared_cache: dict[str, dict] = {}
+    slept_first: list[float] = []
+    first = core.Intel(http, shared_cache, wall, slept_first.append, monotonic=mono)
+    assert first._nvd("CVE-2026-4030") == (True, None, False)
+    assert slept_first == []
+    assert shared_cache[core.NVD_LAST_AT_KEY] == {"at": 1000.0}
+
+    # Same Intel instance ignores wall-clock jumps and keeps using monotonic().
+    wall.advance(-500.0)
+    mono.advance(2.0)
+    assert first._nvd("CVE-2026-4031") == (True, None, False)
+    assert slept_first == [pytest.approx(core.NVD_PACE_SECONDS - 2.0)]
+    assert shared_cache[core.NVD_LAST_AT_KEY] == {"at": 500.0}
+
+    # Fresh Intel sharing cache sleeps remaining pace based on wall clock.
+    wall.advance(1.5)
+    slept_second: list[float] = []
+    second = core.Intel(http, shared_cache, wall, slept_second.append, monotonic=Clock(100.0))
+    assert second._nvd("CVE-2026-4032") == (True, None, False)
+    assert slept_second == [pytest.approx(core.NVD_PACE_SECONDS - 1.5)]
+
+    # Fresh Intel with elapsed >= pace does not sleep.
+    wall.advance(core.NVD_PACE_SECONDS)
+    slept_third: list[float] = []
+    third = core.Intel(http, shared_cache, wall, slept_third.append, monotonic=Clock(200.0))
+    assert third._nvd("CVE-2026-4033") == (True, None, False)
+    assert slept_third == []
+
+    # Fresh Intel with wall clock stepped backwards fails closed to full pace.
+    wall.advance(-10.0)
+    slept_back: list[float] = []
+    back = core.Intel(http, shared_cache, wall, slept_back.append, monotonic=Clock(300.0))
+    assert back._nvd("CVE-2026-4034") == (True, None, False)
+    assert slept_back == [pytest.approx(core.NVD_PACE_SECONDS)]
+
+    # Fresh Intel respects persisted wait in cves() budget check without sleeping.
+    budget_slept: list[float] = []
+    budget_intel = core.Intel(
+        http,
+        shared_cache,
+        wall,
+        budget_slept.append,
+        remaining=lambda: core.NVD_PACE_SECONDS - 1.0,
+        monotonic=Clock(400.0),
+    )
+    deferred: set[str] = set()
+    facts = budget_intel.cves(["CVE-2026-4035"], deferred=deferred)
+    assert deferred == {"CVE-2026-4035"} and not facts["CVE-2026-4035"].complete
+    assert budget_slept == []

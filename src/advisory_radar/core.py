@@ -85,6 +85,8 @@ MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 NVD_PACE_SECONDS = 6.0
 #: With a free API key NVD admits 50 requests per 30 s, so the same wait would waste nine tenths of the budget.
 NVD_KEY_PACE_SECONDS = 0.6
+#: Cache key storing the wall-clock timestamp (``{"at": float}``) of the last NVD call across passes and processes.
+NVD_LAST_AT_KEY = "_nvd_last_at"
 
 DAY = 86400
 CACHE_TTL = DAY
@@ -724,9 +726,23 @@ class Intel:
 
     def _nvd_wait(self) -> float:
         """Seconds remaining before the next NVD request stays within ``_nvd_pace``."""
-        if self._last_nvd is None:
+        if self._last_nvd is not None:
+            return max(0.0, self._nvd_pace - (self._monotonic() - self._last_nvd))
+        entry = self._cache.get(NVD_LAST_AT_KEY)
+        if entry is None:
             return 0.0
-        return max(0.0, self._nvd_pace - (self._monotonic() - self._last_nvd))
+        at = entry.get("at") if isinstance(entry, dict) else None
+        if isinstance(at, bool) or not isinstance(at, (int, float)):
+            return self._nvd_pace
+        try:
+            if not math.isfinite(at):
+                return self._nvd_pace
+            elapsed = self._clock() - at
+        except OverflowError:
+            return self._nvd_pace
+        if not math.isfinite(elapsed) or elapsed < 0:
+            return self._nvd_pace
+        return max(0.0, min(self._nvd_pace, self._nvd_pace - elapsed))
 
     def _nvd(self, cve: str) -> tuple[bool, float | None, bool]:
         wait = self._nvd_wait()
@@ -740,6 +756,7 @@ class Intel:
             )
         finally:
             self._last_nvd = self._monotonic()
+            self._cache[NVD_LAST_AT_KEY] = {"at": float(self._clock())}
         if status == 404:
             return True, None, False
         # A 200 must carry the NVD envelope for *this* CVE: an error body, {} or another CVE's record is a
