@@ -80,6 +80,48 @@ SENSITIVE_PATTERNS: tuple[str, ...] = (
 )
 SENSITIVE = re.compile("|".join(SENSITIVE_PATTERNS))
 
+#: Explicit ordinary unit test files that mirror ``.github/merge-guard.toml``.
+#: Every other path under ``tests/`` (including ``conftest.py``, guard/CI/workflow/container/release
+#: tests, and any newly added test file) stays sensitive until explicitly allowlisted.
+ORDINARY_TEST_PATHS: frozenset[str] = frozenset(
+    {
+        "tests/inventory_fixtures.py",
+        "tests/test_applicability.py",
+        "tests/test_benchmark_state.py",
+        "tests/test_catalogue.py",
+        "tests/test_config_forms.py",
+        "tests/test_core.py",
+        "tests/test_csaf.py",
+        "tests/test_csaf_source.py",
+        "tests/test_delivery.py",
+        "tests/test_enrichment.py",
+        "tests/test_examples.py",
+        "tests/test_feeds.py",
+        "tests/test_healthcheck.py",
+        "tests/test_integrations.py",
+        "tests/test_inventory.py",
+        "tests/test_inventory_ui.py",
+        "tests/test_messages.py",
+        "tests/test_migrate.py",
+        "tests/test_notifier_catalogue.py",
+        "tests/test_nvd_key.py",
+        "tests/test_pass_budget.py",
+        "tests/test_pipeline.py",
+        "tests/test_producer_to_ui.py",
+        "tests/test_retention.py",
+        "tests/test_routing.py",
+        "tests/test_settings_overlay.py",
+        "tests/test_source_admin.py",
+        "tests/test_source_caching.py",
+        "tests/test_thresholds.py",
+        "tests/test_versions.py",
+        "tests/test_watchlist.py",
+        "tests/test_watchlist_admin.py",
+        "tests/test_web.py",
+        "tests/test_window_problems.py",
+    }
+)
+
 
 class Unusable(Exception):
     """The comparison cannot be evaluated, so the guard cannot clear the pull request."""
@@ -115,7 +157,7 @@ def sensitive_paths(document: dict, declared: int) -> tuple[list[str], int]:
     listed = len(document["files"])
     if listed < declared:
         raise Unusable(f"the comparison lists {listed} of {declared} changed files, so the guard cannot see everything")
-    return [name for name in names if SENSITIVE.search(name)], listed
+    return [name for name in names if name not in ORDINARY_TEST_PATHS and SENSITIVE.search(name)], listed
 
 
 def main(argv: Sequence[str] | None = None, stdin=None) -> int:

@@ -57,8 +57,8 @@ as a status:
   the default branch acts on. `review-signal` starts `review-gate`, which republishes the status, and
   `review-gate`'s completion starts `automerge`, which asks for a fresh merge attempt. For an
   otherwise eligible pull request — approval at the exact head, checks green, no sensitive path — the
-  expected merge latency is minutes, not a guarantee: anything under `scripts/`, `tests/` or
-  `.github/` is for a person either way. The `*/5` and `*/30` schedules remain only as a backstop: GitHub
+  expected merge latency is minutes, not a guarantee: anything under `scripts/`, `.github/` or
+  non-ordinary files under `tests/` is for a person either way. The `*/5` and `*/30` schedules remain only as a backstop: GitHub
   runs fixed crons late, and an approval that arrives after `ci` has finished would otherwise wait
   hours for one.
 - **Dependency updates are exempt from the App review.** A pull
@@ -164,7 +164,10 @@ in any directory (gitleaks drops every finding that one lists, so adding it hide
 the scan),
 `release-please-config.json` and `.release-please-manifest.json` (the tag format, what a
 release contains, and the version it starts from), `AGENTS.md` and `CLAUDE.md` at the
-repository root (the rules a coding agent follows in this repository), `tests/` and
+repository root (the rules a coding agent follows in this repository), `tests/` (except the
+explicit ordinary unit test files listed in `ORDINARY_TEST_PATHS` and `.github/merge-guard.toml`;
+`tests/conftest.py`, all guard/CI/workflow/container/release test files, and unlisted new test files stay
+human-only) and
 `scripts/` (the guard, the approval rule and the merge loop are policy too: the workflows execute them from
 the default branch, so they need the same human merge as the workflows themselves), and the
 files that configure how the checks run, which would otherwise let a pull request switch the
