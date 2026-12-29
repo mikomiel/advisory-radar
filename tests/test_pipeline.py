@@ -2090,3 +2090,30 @@ def test_commit_changes_trigger_per_source_save(tmp_path, monkeypatch, bucket):
     )
     assert code == 0
     assert changed.saves == 2
+
+
+def test_policy_change_clears_feed_validators_and_csaf_cursors():
+    state = core.new_state()
+    state["policy_digest"] = "old"
+    feeds_state = {"feed-1": {"etag": '"v1"'}}
+    csaf_state = {"csaf-1": {"dir": "d", "release": 100, "at": ["a.json"]}}
+    state["feeds"] = dict(feeds_state)
+    state["csaf"] = dict(csaf_state)
+
+    pipeline._reset_validators_on_policy_change(state, {"products": ["nginx"]})
+    assert state["feeds"] == {}
+    assert state["csaf"] == {}
+    digest = state["policy_digest"]
+    assert digest != "old"
+
+    state["feeds"] = dict(feeds_state)
+    state["csaf"] = dict(csaf_state)
+    pipeline._reset_validators_on_policy_change(state, {"products": ["nginx"]})
+    assert state["feeds"] == feeds_state
+    assert state["csaf"] == csaf_state
+    assert state["policy_digest"] == digest
+
+    pipeline._reset_validators_on_policy_change(state, {"products": ["nginx", "openssl"]})
+    assert state["feeds"] == {}
+    assert state["csaf"] == {}
+    assert state["policy_digest"] != digest

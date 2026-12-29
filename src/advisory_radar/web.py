@@ -5178,6 +5178,24 @@ def create_app(
                 missing = [key for key in spec.required if key not in updated] if updated["enabled"] else []
                 if missing:
                     return refuse_notifier(request, form, f"{identifier} ({spec.kind}) needs {', '.join(missing)}.")
+                if spec.kind == "ntfy":
+                    has_token, has_username, has_password = (
+                        updated.get(key) is not None
+                        and (bool(updated[key].strip()) if isinstance(updated[key], str) else True)
+                        for key in ("token", "username", "password")
+                    )
+                    if has_token and (has_username or has_password):
+                        return refuse_notifier(
+                            request,
+                            form,
+                            f"{identifier} (ntfy): configure either token or username/password, not both.",
+                        )
+                    if has_username != has_password:
+                        return refuse_notifier(
+                            request,
+                            form,
+                            f"{identifier} (ntfy): username and password must both be set.",
+                        )
             entries.append(updated)
         new, problem = new_notifier_from_form(form)
         if problem:

@@ -212,16 +212,19 @@ def _last_success(state: dict, source_id: str) -> int:
 
 
 def _reset_validators_on_policy_change(state: dict, policy: object) -> None:
-    """Drop stored feed validators when the scope changed.
+    """Drop stored feed validators and CSAF cursors when the scope changed.
 
-    A ``304`` means "the feed is unchanged", not "nothing in it is new to you": an entry outside the old
-    policy was dropped before classification, so after a watchlist change the cached answer hides exactly the
-    advisory that just became in scope. One full read per source after a change is the price of not missing it.
+    A ``304`` means "the feed is unchanged", not "nothing in it is new to you", and a CSAF cursor skips
+    documents already read: an entry outside the old policy was dropped before classification, so after a
+    watchlist change the cached answer or cursor hides exactly the advisory that just became in scope.
+    Clearing ``feeds`` and ``csaf`` forces a fresh read after a change (each CSAF source restarts from its
+    newest ``csaf.START_DOCUMENTS`` documents) instead of missing newly in-scope advisories.
     """
     digest = hashlib.sha256(repr(policy).encode("utf-8")).hexdigest()
     if state.get("policy_digest") == digest:
         return
     state["feeds"] = {}
+    state["csaf"] = {}
     state["policy_digest"] = digest
 
 

@@ -1105,3 +1105,95 @@ overlay_references: [NEW_URL, NEW_PASSWORD, NEW_TOKEN, NEW_KEY, NEW_SECRET]
     cleared = page.post("/config/notifiers", **{**mail_fields, "field:mail:to": " , "})
     assert cleared.status_code == 400
     assert "needs to" in cleared.text
+
+
+def test_ntfy_basic_auth_row_rejects_clearing_username_and_keeps_valid_edits(tmp_path):
+    from advisory_radar.notifiers import NtfyNotifier
+
+    body = (
+        "sources: []\nnotifiers:\n"
+        "  - id: ops\n"
+        "    type: ntfy\n"
+        "    url: ${OPS_HOOK}\n"
+        "    topic: advisories\n"
+        "    username: radar\n"
+        "    password: ${NEW_PASSWORD}\n" + REFERENCES
+    )
+    page = Page(tmp_path, body=body)
+
+    # Clearing username on an enabled Basic-auth row is refused without touching the overlay or echoing the secret.
+    cleared = page.post(
+        "/config/notifiers", **{"enabled:ops": "1", "field:ops:topic": "alerts", "field:ops:username": ""}
+    )
+    assert cleared.status_code == 400
+    assert "ops (ntfy): username and password must both be set." in cleared.text
+    assert ENV["NEW_PASSWORD"] not in cleared.text
+    assert not page.overlay_file.exists()
+
+    # Clearing username on a disabled Basic-auth row is refused as well.
+    disabled_cleared = page.post("/config/notifiers", **{"field:ops:topic": "alerts", "field:ops:username": "  "})
+    assert disabled_cleared.status_code == 400
+    assert "ops (ntfy): username and password must both be set." in disabled_cleared.text
+    assert ENV["NEW_PASSWORD"] not in disabled_cleared.text
+    assert not page.overlay_file.exists()
+
+    # Editing topic/priority while keeping username preserves Basic auth.
+    saved = page.post(
+        "/config/notifiers",
+        **{"enabled:ops": "1", "field:ops:topic": "alerts", "field:ops:priority": "4", "field:ops:username": "radar"},
+    )
+    assert saved.status_code == 303, saved.text
+    entry = page.overlay()["notifiers"][0]
+    assert entry["topic"] == "alerts"
+    assert entry["priority"] == "4"
+    assert entry["username"] == "radar"
+    assert entry["password"] == "${NEW_PASSWORD}"
+    live = next(n for n in page.runtime.notifiers if isinstance(n, NtfyNotifier))
+    assert live.username == "radar"
+    assert live.password == ENV["NEW_PASSWORD"]
+
+
+def test_ntfy_username_without_password_and_bearer_edits(tmp_path):
+    from advisory_radar.notifiers import NtfyNotifier
+
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    plain = Page(plain_dir, body=ONE)
+    refused = plain.post(
+        "/config/notifiers",
+        **{"enabled:ops": "1", "field:ops:topic": "advisories", "field:ops:username": "radar"},
+    )
+    assert refused.status_code == 400
+    assert "ops (ntfy): username and password must both be set." in refused.text
+    assert not plain.overlay_file.exists()
+
+    bearer_body = (
+        "sources: []\nnotifiers:\n"
+        "  - id: ops\n"
+        "    type: ntfy\n"
+        "    url: ${OPS_HOOK}\n"
+        "    topic: advisories\n"
+        "    token: ${NEW_TOKEN}\n" + REFERENCES
+    )
+    bearer_dir = tmp_path / "bearer"
+    bearer_dir.mkdir()
+    bearer = Page(bearer_dir, body=bearer_body)
+    saved = bearer.post(
+        "/config/notifiers",
+        **{"enabled:ops": "1", "field:ops:topic": "alerts", "field:ops:priority": "4", "field:ops:username": ""},
+    )
+    assert saved.status_code == 303, saved.text
+    before = bearer.overlay()
+    assert before["notifiers"][0]["topic"] == "alerts"
+    assert before["notifiers"][0]["token"] == "${NEW_TOKEN}"
+    live = next(n for n in bearer.runtime.notifiers if isinstance(n, NtfyNotifier))
+    assert live.token == ENV["NEW_TOKEN"]
+
+    mixed = bearer.post(
+        "/config/notifiers",
+        **{"enabled:ops": "1", "field:ops:topic": "changed", "field:ops:username": "radar"},
+    )
+    assert mixed.status_code == 400
+    assert "ops (ntfy): configure either token or username/password, not both." in mixed.text
+    assert ENV["NEW_TOKEN"] not in mixed.text
+    assert bearer.overlay() == before
