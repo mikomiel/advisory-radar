@@ -32,9 +32,11 @@ While every notifier is disabled nothing is sent: advisories stay queued, and ea
 ## Watchlist
 
 `watchlist.json` is optional. Without it every advisory that arrives is judged;
-with it, only items that match one of your products (a name alias in the text or
-a link on one of its domains) are considered, and `excluded_products` drops the
-ones you do not run. Package patterns filter Debian DSA titles.
+with it, `excluded_products` drops the ones you do not run first,
+`debian_source_packages` decides Debian DSA advisories (titles starting with
+`DSA-` or links on `lists.debian.org`) before `products` is consulted, and any
+other item must match one of your products (a name alias in the text or a link
+on one of its domains).
 
 ```json
 {
