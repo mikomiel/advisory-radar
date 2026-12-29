@@ -19,7 +19,7 @@ import yaml
 from . import core, messages, pipeline
 from .catalogue import SOURCE_SPECS
 from .config import Config, ConfigError, forwarded_allow_ips, load_config, secret_values
-from .http import Http, urllib_http
+from .http import Http, log_safe, urllib_http
 from .runtime import Runtime, read_config
 from .state import LockBusy, SourceError
 from .storage import StoreUnavailable, store_for
@@ -326,8 +326,18 @@ def run_scheduler(
             code = pipeline.run_pass(cfg, sources, notifiers, http=http, clock=clock, sleep=sleep)
             if code:
                 LOG.warning("pass exited %d; continuing on schedule", code)
-        except Exception:  # the schedule must survive any single bad pass
-            LOG.exception("pass raised; continuing on schedule")
+        except Exception as exc:  # the schedule must survive any single bad pass
+            # RedactFilter removes exc_info, so the class, frame and redacted reason go in the message itself.
+            tb = exc.__traceback__
+            while tb is not None and tb.tb_next is not None:
+                tb = tb.tb_next
+            if tb is not None:
+                where = f" at {log_safe(Path(tb.tb_frame.f_code.co_filename).name)}:{tb.tb_lineno}"
+            else:
+                where = ""
+            text = log_safe(pipeline.redact(str(exc), secret_values(cfg)))
+            reason = f"{type(exc).__name__}{where}: {text}" if text else f"{type(exc).__name__}{where}"
+            LOG.error("pass raised; continuing on schedule: %s", reason)
         _wait_for_next_pass(runtime, stopping)
 
 
@@ -363,7 +373,7 @@ def main(
     environment = os.environ if env is None else env
     args = _parser().parse_args(argv)
     if not LOG.handlers and not logging.getLogger().handlers:
-        logging.basicConfig(level=logging.INFO, format="advisory-radar: %(message)s", stream=sys.stderr)
+        logging.basicConfig(level=logging.INFO, format="advisory-radar: %(levelname)s: %(message)s", stream=sys.stderr)
     # The catalogue is static and needs neither the config file nor a secret: listing it must not require
     # either, so it is dispatched before load_config.
     if args.command == "sources" and args.sources_command == "list":

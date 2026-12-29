@@ -2305,3 +2305,73 @@ def test_web_pages_and_api_return_503_when_state_store_is_unavailable(tmp_path, 
         # Unauthenticated requests still redirect to /login before reading state.
         anon = TestClient(app, raise_server_exceptions=False)
         assert anon.get("/", follow_redirects=False).status_code == 303
+
+
+def test_failed_inventory_write_logs_class_and_redacted_single_line_reason(tmp_path, monkeypatch, caplog):
+    """A failed inventory write logs the exception class and redacted single-line reason without leaking secrets."""
+    from advisory_radar import inventory
+
+    secret = "https://hooks.example.net/INVENTORY-SECRET-VALUE"
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        "sources: []\n"
+        "notifiers:\n"
+        "  - id: hook\n"
+        "    type: webhook\n"
+        "    url: ${HOOK}\n"
+        f"state_path: {tmp_path}/state.json\n"
+    )
+    environment = {
+        "ADVISORY_RADAR_AUTH_TOKEN": TOKEN,
+        "ADVISORY_RADAR_INSECURE_COOKIES": "1",
+        "HOOK": secret,
+    }
+    monkeypatch.setenv("ADVISORY_RADAR_INSECURE_COOKIES", "1")
+    runtime = Runtime.build(cfg_path, environment)
+    try:
+        assert any(isinstance(installed, RedactFilter) for installed in LOG.filters)
+        save_state(runtime.cfg.state_path, core.new_state())
+        client = TestClient(create_app(runtime, environment))
+        csrf = signed_in(client, TOKEN)
+
+        def fail_save(path, document):
+            raise OSError(28, f"disk full\nforged-line\rwith {secret}")
+
+        monkeypatch.setattr(inventory, "save", fail_save)
+        document = json.dumps(
+            {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.5",
+                "version": 1,
+                "components": [
+                    {
+                        "type": "library",
+                        "name": "parser-lib",
+                        "version": "1.0.0",
+                        "purl": "pkg:npm/parser-lib@1.0.0",
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        with caplog.at_level(logging.ERROR, logger="advisory_radar"):
+            response = client.post(
+                "/inventory/upload",
+                data={"csrf": csrf},
+                files={"file": ("sbom.cdx.json", document, "application/json")},
+            )
+        assert response.status_code == 500
+        assert "could not be stored" in response.text
+        assert "disk full" not in response.text
+        assert secret not in response.text
+        assert [record.levelno for record in caplog.records] == [logging.ERROR]
+        record = caplog.records[0]
+        assert record.exc_info is None
+        message = record.getMessage()
+        assert "the inventory could not be stored:" in message
+        assert "OSError" in message
+        assert "[redacted]" in message
+        assert "\\nforged-line\\rwith" in message
+        assert secret not in message
+        assert "\n" not in message and "\r" not in message
+    finally:
+        runtime.detach_redaction()

@@ -109,6 +109,10 @@ notifiers:
   #   type: ntfy
   #   url: https://ntfy.example.com
   #   topic: security-alerts
+  #   # Optional auth (set either token or username/password, never both):
+  #   # token: ${NTFY_TOKEN}
+  #   # username: radar
+  #   # password: ${NTFY_PASSWORD}
   # - id: mail
   #   type: smtp
   #   host: smtp.example.com

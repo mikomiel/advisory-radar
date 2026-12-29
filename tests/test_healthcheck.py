@@ -322,3 +322,74 @@ def test_the_probe_reaches_the_real_healthz_route(tmp_path):
     finally:
         server.should_exit = True
         thread.join(timeout=10)
+
+
+def test_run_scheduler_logs_exception_class_frame_and_redacted_reason_and_continues(tmp_path, monkeypatch, caplog):
+    """An unexpected pass failure logs its class, innermost frame and redacted single-line reason, then continues."""
+    import inspect
+
+    from advisory_radar.http import RedactFilter
+
+    secret = "https://hooks.example.net/PASS-SECRET-VALUE"
+    config = write_config(
+        tmp_path,
+        8080,
+        notifiers="notifiers:\n  - id: hook\n    type: webhook\n    url: ${HOOK}\n",
+    )
+    runtime = Runtime.build(config, {"HOOK": secret})
+    logger = logging.getLogger("advisory_radar")
+    stopping = threading.Event()
+    calls = 0
+    raise_line: list[int] = []
+
+    def boom() -> None:
+        frame = inspect.currentframe()
+        assert frame is not None
+        raise_line.append(frame.f_lineno + 1)
+        raise RuntimeError(f"boom\nforged-line\rwith {secret}")
+
+    def fake_pass(cfg, sources, notifiers, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            boom()
+        stopping.set()
+        return 0
+
+    monkeypatch.setattr(cli.pipeline, "run_pass", fake_pass)
+    monkeypatch.setattr(cli, "_wait_for_next_pass", lambda rt, ev: None)
+    try:
+        assert any(isinstance(installed, RedactFilter) for installed in logger.filters)
+        with caplog.at_level(logging.ERROR, logger="advisory_radar"):
+            cli.run_scheduler(runtime, stopping)
+        assert calls == 2
+        assert [record.levelno for record in caplog.records] == [logging.ERROR]
+        record = caplog.records[0]
+        assert record.exc_info is None
+        message = record.getMessage()
+        assert "RuntimeError" in message
+        assert f"test_healthcheck.py:{raise_line[0]}" in message
+        assert "[redacted]" in message
+        assert "\\nforged-line\\rwith" in message
+        assert secret not in message
+        assert "\n" not in message and "\r" not in message
+    finally:
+        runtime.detach_redaction()
+
+
+def test_cli_log_lines_include_level_prefix(tmp_path):
+    """The CLI logging format prefixes every application log line with its level."""
+    import subprocess
+    import sys
+
+    absent = tmp_path / "absent.yml"
+    script = (
+        "import logging; from advisory_radar import cli; "
+        f"cli.main(['--config', {str(absent)!r}, 'healthcheck'], env={{}}); "
+        "logging.getLogger('advisory_radar').info('scheduler ready')"
+    )
+    completed = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    lines = completed.stderr.splitlines()
+    assert len(lines) == 2, completed.stderr
+    assert lines[0].startswith("advisory-radar: ERROR: "), lines[0]
+    assert lines[1] == "advisory-radar: INFO: scheduler ready", lines[1]
