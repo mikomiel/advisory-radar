@@ -192,6 +192,16 @@ def expand_entry(entry: dict, env: Mapping[str, str], resolved: list[str] | None
     return expanded
 
 
+def enabled_flag(entry: Mapping[str, object], env: Mapping[str, str], *, fallback: bool = False) -> bool:
+    if "enabled" not in entry:
+        return True
+    try:
+        raw = _expand(entry["enabled"], env) if isinstance(entry["enabled"], str) else entry["enabled"]
+        return _bool_option(raw, f"{entry.get('id', 'plugin')}: enabled")
+    except ConfigError:
+        return fallback
+
+
 #: The names the ``thresholds`` block may carry, in the order its documentation lists them.
 THRESHOLD_KEYS = ("critical_cvss", "critical_epss", "suppress_below_cvss")
 
@@ -242,9 +252,16 @@ def _threshold_number(raw: object, where: str) -> float:
     A block can be written with a ``${NAME}`` reference, which expands to a string of unknown content, and these
     messages are logged before any redaction exists.
     """
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
-        raise ConfigError(f"{where} must be a number")
-    return float(raw)
+    msg = f"{where} must be a number"
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise ConfigError(msg)
+    try:
+        n = float(raw.strip() if isinstance(raw, str) else raw)
+    except (OverflowError, ValueError):
+        raise ConfigError(msg) from None
+    if not math.isfinite(n):
+        raise ConfigError(msg)
+    return n
 
 
 def _thresholds(raw: object, *, base: Thresholds = DEFAULT_THRESHOLDS, context: str = "") -> Thresholds:
@@ -638,11 +655,7 @@ def _inventory_options(value: object, config_path: Path, state_path: Path) -> tu
         return None, INVENTORY_MAX_AGE_DAYS, "latest"
     _require(isinstance(value, dict), "inventory must be a mapping")
     _require(not set(value) - _INVENTORY_KEYS, f"unknown inventory keys {sorted(set(value) - _INVENTORY_KEYS)}")
-    age = value.get("max_age_days", INVENTORY_MAX_AGE_DAYS)
-    _require(
-        isinstance(age, int) and not isinstance(age, bool) and 1 <= age <= 3650,
-        "inventory.max_age_days must be an integer in 1..3650",
-    )
+    age = _int_option(value.get("max_age_days", INVENTORY_MAX_AGE_DAYS), "inventory.max_age_days", 1, 3650)
     mode = value.get("mode", "latest")
     _require(
         isinstance(mode, str) and mode in INVENTORY_MODES,
@@ -687,6 +700,17 @@ def _bool_option(value: object, name: str) -> bool:
     # No value in the message: an environment- or file-expanded option can hold a secret, and the CLI logs
     # configuration errors before the redaction filter is installed.
     raise ConfigError(f"{name} must be true or false")
+
+
+def _int_option(value: object, name: str, low: int, high: int) -> int:
+    msg = f"{name} must be an integer in {low}..{high}"
+    if isinstance(value, str):
+        text = value.strip()
+        digits = text.lstrip("0") or "0"
+        _require(re.fullmatch(r"[0-9]+", text) is not None and high >= 0 and len(digits) <= len(str(high)), msg)
+        value = int(digits)
+    _require(isinstance(value, int) and not isinstance(value, bool) and low <= value <= high, msg)
+    return value
 
 
 def _require(condition: bool, message: str) -> None:
@@ -954,8 +978,7 @@ def _routing(document: dict, notifiers: list[dict], *, strict: bool = True) -> t
                 _require(0 < number <= high, f"{position} must be above 0 and at most {high:g}")
                 validated[key] = number
             elif key == "kev":
-                _require(isinstance(value, bool), f"{position} must be true or false")
-                validated[key] = value
+                validated[key] = _bool_option(value, position)
             else:
                 _require(isinstance(value, str) and bool(value), f"{position} must be a non-empty string")
                 if key == "tag":
@@ -1049,7 +1072,11 @@ def config_from_document(
         )
         extra = set(entry) - (_SOURCE_KEYS if entry in sources else _NOTIFIER_KEYS)
         _require(not extra, f"{entry['id']}: unknown keys {sorted(extra)}")
-        _require(isinstance(entry.get("enabled", True), bool), f"{entry['id']}: enabled must be a bool")
+        if "enabled" in entry:
+            r = entry["enabled"]
+            r = _expand(r, env, lenient=lenient) if isinstance(r, str) else r
+            unres = lenient and isinstance(r, str) and _ENV_RE.search(r)
+            entry["enabled"] = False if unres else _bool_option(r, f"{entry['id']}: enabled")
     for entry in notifiers:
         # A notifier type is a name, never a reference. The type picks the keys that say where a credential is
         # sent (``CREDENTIAL_DESTINATION_KEYS``) and the overlay merge looks them up before ``_expand`` runs, so
@@ -1158,8 +1185,7 @@ def config_from_document(
         f"unknown web keys {sorted(set(web) - {'host', 'port'})}",
     )
     web_host = str(web.get("host", "0.0.0.0"))
-    web_port = web.get("port", 8080)
-    _require(isinstance(web_port, int) and 1 <= web_port <= 65535, "web.port must be an integer in 1..65535")
+    web_port = _int_option(web.get("port", 8080), "web.port", 1, 65535)
     state_path = Path(document.get("state_path", "data/state.json"))
     _require(
         state_path.name != "kev.json",

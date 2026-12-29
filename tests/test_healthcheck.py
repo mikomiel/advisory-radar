@@ -4,9 +4,8 @@ The command exists because an inline ``python -c`` probe could not be written th
 Quadlet generator dropped the closing quote of the one in the unit, so the container was unhealthy for good. These
 tests run it against a real socket, because a stubbed transport would not notice a proxy, a timeout or a wrong path.
 
-The probe reads one number, ``web.port``, from the YAML file alone. It does not expand a reference, open a ``*_FILE``
-file, merge the settings overlay or validate any other setting: the service does all of that when it starts, and a
-probe that repeats it only reports a running service as unhealthy.
+The probe reads ``web.port`` from YAML (expanding ``${NAME}``, ``${NAME:-default}``, ``${NAME_FILE}`` only);
+no overlay is merged and no other key is validated.
 """
 
 from __future__ import annotations
@@ -222,6 +221,7 @@ def write_web(directory: Path, web: str) -> Path:
         "web:\n  host: 127.0.0.1\n",
         "web:\n  port: 1\n",
         "web:\n  port: 9090\n",
+        "web:\n  port: '8080'\n",
         "web:\n  port: 65535\n",
     ],
 )
@@ -241,7 +241,8 @@ def test_the_port_the_probe_asks_is_the_port_the_service_binds(tmp_path, web):
         "web:\n  port: 0\n",
         "web:\n  port: 65536\n",
         "web:\n  port: -1\n",
-        "web:\n  port: '8080'\n",
+        "web:\n  port: true\n",
+        "web:\n  port: false\n",
         "web:\n  port: 8080.5\n",
         "web:\n  port:\n",
         "web: 3\n",
@@ -256,13 +257,24 @@ def test_a_web_block_the_service_would_refuse_is_refused_by_the_probe_too(tmp_pa
         cli._web_port(path)
 
 
-def test_a_port_written_as_a_reference_is_refused_without_being_expanded(tmp_path):
-    """An expansion is always a string, which the validator refuses as a port: the probe never has to expand one."""
-    path = write_web(tmp_path, "web:\n  port: ${WEB_PORT}\n")
-    with pytest.raises(ConfigError):
-        load_config(path, {"WEB_PORT": "8080"})
-    with pytest.raises(ConfigError, match=r"web\.port"):
-        cli._web_port(path)
+def test_a_port_ref_expands_on_web_port_only(tmp_path, monkeypatch):
+    p = write_config(tmp_path, 8080, "notifiers:\n  - {id: h, type: webhook, url: '${U}'}\n")
+    p.write_text(p.read_text().replace("8080", "'${PORT:-8080}'"))
+    monkeypatch.delenv("U", raising=False)
+    for v, want in ((None, 8080), ("9090", 9090)):
+        monkeypatch.delenv("PORT", raising=False) if v is None else monkeypatch.setenv("PORT", v)
+        assert cli._web_port(p) == load_config(p, {"U": "u", **({"PORT": v} if v else {})}).web_port == want
+    r = write_web(tmp_path, "web:\n  port: '${PORT}'\n")
+    monkeypatch.setenv("PORT", "sec-p")
+    for fn in (lambda: cli._web_port(r), lambda: load_config(r, {"PORT": "sec-p"})):
+        with pytest.raises(ConfigError, match=r"web\.port") as e:
+            fn()
+        assert "sec-p" not in str(e.value)
+    pf = tmp_path / "pf"
+    pf.write_text("9090\n")
+    monkeypatch.setenv("PORT_FILE", str(pf))
+    ff = write_web(tmp_path, "web:\n  port: '${PORT_FILE}'\n")
+    assert cli._web_port(ff) == load_config(ff, {"PORT_FILE": str(pf)}).web_port == 9090
 
 
 def test_the_overlay_cannot_carry_the_web_binding_so_the_yaml_is_the_only_place_to_look(tmp_path):
