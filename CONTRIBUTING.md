@@ -12,11 +12,10 @@ contribution-friendly; the rules below keep it safe for everyone.
 3. For a behaviour change, open an issue first; a small fix can go straight to a
    pull request. Describe the change, the reason and how you tested it. `main` is
    protected: the required checks must be green and the `review` status must
-   approve the exact head commit. When `MERGE_GUARD_ACTIVE` is `true`
-   (`.github/merge-guard.toml`), no pull request is exempt from review —
+   approve the exact head commit. No pull request is exempt from review —
    including Dependabot updates and the generated release pull request (see
-   [Releases](#releases)). The full policy, including the legacy pre-switch
-   automation, is in
+   [Releases](#releases)). A person merges every path outside the ordinary list
+   in `.github/merge-guard.toml`. The full policy is in
    [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md).
 4. Keep PRs small and focused; a reviewer should be able to judge the whole
    diff in one read.
@@ -28,7 +27,7 @@ contribution-friendly; the rules below keep it safe for everyone.
 | Context | What it proves |
 | --- | --- |
 | `ci` | Lint, tests, the image smoke test and the secret scan passed. |
-| `review` | An approving review exists at this exact commit. When `MERGE_GUARD_ACTIVE` is `true`, no pull request is exempt (see [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md) for the legacy pre-switch automation). |
+| `review` | An approving review exists at this exact commit and ends with `Reviewed-Head: <full head SHA>` (see [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md)). |
 | `dependency-review` | The change does not add a dependency with a known vulnerability. |
 
 If you rename a job, update the required contexts in the same change: renaming a
@@ -55,11 +54,12 @@ secret scan both fail the build on what they find.
 
 ## Review automation
 
-The merge automation, the review-status rule and the sensitive-path guard live
-in this repository. `ci-burst` and `agent-chat` carry adapted copies of parts of
-this policy; they are separate implementations because each repository's guard
-and allowlist differ, not a shared library. Consolidation, if ever wanted, is a
-separate change that must go through the guard and its tests.
+The merge policy lives in `.github/merge-guard.toml`; the two short workflows
+call the pinned `mikomiel/merge-guard` action. `ci-burst` and `agent-chat` carry
+adapted copies of parts of this policy; they are separate implementations because
+each repository's policy and allowlist differ, not a shared library.
+Consolidation, if ever wanted, is a separate change that must go through the
+policy and its tests.
 
 ## Releases
 
@@ -75,12 +75,10 @@ and `src/advisory_radar/__init__.py`, the generated `CHANGELOG.md` section, and
   owns both. A change to `release-please-config.json` or
   `.release-please-manifest.json` is release policy and is merged by a person.
 - Merging the release pull request is the release decision. It always changes
-  `pyproject.toml` and the manifest, so the merge automation never takes it: a
-  person merges it. When `MERGE_GUARD_ACTIVE` is `true`, it also needs an
-  approving review at the exact head commit; there is no exemption for the
-  generated release pull request. The full policy, including the legacy
-  pre-switch automation, is in
-  [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md).
+  paths outside the ordinary allowlist (`pyproject.toml` and the manifest), so a
+  person merges it. It also needs an approving review at the exact head commit;
+  there is no exemption for the generated release pull request. The full policy
+  is in [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md).
 - The merge creates the `vX.Y.Z` tag and a draft GitHub Release. The tag starts the
   `release` workflow, which pushes `linux/amd64` and `linux/arm64` to
   `ghcr.io/mikomiel/advisory-radar` under the `X.Y.Z` tag and, only when the tag

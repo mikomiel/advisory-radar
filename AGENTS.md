@@ -53,20 +53,17 @@ uv run python scripts/check_no_estate_identifiers.py
 - For a behaviour change, open an issue first.
 - Do not push to `main`. Branch protection requires green checks and a review
   of the exact head. A new commit needs fresh CI and a fresh review.
-- The merge automation merges an approved pull request that touches no
-  sensitive path. An authoring agent does not merge and does not enable
-  GitHub auto-merge. When the automation cannot merge, report the pull
-  request and the tested head to the maintainer.
-- `scripts/guard_sensitive_paths.py` owns the sensitive paths. A person
-  merges a change to `.github/`, `scripts/`, `tests/conftest.py`, the
-  guard/CI/workflow/container/release test files, unlisted files under
-  `tests/`, `deploy/`, the container files, the dependency files, the
-  secret-scan configuration, the release files, `docs/maintenance/`, or the root
-  `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md`. Do not narrow that list to
-  unblock a pull request. When the repository variable `MERGE_GUARD_ACTIVE` is
-  `true`, `.github/merge-guard.toml` owns the merge policy instead, and an
-  approval must end with the line `Reviewed-Head: <full head SHA>`; see
-  `docs/maintenance/review-and-merge.md`.
+- The merge policy lives in `.github/merge-guard.toml`; the two
+  `merge-guard` workflows call the pinned `mikomiel/merge-guard` action. An
+  authoring agent does not merge and does not enable GitHub auto-merge. When
+  the policy does not allow an unattended merge, report the pull request and
+  the tested head to the maintainer.
+- A person merges every path outside the ordinary list in
+  `.github/merge-guard.toml`, including `.github/`, `scripts/`, `deploy/`, the
+  container and dependency files, the release files, `docs/maintenance/`, and
+  the root `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md`. Do not narrow that
+  list to unblock a pull request. An approval must end with the line
+  `Reviewed-Head: <full head SHA>`; see `docs/maintenance/review-and-merge.md`.
 - Do not bump a version and do not edit `CHANGELOG.md`. The release pull
   request owns both. A person merges it, and that merge creates the tag and
   publishes the image. A source change does not authorize a release.
@@ -83,9 +80,7 @@ uv run python scripts/check_no_estate_identifiers.py
 
 ## Where to read more
 
-- For the merge policy, the review status and the legacy pre-switch exempt
-  shapes (when `MERGE_GUARD_ACTIVE` is `true`, no pull request is exempt from
-  review), read `docs/maintenance/review-and-merge.md`.
+- For the merge policy and the review status, read `docs/maintenance/review-and-merge.md`.
 - For a new source or a probe change, read `docs/sources.md`.
 - For thresholds, routing, delivery and storage settings, read
   `docs/configuration.md`.

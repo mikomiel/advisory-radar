@@ -1,7 +1,7 @@
-"""The wiring of merge-guard: who may start it, what it may do, and the switch to it.
+"""The wiring of merge-guard: who may start it, what it may do, and the policy it enforces.
 
 merge-guard owns the rules and tests them. What is left to get wrong here is the wiring, so these assertions read the
-effective YAML of the four workflows. Remove the switch assertions together with the previous workflows.
+effective YAML of the workflows and pin the removed legacy automation.
 """
 
 from __future__ import annotations
@@ -35,11 +35,31 @@ def triggers(document: dict) -> dict:
     return document.get("on", document.get(True))  # YAML 1.1 reads a bare `on` as a boolean
 
 
-def test_the_switch_lets_exactly_one_gate_and_one_merger_run():
-    assert workflow("review-gate.yml")["jobs"]["gate"]["if"] == "vars.MERGE_GUARD_ACTIVE != 'true'"
-    assert workflow("automerge.yml")["jobs"]["merge"]["if"] == "vars.MERGE_GUARD_ACTIVE != 'true'"
-    assert workflow("merge-guard-review.yml")["jobs"]["gate"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
-    assert workflow("merge-guard-merge.yml")["jobs"]["merge"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
+def test_the_legacy_automation_is_removed():
+    for name in ("review-gate.yml", "automerge.yml", "review-signal.yml"):
+        assert not (GITHUB / "workflows" / name).exists(), name
+    for name in (
+        "automerge_loop.py",
+        "delete_merged_branch.py",
+        "guard_sensitive_paths.py",
+        "review_gate_plan.py",
+        "review_state.py",
+    ):
+        assert not (GITHUB.parent / "scripts" / name).exists(), name
+    for name in (
+        "test_automerge_loop.py",
+        "test_delete_merged_branch.py",
+        "test_guard_sensitive_paths.py",
+        "test_review_gate_plan.py",
+        "test_review_gate_workflow.py",
+        "test_review_signal.py",
+        "test_review_state.py",
+    ):
+        assert not (GITHUB.parent / "tests" / name).exists(), name
+    for path in (GITHUB / "workflows").glob("*.yml"):
+        assert "MERGE_GUARD_ACTIVE" not in path.read_text(), path.name
+    for name, job_id in MERGE_GUARD.items():
+        assert "if" not in workflow(name)["jobs"][job_id], name
 
 
 @pytest.mark.parametrize(
@@ -59,7 +79,7 @@ def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(name, job_
     assert document["concurrency"]["cancel-in-progress"] is False
     assert set(document["jobs"]) == {job_id} | ({"release"} if mode == "merge" else set())
     job = document["jobs"][job_id]
-    assert set(job) == {"if", "runs-on", "timeout-minutes", "steps"} | ({"outputs"} if mode == "merge" else set())
+    assert set(job) == {"runs-on", "timeout-minutes", "steps"} | ({"outputs"} if mode == "merge" else set())
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["timeout-minutes"] <= 10
     checkout, execute = job["steps"]
