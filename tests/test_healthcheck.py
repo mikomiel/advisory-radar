@@ -814,3 +814,36 @@ def test_run_passes_normalized_root_path_to_uvicorn(tmp_path, monkeypatch, caplo
     assert code == 1
     assert started == {}
     assert f"config: {ROOT_PATH}:" in caplog.text
+
+
+def test_state_unavailable_keeps_json_503_with_root_path(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from advisory_radar.runtime import Runtime
+    from advisory_radar.web import create_app
+
+    token = "auth-token-0123456789abcdef"
+    wh_secret = "webhook-secret-0123456789ab"
+    cfg_path = write_config(tmp_path, 8080)
+    cfg_path.write_text(
+        cfg_path.read_text(encoding="utf-8").replace(
+            "sources: []\n",
+            "sources:\n  - id: wh\n    type: webhook\n",
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "state.json").write_text("{not-json", encoding="utf-8")
+    env = {
+        "ADVISORY_RADAR_AUTH_TOKEN": token,
+        "ADVISORY_RADAR_INSECURE_COOKIES": "1",
+        "ADVISORY_RADAR_WEBHOOK_SECRET": wh_secret,
+    }
+    client = TestClient(create_app(Runtime.build(cfg_path, env), env), root_path="/ops/radar")
+    assert client.post("/login", data={"token": token}, follow_redirects=False).status_code == 303
+    api = client.get("/api/state")
+    assert api.status_code == 503
+    assert api.json()["error"] == "state store is unavailable"
+    webhook = client.post("/webhooks/wh", json={"title": "Advisory"}, headers={"Authorization": f"Bearer {wh_secret}"})
+    assert webhook.status_code == 503
+    assert webhook.headers["retry-after"] == "30"
+    assert webhook.json() == {"error": "state store is unavailable"}

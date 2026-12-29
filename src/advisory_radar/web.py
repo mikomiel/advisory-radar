@@ -2810,6 +2810,14 @@ def create_app(
         response.headers.setdefault("Cache-Control", "no-store")
         return response
 
+    def _route_path(request: Request) -> str:
+        """Internal route path without ASGI ``root_path`` prefix (works whether the proxy strips it or not)."""
+        path = request.scope.get("path", request.url.path)
+        root = request.scope.get("root_path", "").rstrip("/")
+        if root and (path == root or path.startswith(root + "/")):
+            return path[len(root) :] or "/"
+        return path
+
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
         """A browser gets a page, a script gets JSON; neither leaks why a token was refused."""
@@ -2818,19 +2826,20 @@ def create_app(
             return page(
                 "Error",
                 _notice(esc(exc.detail), "critical"),
-                active=_section(request.url.path),
+                active=_section(_route_path(request)),
                 actions=actions,
                 status_code=exc.status_code,
             )
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
 
     def _state_unavailable(request: Request, exc: SourceError | StoreUnavailable):
+        path = _route_path(request)
         detail = pipeline.redact(str(exc), secret_values(runtime.cfg))
-        LOG.warning("web %s: state unavailable: %s", request.url.path, log_safe(detail))
+        LOG.warning("web %s: state unavailable: %s", path, log_safe(detail))
         authenticated = auth.valid(request)
-        if request.url.path.startswith("/webhooks/"):
+        if path.startswith("/webhooks/"):
             return JSONResponse({"error": "state store is unavailable"}, status_code=503, headers={"Retry-After": "30"})
-        if request.url.path.startswith("/api/"):
+        if path.startswith("/api/"):
             message = detail if authenticated else "state store is unavailable"
             return JSONResponse({"error": "state store is unavailable", "detail": message}, status_code=503)
         actions = sign_out_form(request) if authenticated else ""
@@ -2842,7 +2851,7 @@ def create_app(
         return page(
             "State unavailable",
             _notice(notice, "critical"),
-            active=_section(request.url.path),
+            active=_section(path),
             actions=actions,
             status_code=503,
         )
