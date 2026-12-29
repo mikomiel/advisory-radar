@@ -13,18 +13,39 @@ operator turns it on.
 import re
 from pathlib import Path
 
+import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from advisory_radar.config import config_from_document, load_config, load_document
 from advisory_radar.runtime import Runtime
+from advisory_radar.watchlist import load_policy
 from advisory_radar.web import create_app
 
-EXAMPLE = Path(__file__).parent.parent / "examples" / "config.yml"
+EXAMPLES = Path(__file__).parent.parent / "examples"
+EXAMPLE = EXAMPLES / "config.yml"
+PRESETS = ("magento-agency", "devops-stack")
+ENV_REF_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?:_FILE|:-([^}]*))?\}")
 
 
-def _dummy_env() -> dict[str, str]:
-    names = set(re.findall(r"\$\{([A-Z_][A-Z0-9_]*)(?:_FILE)?\}", EXAMPLE.read_text()))
+def _dummy_env(path: Path = EXAMPLE) -> dict[str, str]:
+    names = {match.group(1) for match in ENV_REF_RE.finditer(path.read_text(encoding="utf-8"))}
     return {name: "dummy-value" for name in names}
+
+
+def _uncommented_routes(path: Path) -> dict:
+    """Extract the commented routes/default block from a preset so it stays checked against the validator."""
+    lines = []
+    capture = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line == "# routes:":
+            capture = True
+        if capture:
+            if not line.startswith("# "):
+                break
+            lines.append(line[2:])
+    assert lines, f"{path} has no commented routes block"
+    return yaml.safe_load("\n".join(lines))
 
 
 def test_example_config_parses():
@@ -57,3 +78,41 @@ def test_the_shipped_notifier_is_valid_once_it_is_enabled():
         notifier["enabled"] = True
     cfg = config_from_document(document, EXAMPLE, _dummy_env())
     assert [notifier["id"] for notifier in cfg.notifiers] == [notifier["id"] for notifier in document["notifiers"]]
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+def test_preset_config_and_watchlist(preset, tmp_path):
+    cfg_path = EXAMPLES / preset / "config.yml"
+    wl_path = EXAMPLES / preset / "watchlist.json"
+
+    cfg = load_config(cfg_path, _dummy_env(cfg_path))
+    assert cfg.sources
+    assert cfg.digest is True
+    assert cfg.quiet_hours is not None
+    if preset == "magento-agency":
+        assert cfg.adobe_commerce is True
+    raw_notifiers = load_document(cfg_path)["notifiers"]
+    assert raw_notifiers and all(n.get("enabled") is False for n in raw_notifiers)
+
+    policy = load_policy(wl_path)
+    assert "*" not in policy.debian_source_packages
+    assert policy.products
+
+    text, moved = re.subn(
+        r"(?m)^state_path:.*$", f"state_path: {tmp_path}/state.json", cfg_path.read_text(encoding="utf-8")
+    )
+    assert moved == 1
+    copy = tmp_path / "config.yml"
+    copy.write_text(text, encoding="utf-8")
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": "quickstart-token-0123456789abcdef"}
+    runtime = Runtime.build(copy, env)
+    assert not runtime.notifiers
+    assert TestClient(create_app(runtime, env)).get("/healthz").status_code == 200
+
+    document = load_document(cfg_path)
+    for notifier in document["notifiers"]:
+        notifier["enabled"] = True
+    document.update(_uncommented_routes(cfg_path))
+    enabled_cfg = config_from_document(document, cfg_path, _dummy_env(cfg_path))
+    assert [n["id"] for n in enabled_cfg.notifiers] == [n["id"] for n in document["notifiers"]]
+    assert enabled_cfg.routes

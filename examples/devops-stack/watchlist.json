@@ -1,0 +1,87 @@
+{
+  "schema": "security-watchlist.v1",
+  "debian_source_packages": [
+    "ca-certificates",
+    "containerd",
+    "curl",
+    "docker.io",
+    "linux",
+    "nginx",
+    "openssh",
+    "openssl",
+    "postgresql*",
+    "redis",
+    "runc",
+    "systemd",
+    "traefik",
+    "valkey"
+  ],
+  "excluded_products": [],
+  "products": [
+    {
+      "id": "linux",
+      "aliases": ["linux kernel"],
+      "domains": ["kernel.org", "debian.org"]
+    },
+    {
+      "id": "openssh",
+      "aliases": ["sshd"],
+      "domains": ["openssh.com"]
+    },
+    {
+      "id": "openssl",
+      "aliases": ["libssl"],
+      "domains": ["openssl.org"]
+    },
+    {
+      "id": "systemd",
+      "aliases": ["journald"],
+      "domains": ["systemd.io"]
+    },
+    {
+      "id": "docker",
+      "aliases": ["moby", "docker engine", "containerd", "runc"],
+      "domains": ["docker.com", "containerd.io"]
+    },
+    {
+      "id": "kubernetes",
+      "aliases": ["k8s", "kubelet", "kube-apiserver"],
+      "domains": ["kubernetes.io"]
+    },
+    {
+      "id": "traefik",
+      "aliases": ["traefik proxy"],
+      "domains": ["traefik.io"]
+    },
+    {
+      "id": "nginx",
+      "aliases": ["nginx open source"],
+      "domains": ["nginx.org"]
+    },
+    {
+      "id": "postgresql",
+      "aliases": ["postgres"],
+      "domains": ["postgresql.org"]
+    },
+    {
+      "id": "redis",
+      "aliases": ["valkey"],
+      "domains": ["redis.io", "valkey.io"]
+    },
+    {
+      "id": "terraform",
+      "aliases": ["opentofu"],
+      "domains": ["terraform.io", "opentofu.org"]
+    },
+    {
+      "id": "gitlab",
+      "aliases": ["gitlab-ce", "gitlab-ee"],
+      "domains": ["gitlab.com"]
+    },
+    {
+      "id": "forgejo",
+      "aliases": ["gitea"],
+      "domains": ["forgejo.org", "gitea.com"]
+    }
+  ]
+}
