@@ -1,0 +1,80 @@
+{
+  "schema": "security-watchlist.v1",
+  "debian_source_packages": [
+    "ca-certificates",
+    "composer",
+    "curl",
+    "icu",
+    "libxml2",
+    "linux",
+    "mariadb",
+    "mysql-8.0",
+    "nginx",
+    "openssh",
+    "openssl",
+    "php8.*",
+    "rabbitmq-server",
+    "redis",
+    "valkey",
+    "varnish",
+    "zlib"
+  ],
+  "excluded_products": [],
+  "products": [
+    {
+      "id": "magento",
+      "aliases": ["magento 2", "magento open source"],
+      "domains": ["magento.com", "experienceleague.adobe.com"]
+    },
+    {
+      "id": "adobe-commerce",
+      "aliases": ["adobe commerce", "apsb"],
+      "domains": ["helpx.adobe.com"]
+    },
+    {
+      "id": "php",
+      "aliases": ["php-fpm", "php 8"],
+      "domains": ["php.net"]
+    },
+    {
+      "id": "composer",
+      "aliases": ["getcomposer"],
+      "domains": ["getcomposer.org"]
+    },
+    {
+      "id": "nginx",
+      "aliases": ["nginx open source"],
+      "domains": ["nginx.org"]
+    },
+    {
+      "id": "varnish",
+      "aliases": ["varnish cache"],
+      "domains": ["varnish-cache.org"]
+    },
+    {
+      "id": "opensearch",
+      "aliases": ["elasticsearch", "elastic"],
+      "domains": ["opensearch.org", "elastic.co"]
+    },
+    {
+      "id": "redis",
+      "aliases": ["valkey"],
+      "domains": ["redis.io", "valkey.io"]
+    },
+    {
+      "id": "mariadb",
+      "aliases": ["mysql"],
+      "domains": ["mariadb.org", "mysql.com"]
+    },
+    {
+      "id": "rabbitmq",
+      "aliases": ["rabbitmq-server"],
+      "domains": ["rabbitmq.com"]
+    },
+    {
+      "id": "linux-edge",
+      "aliases": ["linux kernel", "openssl", "openssh", "curl"],
+      "domains": ["debian.org", "openssl.org", "openssh.com"]
+    }
+  ]
+}
