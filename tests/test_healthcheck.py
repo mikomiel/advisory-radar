@@ -4,9 +4,10 @@ The command exists because an inline ``python -c`` probe could not be written th
 Quadlet generator dropped the closing quote of the one in the unit, so the container was unhealthy for good. These
 tests run it against a real socket, because a stubbed transport would not notice a proxy, a timeout or a wrong path.
 
-The probe reads one number, ``web.port``, from the YAML file alone. It does not expand a reference, open a ``*_FILE``
-file, merge the settings overlay or validate any other setting: the service does all of that when it starts, and a
-probe that repeats it only reports a running service as unhealthy.
+The probe reads one number, ``web.port``, from the YAML file alone, expanding only ``${NAME}`` or
+``${NAME:-default}`` on that value from ``os.environ``. It opens no ``*_FILE`` file, merges no settings overlay,
+and validates no other setting: the service does all of that when it starts, and a probe that repeats it only
+reports a running service as unhealthy.
 """
 
 from __future__ import annotations
@@ -222,6 +223,7 @@ def write_web(directory: Path, web: str) -> Path:
         "web:\n  host: 127.0.0.1\n",
         "web:\n  port: 1\n",
         "web:\n  port: 9090\n",
+        "web:\n  port: '8080'\n",
         "web:\n  port: 65535\n",
     ],
 )
@@ -241,7 +243,8 @@ def test_the_port_the_probe_asks_is_the_port_the_service_binds(tmp_path, web):
         "web:\n  port: 0\n",
         "web:\n  port: 65536\n",
         "web:\n  port: -1\n",
-        "web:\n  port: '8080'\n",
+        "web:\n  port: true\n",
+        "web:\n  port: false\n",
         "web:\n  port: 8080.5\n",
         "web:\n  port:\n",
         "web: 3\n",
@@ -256,13 +259,62 @@ def test_a_web_block_the_service_would_refuse_is_refused_by_the_probe_too(tmp_pa
         cli._web_port(path)
 
 
-def test_a_port_written_as_a_reference_is_refused_without_being_expanded(tmp_path):
-    """An expansion is always a string, which the validator refuses as a port: the probe never has to expand one."""
-    path = write_web(tmp_path, "web:\n  port: ${WEB_PORT}\n")
-    with pytest.raises(ConfigError):
-        load_config(path, {"WEB_PORT": "8080"})
-    with pytest.raises(ConfigError, match=r"web\.port"):
+def test_a_port_written_as_a_reference_expands_without_touching_unrelated_env(tmp_path, monkeypatch):
+    """``web.port`` expands ``${NAME}`` and ``${NAME:-default}`` from ``os.environ`` and ignores other variables."""
+    path = write_config(
+        tmp_path,
+        8080,
+        notifiers="notifiers:\n  - id: hook\n    type: webhook\n    url: ${UNRELATED_SECRET}\n",
+    )
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("port: 8080", "port: '${PORT:-8080}'"),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("PORT", raising=False)
+    monkeypatch.delenv("UNRELATED_SECRET", raising=False)
+    assert cli._web_port(path) == 8080
+    assert load_config(path, {"UNRELATED_SECRET": "https://hooks.example.com/ok"}).web_port == 8080
+
+    monkeypatch.setenv("PORT", "")
+    assert cli._web_port(path) == 8080
+    assert load_config(path, {"PORT": "", "UNRELATED_SECRET": "https://hooks.example.com/ok"}).web_port == 8080
+
+    monkeypatch.setenv("PORT", "9090")
+    assert cli._web_port(path) == 9090
+    assert load_config(path, {"PORT": "9090", "UNRELATED_SECRET": "https://hooks.example.com/ok"}).web_port == 9090
+
+    required = write_web(tmp_path, "web:\n  port: '${PORT}'\n")
+    monkeypatch.delenv("PORT", raising=False)
+    with pytest.raises(ConfigError, match=r"\$\{PORT\} is not set"):
+        cli._web_port(required)
+    with pytest.raises(ConfigError, match=r"\$\{PORT\} is not set"):
+        load_config(required, {})
+
+    monkeypatch.setenv("PORT", "secret-bad-port")
+    with pytest.raises(ConfigError, match=r"web\.port") as caught:
+        cli._web_port(required)
+    assert "secret-bad-port" not in str(caught.value)
+    with pytest.raises(ConfigError, match=r"web\.port") as caught_load:
+        load_config(required, {"PORT": "secret-bad-port"})
+    assert "secret-bad-port" not in str(caught_load.value)
+
+
+def test_a_port_file_reference_is_refused_without_opening_a_file(tmp_path, monkeypatch):
+    secret = tmp_path / "port-file"
+    secret.write_text("9090\n", encoding="utf-8")
+    opened: list[Path] = []
+    real_read_text = Path.read_text
+
+    def recording(self: Path, *args: object, **kwargs: object) -> str:
+        opened.append(self)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", recording)
+    monkeypatch.setenv("PORT_FILE", str(secret))
+    path = write_web(tmp_path, "web:\n  port: '${PORT_FILE}'\n")
+    with pytest.raises(ConfigError, match="_FILE references are not supported"):
         cli._web_port(path)
+    assert secret not in opened
 
 
 def test_the_overlay_cannot_carry_the_web_binding_so_the_yaml_is_the_only_place_to_look(tmp_path):

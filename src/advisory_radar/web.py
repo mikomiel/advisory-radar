@@ -5138,9 +5138,9 @@ def create_app(
             if kev in ("true", "false"):
                 match["kev"] = kev == "true"
             elif kev:
-                # Anything else is kept as typed so the merged validator refuses it with
-                # ``routes[1]: match.kev must be true or false`` and nothing is written. Dropping it, as the
-                # form used to, would silently broaden the rule to every message.
+                # Anything else is kept as typed so the merged validator (``_bool_option``) either accepts a
+                # documented boolean spelling or refuses it with ``routes[1]: match.kev must be true or false``
+                # and nothing is written. Dropping it, as the form used to, would silently broaden the rule.
                 match["kev"] = kev
             selected = [value for value in form.get(f"{prefix}:notifiers", []) if value]
             if not match and not selected:

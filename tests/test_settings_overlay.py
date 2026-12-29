@@ -1492,3 +1492,297 @@ def test_a_yaml_notifier_secret_survives_an_overlay_notifier_save(tmp_path):
     # A reference the overlay states itself wins over the file's, exactly as every other overlay value does.
     own = {"notifiers": [{"id": "hook", "type": "webhook", "url": "${HOOK}", "secret": "${OTHER}"}]}
     assert load_config(path, {**environment, "OTHER": "other"}, settings=own).notifiers[0]["secret"] == "other"
+
+
+# --- ${NAME:-default} expansion and typed environment variables (#181) -------------------------
+
+
+def test_env_default_semantics_cover_unset_empty_set_and_empty_default(tmp_path):
+    from advisory_radar.settings import is_reference
+
+    document = {
+        "nvd_api_key": "${NVD_API_KEY:-}",
+        "sources": [
+            {"id": "feed", "type": "rss", "url": "https://feeds.example.com/${FEED_PATH:-default:-MY_FILE}"},
+        ],
+    }
+    path = write_config(tmp_path, document)
+
+    # Unset uses default (including empty default and defaults containing ':-' or ending in '_FILE').
+    unset_cfg = load_config(path, {})
+    assert unset_cfg.nvd_api_key == ""
+    assert unset_cfg.sources[0]["url"] == "https://feeds.example.com/default:-MY_FILE"
+    assert unset_cfg.secret_names == ("FEED_PATH", "NVD_API_KEY")
+    assert unset_cfg.secret_values == ()
+
+    # Empty string behaves as unset (POSIX/Compose ':-' semantics) and never adds default to RedactFilter.
+    empty_cfg = load_config(path, {"NVD_API_KEY": "", "FEED_PATH": ""})
+    assert empty_cfg.nvd_api_key == ""
+    assert empty_cfg.sources[0]["url"] == "https://feeds.example.com/default:-MY_FILE"
+    assert empty_cfg.secret_values == ()
+
+    # Non-empty env value overrides default and is captured for RedactFilter.
+    set_cfg = load_config(path, {"NVD_API_KEY": "real-nvd-key", "FEED_PATH": "real-feed-path"})
+    assert set_cfg.nvd_api_key == "real-nvd-key"
+    assert set_cfg.sources[0]["url"] == "https://feeds.example.com/real-feed-path"
+    assert set(set_cfg.secret_values) == {"real-nvd-key", "real-feed-path"}
+    assert "default:-MY_FILE" not in set_cfg.secret_values
+
+    # settings.json secret fields stay strict: defaults are never accepted.
+    assert is_reference("${HOOK}") is True
+    assert is_reference("${HOOK_FILE}") is True
+    assert is_reference("${HOOK:-literal}") is False
+    assert is_reference("${HOOK:-}") is False
+    overlay_path = settings_path(tmp_path / "state.json")
+    for ref in ("${HOOK:-literal}", "${HOOK:-}"):
+        with pytest.raises(ConfigError, match="reference"):
+            save_settings(
+                overlay_path,
+                {"notifiers": [{"id": "hook", "type": "webhook", "url": ref}]},
+                now=NOW,
+            )
+    assert not overlay_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("expr", "env", "match"),
+    [
+        ("${OUTER:-${INNER}}", {}, r"nested \$\{\.\.\.\}"),
+        ("${OUTER:-${INNER}}", {"OUTER": "set-value"}, r"nested \$\{\.\.\.\}"),
+        ("${OUTER:-prefix${INNER}suffix}", {}, r"nested \$\{\.\.\.\}"),
+        ("${TOK_FILE:-fallback}", {}, r"_FILE references do not support defaults"),
+        ("${TOK_FILE:-fallback}", {"TOK_FILE": "set-value"}, r"_FILE references do not support defaults"),
+    ],
+)
+def test_env_default_rejects_nested_and_file_defaults(tmp_path, expr, env, match):
+    path = write_config(tmp_path, {"nvd_api_key": expr})
+    with pytest.raises(ConfigError, match=match):
+        load_config(path, env)
+
+
+def test_env_default_registers_reference_names_for_overlay_and_credentials(tmp_path):
+    assert config._reference_names("${FOO:-bar}") == {"FOO"}
+    assert config._reference_names("${FOO:-}") == {"FOO"}
+    assert config._reference_names(["${A:-x}", {"k": "${B_FILE:-y}"}]) == {"A", "B"}
+
+    path = write_config(tmp_path, {"overlay_references": ["ALLOWED"]})
+    with pytest.raises(ConfigError, match="SECRET_VAR") as caught:
+        load_config(
+            path,
+            {"SECRET_VAR": "never-echo-me"},
+            settings={"hidden_source_hosts": ["${SECRET_VAR:-fallback.example}"]},
+        )
+    assert "never-echo-me" not in str(caught.value)
+
+    # Credential id guard still sees variable names wrapped in ${NAME:-default}.
+    cred_path = write_config(
+        tmp_path,
+        {
+            "storage": "postgresql://radar:${DB_PASSWORD:-fallback}@db.example/radar",
+            "sources": [{"id": "feed-${DB_PASSWORD}", "type": "rss", "url": "https://feeds.example.com/x.xml"}],
+        },
+        name="cred.yml",
+    )
+    with pytest.raises(ConfigError, match="variable that supplies a credential"):
+        load_config(cred_path, {"DB_PASSWORD": "pw"})
+
+
+def test_redact_filter_does_not_redact_literal_env_default(tmp_path, caplog):
+    path = write_config(tmp_path, {"nvd_api_key": "${NVD_API_KEY:-public-default-marker}"})
+    cfg = load_config(path, {})
+    assert "public-default-marker" not in cfg.secret_values
+    redactor = pipeline.attach_redaction(config.secret_values(cfg))
+    try:
+        with caplog.at_level(logging.INFO, logger="advisory_radar"):
+            LOG.info("value %s", "public-default-marker")
+    finally:
+        LOG.removeFilter(redactor)
+    assert "public-default-marker" in caplog.text
+
+
+def test_disabled_plugins_with_env_default_skip_credential_expansion(tmp_path):
+    document = {
+        "sources": [
+            {
+                "id": "opt-feed-${TENANT:-acme}",
+                "type": "freshrss",
+                "enabled": "${ENABLE_FEED:-false}",
+                "url": "https://freshrss.example.com",
+                "token": "${MISSING_FEED_TOKEN}",
+            },
+            {
+                "id": "unknown-feed-${UNSET_TENANT}",
+                "type": "rss",
+                "enabled": "${ENABLE_FEED:-false}",
+                "url": "${MISSING_FEED_URL}",
+            },
+        ],
+        "notifiers": [
+            {
+                "id": "opt-hook",
+                "type": "discord_webhook",
+                "enabled": "${ENABLE_HOOK:-false}",
+                "url": "${MISSING_HOOK_URL}",
+            }
+        ],
+    }
+    path = write_config(tmp_path, document)
+
+    disabled = load_config(path, {})
+    assert disabled.sources == ()
+    assert disabled.notifiers == ()
+    assert "opt-feed-acme" in disabled.declared_source_ids
+    assert disabled.declared_source_ids_complete is False
+
+    empty_env = load_config(path, {"ENABLE_FEED": "", "ENABLE_HOOK": ""})
+    assert empty_env.sources == ()
+    assert empty_env.notifiers == ()
+
+    # Enabling expands credentials and keeps declared_source_ids_complete consistent.
+    only_first = write_config(tmp_path, {"sources": [document["sources"][0]], "notifiers": document["notifiers"]})
+    enabled = load_config(
+        only_first,
+        {
+            "ENABLE_FEED": "yes",
+            "ENABLE_HOOK": "1",
+            "MISSING_FEED_TOKEN": "feed-token-value",
+            "MISSING_HOOK_URL": "https://hooks.example.com/ok",
+        },
+    )
+    assert [source["id"] for source in enabled.sources] == ["opt-feed-acme"]
+    assert [notifier["id"] for notifier in enabled.notifiers] == ["opt-hook"]
+    assert enabled.declared_source_ids_complete is True
+    assert "yes" not in enabled.secret_values
+    assert "1" not in enabled.secret_values
+
+    with pytest.raises(ConfigError, match=r"opt-feed-\$\{TENANT:-acme\}: enabled must be true or false") as caught:
+        load_config(only_first, {"ENABLE_FEED": "secret-bad-bool"})
+    assert "secret-bad-bool" not in str(caught.value)
+
+    # State-only lenient load skips unresolved plugin enabled refs instead of blocking recovery.
+    lenient_path = write_config(
+        tmp_path,
+        {
+            "sources": [
+                {
+                    "id": "no-default",
+                    "type": "rss",
+                    "enabled": "${NO_DEFAULT_ENABLE}",
+                    "url": "${MISSING_FEED_URL}",
+                }
+            ]
+        },
+        name="lenient.yml",
+    )
+    lenient_cfg = load_config(lenient_path, {}, lenient=True)
+    assert lenient_cfg.sources == ()
+    assert "no-default" in lenient_cfg.declared_source_ids
+    with pytest.raises(ConfigError, match=r"\$\{NO_DEFAULT_ENABLE\} is not set"):
+        load_config(lenient_path, {}, lenient=False)
+
+
+def test_typed_config_fields_accept_env_strings_and_reject_invalid_values_silently(tmp_path):
+    document = {
+        "web": {"port": "${WEB_PORT:-8080}"},
+        "inventory": {"max_age_days": "${MAX_AGE:-30}"},
+        "thresholds": {
+            "critical_cvss": "${CRIT_CVSS:-9.0}",
+            "critical_epss": "${CRIT_EPSS:-0.10}",
+            "suppress_below_cvss": "${SUPPRESS_CVSS:-4.0}",
+        },
+        "sources": [
+            {
+                "id": "feed",
+                "type": "rss",
+                "url": "https://feeds.example.com/x.xml",
+                "thresholds": {"critical_cvss": "${SRC_CRIT:-7.5}"},
+            }
+        ],
+        "notifiers": [{"id": "ops", "type": "log"}],
+        "routes": [
+            {
+                "match": {
+                    "min_cvss": "${MIN_CVSS:-8.5}",
+                    "epss_gte": "${MIN_EPSS:-0.25}",
+                    "kev": "${KEV_ONLY:-true}",
+                },
+                "notifiers": ["ops"],
+            }
+        ],
+    }
+    path = write_config(tmp_path, document)
+    cfg = load_config(path, {})
+    assert cfg.web_port == 8080
+    assert cfg.inventory_max_age_days == 30
+    assert cfg.thresholds == config.Thresholds(9.0, 0.10, 4.0)
+    assert cfg.source_thresholds["feed"] == config.Thresholds(7.5, 0.10, 4.0)
+    assert cfg.routes[0]["match"] == {"min_cvss": 8.5, "epss_gte": 0.25, "kev": True}
+
+    override = load_config(
+        path,
+        {
+            "WEB_PORT": "9091",
+            "MAX_AGE": "7",
+            "CRIT_CVSS": "8.0",
+            "CRIT_EPSS": "0.2",
+            "SUPPRESS_CVSS": "3.0",
+            "SRC_CRIT": "6.5",
+            "MIN_CVSS": "9.5",
+            "MIN_EPSS": "0.5",
+            "KEV_ONLY": "no",
+        },
+    )
+    assert override.web_port == 9091
+    assert override.inventory_max_age_days == 7
+    assert override.thresholds == config.Thresholds(8.0, 0.2, 3.0)
+    assert override.source_thresholds["feed"] == config.Thresholds(6.5, 0.2, 3.0)
+    assert override.routes[0]["match"] == {"min_cvss": 9.5, "epss_gte": 0.5, "kev": False}
+
+    # Booleans and oversized/non-numeric strings fail cleanly without echoing expanded values.
+    for bad_port in (True, False, "0", "65536", "-1", "9" * 5000, "secret-bad-port"):
+        port_path = write_config(tmp_path, {"web": {"port": bad_port}}, name="port.yml")
+        with pytest.raises(ConfigError, match=r"web\.port must be an integer in 1\.\.65535") as caught:
+            load_config(port_path, {})
+        if isinstance(bad_port, str) and len(bad_port) > 1:
+            assert bad_port not in str(caught.value)
+
+    for bad_age in (True, False, "0", "3651", "secret-bad-age"):
+        age_path = write_config(tmp_path, {"inventory": {"max_age_days": bad_age}}, name="age.yml")
+        with pytest.raises(ConfigError, match=r"inventory\.max_age_days must be an integer in 1\.\.3650") as caught:
+            load_config(age_path, {})
+        if isinstance(bad_age, str) and len(bad_age) > 1:
+            assert bad_age not in str(caught.value)
+
+    for bad_num in ("nan", "inf", "-inf", "secret-bad-num", True):
+        num_path = write_config(tmp_path, {"thresholds": {"critical_cvss": bad_num}}, name="num.yml")
+        with pytest.raises(ConfigError, match=r"thresholds\.critical_cvss must be a number") as caught:
+            load_config(num_path, {})
+        if isinstance(bad_num, str):
+            assert bad_num not in str(caught.value)
+
+    secret_route = write_config(
+        tmp_path,
+        {
+            "notifiers": [{"id": "ops", "type": "log"}],
+            "routes": [{"match": {"min_cvss": "${SECRET_NUM}"}, "notifiers": ["ops"]}],
+        },
+        name="route.yml",
+    )
+    with pytest.raises(ConfigError, match=r"routes\[1\]: match\.min_cvss must be a number") as caught:
+        load_config(secret_route, {"SECRET_NUM": "secret-bad-cvss"})
+    assert "secret-bad-cvss" not in str(caught.value)
+
+    kev_cases = (("true", True), ("yes", True), ("1", True), ("false", False), ("no", False), ("0", False))
+    for kev_word, expected in kev_cases:
+        kev_path = write_config(
+            tmp_path,
+            {
+                "notifiers": [{"id": "ops", "type": "log"}],
+                "routes": [{"match": {"kev": "${KEV_FLAG}"}, "notifiers": ["ops"]}],
+            },
+            name="kev.yml",
+        )
+        assert load_config(kev_path, {"KEV_FLAG": kev_word}).routes[0]["match"]["kev"] is expected
+    with pytest.raises(ConfigError, match=r"routes\[1\]: match\.kev must be true or false") as caught:
+        load_config(kev_path, {"KEV_FLAG": "secret-bad-kev"})
+    assert "secret-bad-kev" not in str(caught.value)

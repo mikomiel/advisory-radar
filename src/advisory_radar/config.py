@@ -1,7 +1,8 @@
 """Configuration: one YAML file plus environment expansion, validated into dataclasses.
 
 Secrets are never written to the config file: a string ``${NAME}`` is replaced
-from the process environment, and a ``${NAME_FILE}`` reference reads the secret from
+from the process environment, ``${NAME:-default}`` falls back to ``default`` when
+``NAME`` is unset or empty, and a ``${NAME_FILE}`` reference reads the secret from
 the file the ``NAME_FILE`` environment variable names (Docker/Podman secrets
 pattern). Unknown keys are refused, so a typo fails at startup instead of silently
 doing nothing.
@@ -29,7 +30,7 @@ from .routing import MATCH_KEYS, SEVERITY_TAGS
 from .storage import Store, store_for
 from .watchlist import WATCHLIST_NAME
 
-_ENV_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?:_FILE)?\}")
+_ENV_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?::-([^}]*))?\}")
 
 
 class ConfigError(ValueError):
@@ -130,13 +131,34 @@ def forwarded_allow_ips(env: Mapping[str, str]) -> list[str]:
     return entries or list(DEFAULT_FORWARDED_ALLOW_IPS)
 
 
-def _expand(value: object, env: dict[str, str], resolved: list[str] | None = None, *, lenient: bool = False) -> object:
+def _expand(
+    value: object,
+    env: Mapping[str, str],
+    resolved: list[str] | None = None,
+    *,
+    lenient: bool = False,
+    allow_file: bool = True,
+) -> object:
     if isinstance(value, str):
 
         def replace(match: re.Match[str]) -> str:
             name = match.group(1)
-            file_mode = match.group(0).endswith("_FILE}")
+            default = match.group(2)
+            if default is not None:
+                if "${" in default:
+                    raise ConfigError(f"${{{name}:-...}}: nested ${{...}} references are not supported")
+                if name.endswith("_FILE"):
+                    raise ConfigError(f"${{{name}:-...}}: _FILE references do not support defaults")
+                value_from_env = env.get(name, "")
+                if value_from_env != "":
+                    if resolved is not None:
+                        resolved.append(value_from_env)
+                    return value_from_env
+                return default
+            file_mode = name.endswith("_FILE")
             if file_mode:
+                if not allow_file:
+                    raise ConfigError(f"{match.group(0)}: _FILE references are not supported here")
                 # ``name`` already ends in ``_FILE`` (the group is greedy), so the reference is named as written.
                 try:
                     contents = read_secret_file(env.get(name + "_FILE") or env.get(name), match.group(0))
@@ -157,9 +179,11 @@ def _expand(value: object, env: dict[str, str], resolved: list[str] | None = Non
 
         return _ENV_RE.sub(replace, value)
     if isinstance(value, list):
-        return [_expand(item, env, resolved, lenient=lenient) for item in value]
+        return [_expand(item, env, resolved, lenient=lenient, allow_file=allow_file) for item in value]
     if isinstance(value, dict):
-        return {key: _expand(item, env, resolved, lenient=lenient) for key, item in value.items()}
+        return {
+            key: _expand(item, env, resolved, lenient=lenient, allow_file=allow_file) for key, item in value.items()
+        }
     return value
 
 
@@ -222,14 +246,28 @@ DEFAULT_THRESHOLDS = Thresholds()
 
 
 def _threshold_number(raw: object, where: str) -> float:
-    """One number from the ``thresholds`` block; the value itself never reaches the message.
+    """One number from a threshold or numeric route predicate; the value itself never reaches the message.
 
     A block can be written with a ``${NAME}`` reference, which expands to a string of unknown content, and these
     messages are logged before any redaction exists.
     """
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+    if isinstance(raw, bool):
         raise ConfigError(f"{where} must be a number")
-    return float(raw)
+    if isinstance(raw, (int, float)):
+        try:
+            number = float(raw)
+        except OverflowError:
+            raise ConfigError(f"{where} must be a number") from None
+    elif isinstance(raw, str):
+        try:
+            number = float(raw.strip())
+        except ValueError:
+            raise ConfigError(f"{where} must be a number") from None
+    else:
+        raise ConfigError(f"{where} must be a number")
+    if not math.isfinite(number):
+        raise ConfigError(f"{where} must be a number")
+    return number
 
 
 def _thresholds(raw: object, *, base: Thresholds = DEFAULT_THRESHOLDS, context: str = "") -> Thresholds:
@@ -431,7 +469,7 @@ def _reference_names(value: object) -> set[str]:
     inside one, so a shape the scanner skipped would still supply the value an id borrows.
     """
     if isinstance(value, str):
-        return {_base_name(name) for name in _ENV_RE.findall(value)}
+        return {_base_name(match.group(1)) for match in _ENV_RE.finditer(value)}
     if isinstance(value, list):
         return set().union(*(_reference_names(item) for item in value)) if value else set()
     if isinstance(value, dict):
@@ -603,11 +641,7 @@ def _inventory_options(value: object, config_path: Path, state_path: Path) -> tu
         return None, INVENTORY_MAX_AGE_DAYS
     _require(isinstance(value, dict), "inventory must be a mapping")
     _require(not set(value) - _INVENTORY_KEYS, f"unknown inventory keys {sorted(set(value) - _INVENTORY_KEYS)}")
-    age = value.get("max_age_days", INVENTORY_MAX_AGE_DAYS)
-    _require(
-        isinstance(age, int) and not isinstance(age, bool) and 1 <= age <= 3650,
-        "inventory.max_age_days must be an integer in 1..3650",
-    )
+    age = _int_option(value.get("max_age_days", INVENTORY_MAX_AGE_DAYS), "inventory.max_age_days", 1, 3650)
     raw = value.get("dir")
     if raw is None:
         return None, age
@@ -647,6 +681,29 @@ def _bool_option(value: object, name: str) -> bool:
     # No value in the message: an environment- or file-expanded option can hold a secret, and the CLI logs
     # configuration errors before the redaction filter is installed.
     raise ConfigError(f"{name} must be true or false")
+
+
+def _int_option(value: object, name: str, low: int, high: int) -> int:
+    """An integer option within ``low..high``: a real int (not a bool) or an unsigned digit string.
+
+    No value reaches the message: an environment-expanded option can hold a secret, and the CLI logs
+    configuration errors before the redaction filter is installed.
+    """
+    message = f"{name} must be an integer in {low}..{high}"
+    if isinstance(value, bool):
+        raise ConfigError(message)
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, str):
+        text = value.strip()
+        _require(re.fullmatch(r"\d+", text) is not None, message)
+        digits = text.lstrip("0") or "0"
+        _require(high >= 0 and len(digits) <= len(str(high)), message)
+        parsed = int(digits)
+    else:
+        raise ConfigError(message)
+    _require(low <= parsed <= high, message)
+    return parsed
 
 
 def _require(condition: bool, message: str) -> None:
@@ -891,8 +948,7 @@ def _routing(document: dict, notifiers: list[dict], *, strict: bool = True) -> t
                 _require(0 < number <= high, f"{position} must be above 0 and at most {high:g}")
                 validated[key] = number
             elif key == "kev":
-                _require(isinstance(value, bool), f"{position} must be true or false")
-                validated[key] = value
+                validated[key] = _bool_option(value, position)
             else:
                 _require(isinstance(value, str) and bool(value), f"{position} must be a non-empty string")
                 if key == "tag":
@@ -986,7 +1042,14 @@ def config_from_document(
         )
         extra = set(entry) - (_SOURCE_KEYS if entry in sources else _NOTIFIER_KEYS)
         _require(not extra, f"{entry['id']}: unknown keys {sorted(extra)}")
-        _require(isinstance(entry.get("enabled", True), bool), f"{entry['id']}: enabled must be a bool")
+        if "enabled" in entry:
+            raw_enabled = entry["enabled"]
+            if isinstance(raw_enabled, str):
+                raw_enabled = _expand(raw_enabled, env, lenient=lenient)
+            if lenient and isinstance(raw_enabled, str) and _ENV_RE.search(raw_enabled):
+                entry["enabled"] = False
+            else:
+                entry["enabled"] = _bool_option(raw_enabled, f"{entry['id']}: enabled")
     for entry in notifiers:
         # A notifier type is a name, never a reference. The type picks the keys that say where a credential is
         # sent (``CREDENTIAL_DESTINATION_KEYS``) and the overlay merge looks them up before ``_expand`` runs, so
@@ -1019,7 +1082,7 @@ def config_from_document(
         for key in ("sources", "notifiers")
     }
     document.update(enabled)
-    secret_names = tuple(sorted(set(_ENV_RE.findall(yaml.safe_dump(document)))))
+    secret_names = tuple(sorted({match.group(1) for match in _ENV_RE.finditer(yaml.safe_dump(document))}))
     resolved: list[str] = []
     document = _expand(document, env, resolved, lenient=lenient)
     document.pop("secret_names_source", None)
@@ -1091,8 +1154,7 @@ def config_from_document(
         f"unknown web keys {sorted(set(web) - {'host', 'port'})}",
     )
     web_host = str(web.get("host", "0.0.0.0"))
-    web_port = web.get("port", 8080)
-    _require(isinstance(web_port, int) and 1 <= web_port <= 65535, "web.port must be an integer in 1..65535")
+    web_port = _int_option(web.get("port", 8080), "web.port", 1, 65535)
     state_path = Path(document.get("state_path", "data/state.json"))
     _require(
         state_path.name != "kev.json",
@@ -1170,7 +1232,7 @@ def config_from_document(
         routes=routes,
         default_notifiers=default_notifiers,
         web_host=web_host,
-        web_port=int(web_port),
+        web_port=web_port,
         overlay_references=overlay_references,
         raw=document,
         secret_names=secret_names,

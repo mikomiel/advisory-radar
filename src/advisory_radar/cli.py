@@ -18,7 +18,7 @@ import yaml
 
 from . import core, messages, pipeline
 from .catalogue import SOURCE_SPECS
-from .config import Config, ConfigError, forwarded_allow_ips, load_config, secret_values
+from .config import Config, ConfigError, _expand, _int_option, forwarded_allow_ips, load_config, secret_values
 from .http import Http, urllib_http
 from .runtime import Runtime, read_config
 from .state import LockBusy, SourceError
@@ -122,18 +122,20 @@ def _list_sources() -> int:
 
 
 def _web_port(config_path: Path) -> int:
-    """The port the web UI binds, read from the YAML file and nothing else.
+    """The port the web UI binds, read from the YAML file and ``web.port`` env expansion alone.
 
-    The probe needs this one number, so it takes nothing more from the configuration: no ``${NAME}`` is expanded,
-    no ``*_FILE`` file is opened, the settings overlay is not merged and no other key is validated. The service
-    does all of that when it starts, and a probe that repeated it would report a running service as unhealthy for
-    a setting the probe never uses. Two facts keep this complete: the overlay cannot carry ``web`` (``web.host``
-    and ``web.port`` are bound when the process starts), and a port written as a ``${NAME}`` expands to a string,
-    which the validator refuses, so there is none to expand. The rule for the value is ``config_from_document``'s;
-    ``tests/test_healthcheck.py`` holds the two together.
+    The probe needs this one number, so it takes nothing more from the configuration: ``${NAME}`` and
+    ``${NAME:-default}`` are expanded on ``web.port`` only (from ``os.environ``), no ``*_FILE`` file is opened,
+    the settings overlay is not merged and no other key is validated. The service does all of that when it starts,
+    and a probe that repeated it would report a running service as unhealthy for a setting the probe never uses.
+    The overlay cannot carry ``web`` (``web.host`` and ``web.port`` are bound when the process starts), and the
+    value rule is ``config_from_document``'s (:func:`_int_option`); ``tests/test_healthcheck.py`` holds the two
+    together.
 
     Raises ``ConfigError``, with a message of one line, when the file cannot be read or holds no usable port.
     """
+    import os
+
     try:
         document = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
@@ -145,9 +147,9 @@ def _web_port(config_path: Path) -> int:
     if not isinstance(web, dict):
         raise ConfigError("web must be a mapping")
     port = web.get("port", DEFAULT_WEB_PORT)
-    if not (isinstance(port, int) and 1 <= port <= 65535):
-        raise ConfigError("web.port must be an integer in 1..65535")
-    return int(port)
+    if isinstance(port, str):
+        port = _expand(port, os.environ, allow_file=False)
+    return _int_option(port, "web.port", 1, 65535)
 
 
 def _healthcheck(config_path: Path) -> int:

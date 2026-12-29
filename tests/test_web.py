@@ -1834,7 +1834,7 @@ def test_a_kev_value_that_is_not_a_boolean_is_refused(tmp_path):
             "csrf": csrf,
             "fingerprint": fingerprint,
             "route:1:tag": "critical",
-            "route:1:kev": "yes",
+            "route:1:kev": "maybe",
             "route:1:notifiers": ["phone"],
         },
         follow_redirects=False,
