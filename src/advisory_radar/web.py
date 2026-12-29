@@ -672,6 +672,20 @@ def _queue_time(entry: Mapping) -> int:
     return 0
 
 
+def _pending_oldest_age(pending: object, now: int, quiet_hours: delivery.QuietHours | None) -> int:
+    """Seconds the oldest sendable pending message has waited; 0 when none waits or none has a queue time."""
+    if not isinstance(pending, list):
+        return 0
+    oldest = 0
+    for entry in pending:
+        if not isinstance(entry, dict) or delivery.is_held(now, entry, quiet_hours):
+            continue
+        queued = _queue_time(entry)
+        if queued:
+            oldest = max(oldest, now - queued)
+    return oldest
+
+
 def _age_text(seconds: int) -> str:
     """A duration as the largest whole unit the age needs; a negative age reads as zero."""
     seconds = max(0, seconds)
@@ -6476,10 +6490,17 @@ def create_app(
         raw_runs = state.get("runs")
         runs = raw_runs if isinstance(raw_runs, list) else []
         last = runs[-1] if runs and isinstance(runs[-1], dict) else {}
-        ok, _ = readiness(runtime.cfg, state, int(clock()))
-        coverage = enrichment.coverage(state.get("watch"), int(clock()))
+        now = int(clock())
+        ok, _ = readiness(runtime.cfg, state, now)
+        coverage = enrichment.coverage(state.get("watch"), now)
         gauges = [
             ("pending", "Pending messages awaiting delivery", "gauge", _length(state.get("pending"))),
+            (
+                "pending_oldest_age_seconds",
+                "Seconds the oldest pending message not held by quiet hours has waited (0 when none is sendable)",
+                "gauge",
+                _pending_oldest_age(state.get("pending"), now, runtime.cfg.quiet_hours),
+            ),
             ("parked", "Parked messages awaiting an operator decision", "gauge", _length(state.get("parked"))),
             ("seen_total", "Advisory identities ever seen", "counter", _length(state.get("seen"))),
             ("watch_total", "CVEs under daily re-evaluation", "gauge", _length(state.get("watch"))),

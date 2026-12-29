@@ -358,6 +358,7 @@ cannot change a verdict. Every page behind the login reads the state live.
 | Metric | Meaning |
 |---|---|
 | `advisory_radar_pending` / `_parked` | queue depth; parked messages wait for an operator decision in the UI |
+| `advisory_radar_pending_oldest_age_seconds` | seconds the oldest pending message not currently held by quiet hours has waited (`0` when none is sendable). Entries without a usable `queued_at` or `first_attempt_at` timestamp are skipped so they never produce a false age, and future timestamps clamp to `0`. Messages held by quiet hours do not raise the gauge while the window is open, and bring their full age from when they were queued once quiet hours end |
 | `advisory_radar_seen_total` / `_watch_total` / `_runs_retained` | identities seen, CVEs under re-evaluation, passes retained (run history is trimmed to 200) |
 | `advisory_radar_last_pass_timestamp_seconds` | when the last pass finished (`0` = never) |
 | `advisory_radar_last_pass_exit` / `_sent` / `_parked` / `_pending` | what the last pass did |
@@ -370,8 +371,10 @@ cannot change a verdict. Every page behind the login reads the state live.
 | `advisory_radar_source_last_success_timestamp_seconds{source}` | when that source last answered (`0` = never) |
 | `advisory_radar_source_items{source}` | entries in that source's last window |
 
-Alert on `advisory_radar_ready == 0`, `advisory_radar_parked > 0`, and — for the
-earliest signal — on `time() - advisory_radar_last_pass_timestamp_seconds`
+Alert on `advisory_radar_ready == 0`, `advisory_radar_parked > 0`,
+`advisory_radar_pending_oldest_age_seconds > 3600` for longer than two poll intervals
+(catching stopped delivery, such as no enabled notifier, even while passes stay healthy),
+and — for the earliest signal — on `time() - advisory_radar_last_pass_timestamp_seconds`
 exceeding a few poll intervals. A broken feed also fails the pass and shows up in
 `advisory_radar_last_pass_exit`, but that number says a pass failed, not which feed did:
 `advisory_radar_source_up{source}` is the per-source signal, and `/sources` shows the same
