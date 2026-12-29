@@ -8,7 +8,11 @@ waiting for anything.
 from __future__ import annotations
 
 import email.utils
+import http.client
 import json
+import logging
+import socket
+import ssl
 import time
 import urllib.error
 from pathlib import Path
@@ -637,3 +641,72 @@ def test_the_docs_name_the_budget_key_the_gauges_and_the_lock_and_shutdown_behav
         assert name in deployment
     assert "## Passes, the state lock and shutdown" in deployment
     assert "Nothing cancels a running pass" in deployment
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_reason"),
+    [
+        (
+            urllib.error.URLError(ssl.SSLCertVerificationError("raw-exc-secret cert verify")),
+            "TLS certificate verification failed",
+        ),
+        (ssl.SSLCertVerificationError("raw-exc-secret direct cert"), "TLS certificate verification failed"),
+        (urllib.error.URLError(ssl.SSLError("raw-exc-secret handshake")), "TLS handshake failed"),
+        (urllib.error.URLError(socket.gaierror(-2, "raw-exc-secret dns")), "DNS lookup failed"),
+        (urllib.error.URLError(TimeoutError("raw-exc-secret timeout")), "timed out"),
+        (urllib.error.URLError(ConnectionRefusedError("raw-exc-secret refused")), "connection refused"),
+        (http.client.BadStatusLine("raw-exc-secret status"), "malformed HTTP response"),
+        (ValueError("raw-exc-secret value"), "network error"),
+        (OSError("raw-exc-secret os"), "network error"),
+        (urllib.error.URLError("raw-exc-secret reason"), "network error"),
+    ],
+)
+def test_the_transport_logs_only_origin_and_safe_failure_category(monkeypatch, caplog, exc, expected_reason):
+    def fail(request, timeout):
+        raise exc
+
+    monkeypatch.setattr(http_module._OPENER, "open", fail)
+    url = "https://user:secret@host.example:8443/hook/path-secret?token=supersecret#frag-secret"
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        result = http_module.urllib_http("POST", url, {}, b"{}")
+    assert result == (0, {}, b"")
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == "advisory_radar"]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert message == f"http: POST https://host.example:8443 failed: {expected_reason}"
+    for leaked in ("user", "secret", "path-secret", "supersecret", "frag-secret", "raw-exc-secret", "/hook"):
+        assert leaked not in message
+
+
+def test_the_transport_handles_malformed_and_ipv6_urls_without_leaking_secrets(monkeypatch, caplog):
+    def fail_value(request, timeout):
+        raise ValueError("raw-exc-secret bad url")
+
+    def fail_refused(request, timeout):
+        raise ConnectionRefusedError("raw-exc-secret refused")
+
+    monkeypatch.setattr(http_module._OPENER, "open", fail_value)
+    bad_port_url = "https://user:secret@host.example:badport/hook/path-secret?token=supersecret"
+    unclosed_url = "https://user:secret@[unclosed/hook/path-secret?token=supersecret"
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        assert http_module.urllib_http("GET", bad_port_url, {}, None) == (0, {}, b"")
+        assert http_module.urllib_http("GET", unclosed_url, {}, None) == (0, {}, b"")
+        assert http_module.urllib_http(
+            "GET", "https://user:secret@host.example:99999/hook/path-secret?token=supersecret", {}, None
+        ) == (0, {}, b"")
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and r.name == "advisory_radar"]
+    assert messages == [
+        "http: GET <invalid url> failed: network error",
+        "http: GET <invalid url> failed: network error",
+    ]
+    for leaked in ("user", "secret", "path-secret", "supersecret", "raw-exc-secret", "/hook", "badport", "99999"):
+        assert leaked not in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(http_module._OPENER, "open", fail_refused)
+    ipv6_url = "https://user:secret@[2001:db8::1]:8443/hook/path-secret?token=supersecret"
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        assert http_module.urllib_http("GET", ipv6_url, {}, None) == (0, {}, b"")
+    assert caplog.messages == ["http: GET https://[2001:db8::1]:8443 failed: connection refused"]
+    for leaked in ("user", "secret", "path-secret", "supersecret", "raw-exc-secret", "/hook"):
+        assert leaked not in caplog.text
