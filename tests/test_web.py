@@ -809,22 +809,33 @@ def count_state_reads(monkeypatch) -> list[int]:
 
 
 def test_the_probes_share_one_read_of_the_state_inside_the_window(tmp_path, monkeypatch):
-    """Both are unauthenticated and each request used to read and parse the whole state document (W6)."""
+    """Both are unauthenticated and share one read inside ``PROBE_CACHE_SECONDS`` (W6)."""
+    from advisory_radar.storage import JsonStore
     from advisory_radar.web import PROBE_CACHE_SECONDS
 
     ticker = Ticker()
     client, _, _ = make_app_client(tmp_path, clock=1792600060, monotonic=ticker)
     reads = count_state_reads(monkeypatch)
+    tokens: list[int] = []
+    real_token = JsonStore.version_token
+
+    def counting_token(self):
+        tokens.append(1)
+        return real_token(self)
+
+    monkeypatch.setattr(JsonStore, "version_token", counting_token)
     for _ in range(3):
         assert client.get("/readyz").status_code == 200
         assert "advisory_radar_ready 1" in client.get("/metrics").text
     assert len(reads) == 1, "six probes inside one window read the document once"
+    assert len(tokens) == 2, "the initial miss checks version_token before and after load"
     ticker.now += PROBE_CACHE_SECONDS - 0.5
     client.get("/readyz")
-    assert len(reads) == 1
+    assert len(reads) == 1 and len(tokens) == 2
     ticker.now += 0.5
     client.get("/readyz")
-    assert len(reads) == 2, "the window is over, so the next probe reads again"
+    assert len(tokens) == 3, "the window is over, so the next probe re-checks the store"
+    assert len(reads) == 1, "unchanged state reuses the cached parse"
 
 
 def test_a_probe_sees_a_changed_state_after_the_window_and_not_before(tmp_path):
@@ -869,7 +880,7 @@ def test_the_authenticated_pages_still_read_the_state_live(tmp_path, monkeypatch
     save_state(tmp_path / "state.json", state)
     second = client.get("/api/state").json()
     assert "CVE-2026-9" not in first["seen"] and "CVE-2026-9" in second["seen"]
-    assert len(reads) == 2, "a signed-in page is never served from the probe cache"
+    assert len(reads) == 1, "unchanged state reuses the cached parse; the save invalidates it immediately"
 
 
 def test_concurrent_probes_wait_for_the_read_in_progress(tmp_path, monkeypatch):
@@ -2552,3 +2563,229 @@ def test_failed_inventory_write_logs_class_and_redacted_single_line_reason(tmp_p
         assert "\n" not in message and "\r" not in message
     finally:
         runtime.detach_redaction()
+
+
+def _make_store_client(tmp_path: Path, *, extra: str = "", clock: float = 1792600060, run_pass=None):
+    cfg = tmp_path / "config.yml"
+    cfg.write_text(f"sources: []\nnotifiers: []\nstate_path: {tmp_path}/state.json\n{extra}web:\n  port: 8080\n")
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, "ADVISORY_RADAR_INSECURE_COOKIES": "1"}
+    runtime = Runtime.build(cfg, env, clock=lambda: clock)
+    return TestClient(create_app(runtime, env, clock=lambda: clock, run_pass=run_pass)), runtime
+
+
+def test_load_state_caches_unchanged_json_and_sqlite_stores(tmp_path, monkeypatch):
+    from advisory_radar.storage import JsonStore, SqliteStore
+
+    for store_cls, use_sqlite in ((JsonStore, False), (SqliteStore, True)):
+        sub = tmp_path / store_cls.__name__
+        sub.mkdir()
+        extra = f"storage: sqlite:///{sub}/state.db\n" if use_sqlite else ""
+        client, runtime = _make_store_client(sub, extra=extra)
+        state = core.new_state()
+        state["seen"]["CVE-2026-1"] = {"at": 1792600000, "outcome": "delivered"}
+        runtime.cfg.store().save(state)
+        reads: list[int] = []
+        real_load = store_cls.load
+        monkeypatch.setattr(store_cls, "load", lambda self, _r=real_load, _n=reads: (_n.append(1), _r(self))[1])
+        signed_in(client, TOKEN)
+        assert client.get("/").status_code == 200 and client.get("/alerts").status_code == 200
+        assert len(reads) == 1
+
+
+def test_load_state_invalidates_immediately_on_writes(tmp_path):
+    def run_pass(lock_blocking: bool = False) -> int:
+        store = runtime.cfg.store()
+        with store.lock(blocking=lock_blocking):
+            cur = store.load() or core.new_state()
+            cur["seen"]["CVE-2026-RUN"] = {"at": 1792600010, "outcome": "delivered"}
+            store.save(cur)
+        return 0
+
+    def parked_entry(tag: str, ident: str, at: int) -> dict:
+        return {"kind": "new", "tag": tag, "title": ident, "ids": [ident], "queued_at": at}
+
+    client, runtime = _make_store_client(tmp_path, run_pass=run_pass)
+    state = core.new_state()
+    state["parked"].append(parked_entry("critical", "CVE-2026-P1", 1792600000))
+    runtime.cfg.store().save(state)
+    csrf = signed_in(client, TOKEN)
+    assert "CVE-2026-P1" in client.get("/parked").text
+
+    assert client.post("/run", data={"csrf": csrf}, follow_redirects=False).status_code == 303
+    assert "CVE-2026-RUN" in client.get("/api/state").json()["seen"]
+
+    digest = _parked_digest(state["parked"])
+    res = client.post("/parked/release", data={"csrf": csrf, "digest": digest}, follow_redirects=False)
+    assert res.status_code == 303
+    released = client.get("/api/state").json()
+    assert released["parked"] == [] and len(released["pending"]) == 1
+
+    released["parked"].append(parked_entry("warning", "CVE-2026-P2", 1792600020))
+    runtime.cfg.store().save(released)
+    assert "CVE-2026-P2" in client.get("/parked").text
+    drop = {"csrf": csrf, "digest": _parked_digest(released["parked"])}
+    assert client.post("/parked/drop/confirm", data=drop, follow_redirects=False).status_code == 303
+    assert client.get("/api/state").json()["parked"] == []
+
+    updated = client.get("/api/state").json()
+    updated["seen"]["CVE-2026-EXT"] = {"at": 1792600030, "outcome": "delivered"}
+    save_state(runtime.cfg.state_path, updated)
+    assert "CVE-2026-EXT" in client.get("/api/state").json()["seen"]
+
+
+def test_load_state_bypasses_cache_without_stable_version_token(tmp_path, monkeypatch):
+    class NoTokenStore:
+        def __init__(self):
+            self.doc, self.loads = core.new_state(), 0
+
+        def __repr__(self) -> str:
+            return "NoTokenStore()"
+
+        def load(self):
+            self.loads += 1
+            return self.doc
+
+        def save(self, doc):
+            self.doc = doc
+
+        def lock(self, *, blocking: bool = True):
+            return state_lock(tmp_path / "lock", blocking=blocking)
+
+    class NoneTokenStore(NoTokenStore):
+        def version_token(self):
+            return None
+
+    class ShiftingTokenStore(NoTokenStore):
+        def __init__(self):
+            super().__init__()
+            self.tokens = iter((1, 2, 1, 1))
+
+        def version_token(self):
+            return next(self.tokens)
+
+    for store in (NoTokenStore(), NoneTokenStore(), ShiftingTokenStore()):
+        client, runtime = _make_store_client(tmp_path)
+        monkeypatch.setattr(type(runtime.cfg), "store", lambda _self, _s=store: _s)
+        signed_in(client, TOKEN)
+        if isinstance(store, ShiftingTokenStore):
+            store.tokens = iter((1, 2, 1, 1))
+        store.loads = 0
+        assert client.get("/api/state").status_code == 200 and client.get("/api/state").status_code == 200
+        assert store.loads == 2
+
+
+def test_get_routes_do_not_mutate_cached_state(tmp_path, monkeypatch):
+    import copy
+
+    from advisory_radar.storage import JsonStore
+    from advisory_radar.web import _advisory_token
+
+    now = 1792600060
+    client, runtime = _make_store_client(tmp_path, clock=now)
+    state = core.new_state()
+    state["deliveries"] = {
+        "e1": {
+            "at": now - 60,
+            "kind": "new",
+            "tag": "critical",
+            "source_id": "feed-a",
+            "title": "D",
+            "ids": ["CVE-2026-10"],
+            "outcome": "delivered",
+            "delivered_to": ["hook"],
+        }
+    }
+    state["seen"]["CVE-2026-10"] = {"at": now - 60, "outcome": "delivered", "delivery": "e1"}
+    state["pending"] = [{"kind": "new", "tag": "warning", "title": "Q", "ids": ["CVE-2026-11"], "queued_at": now - 30}]
+    state["parked"] = [{"kind": "new", "tag": "critical", "title": "P", "ids": ["CVE-2026-12"], "queued_at": now - 20}]
+    state["carry"] = {"feed-a": [{"guid": "g1", "title": "C", "published": now - 10}]}
+    state["runs"] = [{"at": now - 30, "finished_at": now - 20, "sent": 1, "parked": 1, "pending": 1, "code": 0}]
+    state["source_health"] = {"feed-a": {"ok": True, "at": now - 20, "ok_at": now - 20, "items": 2}}
+    runtime.cfg.store().save(state)
+    loaded: list[dict] = []
+    real_load = JsonStore.load
+    monkeypatch.setattr(JsonStore, "load", lambda self: (d := real_load(self), d and loaded.append(d))[0])
+    signed_in(client, TOKEN)
+    assert client.get("/").status_code == 200 and len(loaded) == 1
+    snapshot = copy.deepcopy(loaded[0])
+    routes = (
+        "/inbox",
+        "/alerts",
+        f"/advisories/{_advisory_token('CVE-2026-10')}",
+        "/sources",
+        "/parked",
+        "/runs",
+        "/api/state",
+    )
+    for route in routes:
+        assert client.get(route).status_code == 200
+        assert loaded[0] == snapshot, f"GET {route} mutated cached state"
+    assert len(loaded) == 1
+
+
+def test_dashboard_single_pass_counts_match_inbox_filters(tmp_path):
+    from datetime import UTC
+
+    now = int(datetime(2026, 10, 21, 4, 0, tzinfo=UTC).timestamp())
+    today = "2026-10-21"
+    h = datetime.fromtimestamp(now).hour
+    extra = f"quiet_hours: '{(h - 1) % 24:02d}:00-{(h + 2) % 24:02d}:00'\n"
+    client, runtime = _make_store_client(tmp_path, extra=extra, clock=float(now))
+
+    def msg(kind: str, tag: str, ids: list[str], fresh: list[str] | None = None, parked_at: int | None = None) -> dict:
+        entry: dict = {"kind": kind, "tag": tag, "title": ids[0], "ids": ids, "queued_at": now - 120}
+        if fresh is not None:
+            entry["fresh"] = fresh
+        if parked_at is not None:
+            entry["parked_at"] = parked_at
+        return entry
+
+    state = core.new_state()
+    state["pending"] = [
+        msg("new", "warning", ["CVE-2026-1"], ["CVE-2026-1"]),
+        msg("new", "critical", ["CVE-2026-2", "CVE-2026-3"], ["CVE-2026-2"]),
+        msg("new", "critical", ["CVE-2026-4"], ["CVE-2026-4"]),
+    ]
+    state["parked"] = [
+        msg("new", "critical", ["CVE-2026-3"], ["CVE-2026-3"], now - 60),
+        msg("escalation", "critical", ["CVE-2026-4"], None, now - 30),
+    ]
+    state["carry"] = {
+        "feed-a": [
+            {"guid": "c1", "explicit": ["CVE-2026-5"], "title": "Carried", "published": now - 60},
+            {"guid": "c2", "explicit": ["CVE-2026-3"], "title": "Mention", "published": now - 60},
+        ]
+    }
+    state["seen"] = {
+        "CVE-2026-6": {"at": now - 1800, "outcome": "delivered"},
+        "CVE-2026-7": {"at": now - 86400, "outcome": "delivered"},
+    }
+    state["deliveries"] = {
+        "e1": {"at": now - 1800, "kind": "escalation", "tag": "critical", "ids": ["CVE-2026-6"], "outcome": "delivered"}
+    }
+    runtime.cfg.store().save(state)
+    signed_in(client, TOKEN)
+
+    def inbox_count(query: str) -> int:
+        match = re.search(r"(\d+) advisory record\(s\)\.", client.get(f"/inbox?{query}").text)
+        assert match is not None, query
+        return int(match.group(1))
+
+    dash = client.get("/").text
+    expected = {
+        "Undelivered criticals": inbox_count("state=open&tag=critical"),
+        "Held by quiet hours": inbox_count("state=held"),
+        "Parked": inbox_count("state=parked"),
+        "Awaiting classification": inbox_count("state=carried"),
+    }
+    for label, count in expected.items():
+        assert f"<span class='stat-label'>{label}</span><span class='stat-value'>{count}</span>" in dash
+    pending_count = inbox_count("state=pending")
+    delivered_today = inbox_count(f"state=delivered&since={today}")
+    assert f"{pending_count} <a class='small' href='/inbox?state=pending'>open the queue</a>" in dash
+    assert f"{delivered_today} <a class='small' href='/inbox?state=delivered&amp;since={today}'>" in dash
+    assert expected["Undelivered criticals"] == 3
+    assert expected["Held by quiet hours"] == 1
+    assert expected["Parked"] == 2
+    assert expected["Awaiting classification"] == 1
+    assert pending_count == 3 and delivered_today == 1
