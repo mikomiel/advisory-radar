@@ -120,9 +120,9 @@ notifiers:
 Publishes UTF-8 JSON to the server root with the `topic` in the document. `url` is the server, `priority` runs
 from 1 to 5 and defaults to 3. `message` sends the body without repeating `title` (falling back to `title` when
 the body is empty). `click` is included only for a public `https://` link that passes the notification URL guard
-(ASCII host, no userinfo or percent-encoded authority, no control/whitespace/markup characters, not `localhost`,
-a single-label host, an IP literal, or a `.internal`/`.local`/`.localhost`/`.home.arpa` host, and not listed in
-`hidden_source_hosts`).
+(ASCII host, no userinfo or percent-encoded authority, no control/whitespace/markup characters, not a
+single-label host, an IP literal including shorthand/hex/octal IPv4, or `internal`/`local`/`localhost`/`home.arpa`
+and their subdomains, and not listed in `hidden_source_hosts`).
 
 Authentication is optional and uses either a Bearer `token` or HTTP Basic credentials (`username` and
 `password`), never both and never only one of `username`/`password`. Blank values are rejected. `url`, `token`

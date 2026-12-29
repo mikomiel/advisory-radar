@@ -38,6 +38,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import socket
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -177,7 +178,8 @@ class MatrixWebhookNotifier:
         return _post_json(http, self.url, {}, payload)
 
 
-_NON_PUBLIC_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
+_NON_PUBLIC_NAMES = frozenset({"localhost", "local", "internal", "home.arpa"})
+_NON_PUBLIC_SUFFIXES = tuple(f".{name}" for name in _NON_PUBLIC_NAMES)
 
 
 def _safe_click_url(link: object) -> str | None:
@@ -185,7 +187,8 @@ def _safe_click_url(link: object) -> str | None:
 
     Reuses ``core._public_https`` and ``core.HIDDEN_SOURCE_HOSTS`` so ``click`` obeys the same
     notification privacy guard as the rendered message body, and additionally rejects percent-encoded
-    authorities, ``localhost``, single-label hosts, IP literals, and non-public suffixes.
+    authorities, single-label hosts, IP literals (including shorthand/hex/octal IPv4 via
+    ``socket.inet_aton``), and non-public names or suffixes.
     """
     from . import core
 
@@ -195,7 +198,7 @@ def _safe_click_url(link: object) -> str | None:
         return None
     host = core._host(link)
     normalized = host.rstrip(".")
-    if not normalized or normalized == "localhost" or "." not in normalized:
+    if not normalized or normalized in _NON_PUBLIC_NAMES or "." not in normalized:
         return None
     if normalized.endswith(_NON_PUBLIC_SUFFIXES):
         return None
@@ -203,9 +206,14 @@ def _safe_click_url(link: object) -> str | None:
         return None
     try:
         ipaddress.ip_address(normalized)
+        return None
     except ValueError:
+        pass
+    try:
+        socket.inet_aton(normalized)
+        return None
+    except OSError:
         return link
-    return None
 
 
 def _non_blank_optional(value: str | None, name: str, notifier_id: str) -> str | None:
