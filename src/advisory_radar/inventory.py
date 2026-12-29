@@ -35,7 +35,7 @@ LOG = logging.getLogger("advisory_radar")
 
 INVENTORY_NAME = "inventory.json"
 SCHEMA = "advisory-radar-inventory.v1"
-FORMATS = ("osv-scanner", "cyclonedx", "spdx")
+FORMATS = ("osv-scanner", "cyclonedx", "spdx", "merged")
 #: One import is read whole, so it is capped like a feed: the same 8 MiB, for the same reason (a parsed tree costs
 #: many times its source in memory).
 MAX_INVENTORY_BYTES = MAX_FEED_BYTES
@@ -54,6 +54,8 @@ MAX_FILENAME_CHARS = 120
 MAX_DROP_ENTRIES = 1000
 #: The origins an import records: the web upload and the file dropped in the configured directory.
 ORIGINS = ("upload", "drop")
+#: The drop-directory reading modes: newest file only (default) or all ``*.json`` files merged fail-closed.
+DROP_MODES = ("latest", "merge")
 #: purl types read, and the OSV ecosystem each one names. Others (distro packages, containers) are skipped and
 #: counted: an advisory about a language package cannot be judged against them.
 _PURL_ECOSYSTEMS = {
@@ -84,10 +86,10 @@ def normalise_id(identifier: str) -> str:
 
 
 def normalise_name(ecosystem: str, name: str) -> str:
-    """The name an ecosystem treats as one package: PyPI collapses ``-_.`` runs, npm and crates.io ignore case."""
+    """The name an ecosystem treats as one package: PyPI collapses ``-_.`` runs; others ignore case (crates: ``_``)."""
     if ecosystem == "PyPI":
         return re.sub(r"[-_.]+", "-", name).lower()
-    if ecosystem == "npm":
+    if ecosystem in ("npm", "Packagist"):
         return name.lower()
     if ecosystem == "crates.io":
         return name.lower().replace("_", "-")
@@ -562,16 +564,196 @@ def _read(path: Path) -> bytes:
         return handle.read(MAX_INVENTORY_BYTES + 1)
 
 
-def pick_up(directory: Path, state: dict, path: Path, now: int) -> None:
-    """Import the newest file in the drop ``directory`` when it is not the one the last look already handled.
+def _drop_entries(directory: Path) -> list[tuple[str, os.stat_result | None]]:
+    """Every non-hidden ``*.json`` entry in ``directory``, sorted by name, without following links.
 
-    The file's own digest is what is remembered (``state["inventory_drop"]``), not the stored inventory's: an
-    upload made since must not be undone by a drop file nobody changed, and a file that is refused is refused
-    once -- the next look finds the same digest and says nothing. A refused or unreadable file never changes
-    the stored inventory and never fails the pass: ``parse`` raises nothing but ``InventoryError`` for any file
-    content, so that and ``OSError`` are every fault to expect here. A file that parses but cannot be stored is
-    not remembered, so the next pass tries it again.
+    Raises :class:`InventoryError` when ``directory`` holds more than ``MAX_DROP_ENTRIES`` entries so merge mode
+    never silently drops files past the directory limit.
     """
+    found: list[tuple[str, os.stat_result | None]] = []
+    with os.scandir(directory) as entries:
+        for position, entry in enumerate(entries):
+            if position >= MAX_DROP_ENTRIES:
+                raise InventoryError(f"the drop directory has more than {MAX_DROP_ENTRIES} entries")
+            if entry.name.startswith(".") or not entry.name.lower().endswith(".json"):
+                continue
+            try:
+                info: os.stat_result | None = entry.stat(follow_symlinks=False)
+            except OSError:
+                info = None
+            found.append((entry.name, info))
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def _entries_fingerprint(entries: list[tuple[str, os.stat_result | None]], error: str) -> str:
+    digest = hashlib.sha256()
+    digest.update(error.encode("utf-8"))
+    for name, info in entries:
+        sig = f"{info.st_mode}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}" if info is not None else "err"
+        raw_name = name.encode("utf-8", errors="surrogateescape")
+        digest.update(len(raw_name).to_bytes(4, "big"))
+        digest.update(raw_name)
+        digest.update(b":")
+        digest.update(sig.encode("ascii"))
+        digest.update(b"\n")
+    return f"merge-err:{digest.hexdigest()}"
+
+
+def _merge_digest(file_digests: list[tuple[str, str]]) -> str:
+    digest = hashlib.sha256()
+    for name, file_hash in file_digests:
+        raw_name = name.encode("utf-8", errors="surrogateescape")
+        digest.update(len(raw_name).to_bytes(4, "big"))
+        digest.update(raw_name)
+        digest.update(file_hash.encode("ascii"))
+    return digest.hexdigest()
+
+
+def _merge_documents(docs: list[dict], *, sha256: str, now: int) -> dict:
+    """Combine parsed drop documents into one stored document, bounded by ``MAX_ENTRIES`` (repeats counted)."""
+    components: dict[tuple[str, str, str], dict] = {}
+    findings: dict[tuple[tuple[str, ...], str, str, str], dict] = {}
+    total_components = total_findings = total_size = skipped = 0
+    for doc in docs:
+        total_size += doc["size"]
+        skipped += doc["skipped"]
+        total_components += len(doc["components"])
+        if total_components > MAX_ENTRIES:
+            raise InventoryError(f"the merged inventory has more than {MAX_ENTRIES} components")
+        total_findings += len(doc["findings"])
+        if total_findings > MAX_ENTRIES:
+            raise InventoryError(f"the merged inventory has more than {MAX_ENTRIES} findings")
+        for item in doc["components"]:
+            key = (item["ecosystem"], normalise_name(item["ecosystem"], item["name"]), item["version"])
+            components.setdefault(key, item)
+        for finding in doc["findings"]:
+            key = (
+                tuple(sorted(finding["ids"])),
+                finding["ecosystem"],
+                normalise_name(finding["ecosystem"], finding["name"]),
+                finding["version"],
+            )
+            previous = findings.get(key)
+            if previous is None:
+                findings[key] = dict(finding)
+            else:
+                previous["called"] = _merge_called(previous["called"], finding["called"])
+                if not previous["fixed"] and finding["fixed"]:
+                    previous["fixed"] = finding["fixed"]
+    formats = {doc["format"] for doc in docs}
+    fmt = next(iter(formats)) if len(formats) == 1 else "merged"
+    label = docs[0]["name"] if len(docs) == 1 else f"merged ({len(docs)} files)"
+    return {
+        "schema": SCHEMA,
+        "format": fmt,
+        "name": label,
+        "sha256": sha256,
+        "size": total_size,
+        "imported_at": now,
+        "origin": "drop",
+        "created": max((doc["created"] for doc in docs if doc["created"]), default=""),
+        "complete": all(doc["complete"] for doc in docs),
+        "skipped": skipped,
+        "components": list(components.values()),
+        "findings": list(findings.values()),
+    }
+
+
+def _record_refusal(state: dict, seen: str, shown: str, now: int, error: str) -> None:
+    LOG.warning("inventory file %s was refused (%s); the previous inventory stays", shown, error)
+    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "refused", "error": error}
+
+
+def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
+    """Merge every non-hidden ``*.json`` file in ``directory``; any bad file or limit breach refuses the whole merge."""
+    previous = state.get("inventory_drop")
+    last = previous.get("seen") if isinstance(previous, dict) else None
+    try:
+        entries = _drop_entries(directory)
+    except OSError:
+        LOG.debug("inventory drop directory %s cannot be read", directory)
+        return
+    except InventoryError as exc:
+        seen = "merge-overflow"
+        if seen != last:
+            _record_refusal(state, seen, "drop directory", now, str(exc))
+        return
+    if not entries:
+        return
+    size_limit_mib = MAX_INVENTORY_BYTES // (1024 * 1024)
+    for name, info in entries:
+        error = ""
+        if info is None:
+            error = "the file could not be read"
+        elif stat.S_ISLNK(info.st_mode):
+            error = "the file is a symlink"
+        elif not stat.S_ISREG(info.st_mode):
+            error = "the file is not a regular file"
+        elif info.st_size > MAX_INVENTORY_BYTES:
+            error = f"the file is larger than {size_limit_mib} MiB"
+        if error:
+            seen = _entries_fingerprint(entries, error)
+            if seen != last:
+                _record_refusal(state, seen, display_name(name), now, error)
+            return
+    file_digests: list[tuple[str, str]] = []
+    for name, _ in entries:
+        try:
+            data = _read(directory / name)
+        except (InventoryError, OSError) as exc:
+            error = str(exc) if isinstance(exc, InventoryError) else "the file could not be read"
+            seen = _entries_fingerprint(entries, error)
+            if seen != last:
+                _record_refusal(state, seen, display_name(name), now, error)
+            return
+        file_digests.append((name, hashlib.sha256(data).hexdigest()))
+    combined = _merge_digest(file_digests)
+    seen = f"merge:{combined}"
+    if seen == last:
+        return
+    docs: list[dict] = []
+    shown = f"merged ({len(entries)} files)"
+    try:
+        for name, expected_hash in file_digests:
+            shown = display_name(name)
+            data = _read(directory / name)
+            if hashlib.sha256(data).hexdigest() != expected_hash:
+                LOG.warning("inventory file %s changed while being read; the next pass tries again", shown)
+                return
+            docs.append(parse(data, name=name, now=now, origin="drop"))
+        shown = docs[0]["name"] if len(docs) == 1 else f"merged ({len(docs)} files)"
+        document = _merge_documents(docs, sha256=combined, now=now)
+    except (InventoryError, OSError) as exc:
+        error = str(exc) if isinstance(exc, InventoryError) else "the file could not be read"
+        _record_refusal(state, seen, shown, now, error)
+        return
+    try:
+        save(path, document)
+    except OSError:
+        LOG.warning("inventory file %s could not be stored; the next pass tries again", shown)
+        return
+    LOG.info("inventory: imported %s from the drop directory", shown)
+    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "imported", "error": ""}
+
+
+def pick_up(directory: Path, state: dict, path: Path, now: int, *, mode: str = "latest") -> None:
+    """Import from the drop ``directory`` when its content differs from what the last look handled.
+
+    In ``"latest"`` mode (the default), the newest regular ``*.json`` file is imported and remembered by its own
+    digest (``state["inventory_drop"]``): an upload made since must not be undone by a drop file nobody changed,
+    and a file that is refused is refused once -- the next look finds the same digest and says nothing. In
+    ``"merge"`` mode, every non-hidden ``*.json`` file is merged into one document, failing closed if any file is
+    corrupt, unreadable, a symlink, non-regular, or pushes the directory or totals past their limits. A refused
+    or unreadable input never changes the stored inventory and never fails the pass: ``parse`` raises nothing but
+    ``InventoryError`` for any file content, so that and ``OSError`` are every fault to expect here. A document
+    that parses but cannot be stored is not remembered, so the next pass tries it again.
+    """
+    if mode not in DROP_MODES:
+        raise ValueError(f"unknown inventory mode {mode!r}")
+    if mode == "merge":
+        _pick_up_merged(directory, state, path, now)
+        return
     try:
         newest = _newest_file(directory)
     except OSError:
@@ -597,27 +779,30 @@ def pick_up(directory: Path, state: dict, path: Path, now: int) -> None:
     if seen == last:
         return
     if document is None:
-        LOG.warning("inventory file %s was refused (%s); the previous inventory stays", shown, error)
-    else:
-        try:
-            save(path, document)
-        except OSError:
-            LOG.warning("inventory file %s could not be stored; the next pass tries again", shown)
-            return
-        LOG.info("inventory: imported %s from the drop directory", shown)
-    outcome = "refused" if document is None else "imported"
-    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": outcome, "error": error}
+        _record_refusal(state, seen, shown, now, error)
+        return
+    try:
+        save(path, document)
+    except OSError:
+        LOG.warning("inventory file %s could not be stored; the next pass tries again", shown)
+        return
+    LOG.info("inventory: imported %s from the drop directory", shown)
+    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "imported", "error": ""}
 
 
-def refresh(state_path: Path, directory: Path | None, state: dict, now: int) -> Inventory | None:
-    """What a pass does about the inventory: take a new drop file, then return the stored inventory if it reads.
+def refresh(
+    state_path: Path, directory: Path | None, state: dict, now: int, *, mode: str = "latest"
+) -> Inventory | None:
+    """What a pass does about the inventory: take a new drop file (or merge), then return the stored inventory.
 
     ``load`` raises nothing but ``InventoryError``, so an inventory that cannot be read is logged and skipped here,
     never raised into the pass.
     """
+    if mode not in DROP_MODES:
+        raise ValueError(f"unknown inventory mode {mode!r}")
     path = inventory_path(state_path)
     if directory is not None:
-        pick_up(directory, state, path, now)
+        pick_up(directory, state, path, now, mode=mode)
     try:
         return load(path)
     except InventoryError as exc:

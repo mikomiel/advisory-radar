@@ -290,6 +290,8 @@ class Config:
     inventory_dir: Path | None = None
     #: How old an imported inventory may be before it can no longer confirm that an advisory does not apply.
     inventory_max_age_days: int = 30
+    #: How ``inventory.dir`` is read: ``"latest"`` (newest ``*.json``) or ``"merge"`` (all ``*.json`` combined).
+    inventory_mode: str = "latest"
     hidden_source_hosts: frozenset[str] = frozenset()
     adobe_commerce: bool = False
     #: A free NVD API key: raises the anonymous 5-per-30 s limit to 50 and shortens the pace in ``core.Intel``.
@@ -588,11 +590,12 @@ def _credential_names(document: dict) -> set[str]:
 
 #: The default for ``inventory.max_age_days``; the largest accepted value is 3650 (ten years).
 INVENTORY_MAX_AGE_DAYS = 30
-_INVENTORY_KEYS = frozenset({"dir", "max_age_days"})
+INVENTORY_MODES = ("latest", "merge")
+_INVENTORY_KEYS = frozenset({"dir", "max_age_days", "mode"})
 
 
-def _inventory_options(value: object, config_path: Path, state_path: Path) -> tuple[Path | None, int]:
-    """The ``inventory`` block: the drop directory and the age after which an inventory is stale.
+def _inventory_options(value: object, config_path: Path, state_path: Path) -> tuple[Path | None, int, str]:
+    """The ``inventory`` block: the drop directory, staleness age, and drop-directory reading mode.
 
     ``dir`` is read from the data volume or the configuration directory and never from anywhere else, so a
     typo cannot point the importer at a system directory. A relative name is relative to the directory of the
@@ -600,7 +603,7 @@ def _inventory_options(value: object, config_path: Path, state_path: Path) -> tu
     directory, so no document this program writes can ever be mistaken for a file dropped there.
     """
     if value is None:
-        return None, INVENTORY_MAX_AGE_DAYS
+        return None, INVENTORY_MAX_AGE_DAYS, "latest"
     _require(isinstance(value, dict), "inventory must be a mapping")
     _require(not set(value) - _INVENTORY_KEYS, f"unknown inventory keys {sorted(set(value) - _INVENTORY_KEYS)}")
     age = value.get("max_age_days", INVENTORY_MAX_AGE_DAYS)
@@ -608,9 +611,14 @@ def _inventory_options(value: object, config_path: Path, state_path: Path) -> tu
         isinstance(age, int) and not isinstance(age, bool) and 1 <= age <= 3650,
         "inventory.max_age_days must be an integer in 1..3650",
     )
+    mode = value.get("mode", "latest")
+    _require(
+        isinstance(mode, str) and mode in INVENTORY_MODES,
+        f"inventory.mode must be one of {', '.join(INVENTORY_MODES)}",
+    )
     raw = value.get("dir")
     if raw is None:
-        return None, age
+        return None, age, mode
     _require(isinstance(raw, str) and bool(raw) and "\x00" not in raw, "inventory.dir must be a directory path")
     try:
         state_dir = state_path.resolve().parent
@@ -628,7 +636,7 @@ def _inventory_options(value: object, config_path: Path, state_path: Path) -> tu
         state_dir != resolved and resolved not in state_dir.parents,
         "inventory.dir must not contain the directory of state_path",
     )
-    return resolved, age
+    return resolved, age, mode
 
 
 def _bool_option(value: object, name: str) -> bool:
@@ -1112,7 +1120,9 @@ def config_from_document(
         f"state_path must not be named {INVENTORY_NAME}: that is the imported inventory's filename beside the "
         "state file",
     )
-    inventory_dir, inventory_max_age_days = _inventory_options(document.get("inventory"), path, state_path)
+    inventory_dir, inventory_max_age_days, inventory_mode = _inventory_options(
+        document.get("inventory"), path, state_path
+    )
     # A malformed value must fail here with every other bad key, not at the first pass: ``store_for`` is the
     # one parser, and its refusal names the accepted forms without quoting the value (a URL can carry a
     # password). The store itself is built later, from an already validated value.
@@ -1158,6 +1168,7 @@ def config_from_document(
         storage=storage,
         inventory_dir=inventory_dir,
         inventory_max_age_days=inventory_max_age_days,
+        inventory_mode=inventory_mode,
         hidden_source_hosts=hidden,
         adobe_commerce=_bool_option(document.get("adobe_commerce", False), "adobe_commerce"),
         allow_private_sources=_bool_option(document.get("allow_private_sources", False), "allow_private_sources"),

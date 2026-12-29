@@ -24,8 +24,11 @@ Two ways in, both through the same code:
   page is never cached.
 - **A file in a directory.** Set `inventory.dir` (see [configuration](configuration.md#inventory))
   and write the JSON there from a scheduled job. At the start of each pass the newest `*.json` file
-  is read; it is imported when its content differs from the file the last pass handled, so an
-  unchanged file does not undo a later upload.
+  is read (`inventory.mode: latest`, the default); it is imported when its content differs from the
+  file the last pass handled, so an unchanged file does not undo a later upload. With
+  `inventory.mode: merge`, all non-hidden `*.json` files in `inventory.dir` are merged into one
+  inventory instead, failing closed if any file is invalid, unreadable, a symlink, non-regular, or
+  pushes the directory or merged totals past their limits.
 
 advisory-radar never runs a scanner, never opens a repository or a container image, and needs no
 Docker socket. Run the scanner where the code or the image is (in CI, or from cron on the build
@@ -74,9 +77,11 @@ advisory (or none for every id it names), an inventory too old to confirm that t
 not apply, or a scan, which lists only what it found something in and so cannot rule out another
 installed version.
 
-- **Versions are compared** for npm, Go modules and crates.io (semantic versioning) and PyPI (PEP
-  440). Another ecosystem is listed but its versions are not compared. A version that does not parse
-  completely is unknown, not guessed. Two things in an advisory's own data are not read either, because
+- **Versions are compared** for npm, Go modules and crates.io (semantic versioning), PyPI (PEP
+  440), and Packagist (Composer/Magento release strings, including patch suffixes such as `-p1`).
+  Another ecosystem is listed but its versions are not compared. Branch, dev and rolling labels
+  (`dev-main`, `x-dev`, `2.4.8-2026-oct`) and any version that does not parse completely are unknown,
+  not guessed. Two things in an advisory's own data are not read either, because
   neither shows a version as outside it: a range with no `introduced` event (no event at all, or only
   fixes), and an affected version listed in text that does not parse, which may be the installed one.
   Either never clears an advisory, and the advisory's stored data is marked incomplete, like a cut list
@@ -171,11 +176,19 @@ A file that trips a fault the reader did not foresee is refused like any other, 
 the message names only the kind of error, never the content of the file, the previous inventory
 stays, and neither the pass nor the upload page fails.
 
-At most 1000 entries of the drop directory are examined. Dotfiles, files that do not end in
-`.json`, directories and links are ignored, and the chosen file is opened without following a link.
-A file that is refused or too large is logged once (not on every pass), the previous inventory
-stays, and the pass is not failed. A file that parses but cannot be stored is tried again on the
-next pass. A dry run does not look at the directory.
+At most 1000 entries of the drop directory are examined. In `latest` mode (the default), dotfiles,
+files that do not end in `.json`, directories and links are ignored, and the chosen file is opened
+without following a link. In `merge` mode, dotfiles and entries not ending in `.json` are ignored,
+every non-hidden `*.json` entry must be a regular file (symlinks and non-regular entries are
+refused), more than 1000 directory entries is refused, and total components and findings across all
+merged files are each bounded by 20,000 (repeats counted before collapsing duplicates). A merged
+document keeps `complete` true only when every input file is complete (an SBOM); mixing in a scan
+sets `complete` to false, and `skipped` counts are summed across files. If any file in `merge` mode
+is corrupt, unreadable, a symlink, non-regular, or pushes a limit over its bound, the entire merge is
+refused and no partial inventory is written. A file or merge that is refused or too large is logged
+once (not on every pass), the previous inventory stays, and the pass is not failed. A file or merge
+that parses but cannot be stored is tried again on the next pass. A dry run does not look at the
+directory.
 
 ## Where it is stored
 

@@ -337,7 +337,9 @@ def _run_pass(
     # An imported inventory only adds evidence to a page: it is read here so the OSV records fetched below can be
     # kept for it, and it never changes what is classified, queued, routed or delivered. A dry run writes nothing,
     # so it does not look at the drop directory either.
-    watching = None if dry_run else inventory.refresh(cfg.state_path, cfg.inventory_dir, state, now)
+    watching = (
+        None if dry_run else inventory.refresh(cfg.state_path, cfg.inventory_dir, state, now, mode=cfg.inventory_mode)
+    )
     # Both of these must come from the state document that is actually written: a detached dict never
     # reaches disk, so the first window was lost and the 24h cache was never persisted.
     windows = _source_windows(state)
