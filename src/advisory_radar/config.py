@@ -774,10 +774,11 @@ def _pin_credential_destination(entry: dict, owner: dict | None) -> None:
     to another variable listed in ``overlay_references``, one edit would send the YAML's credential somewhere
     else. So for an entry with the same id and type as a YAML notifier owning ``password``, SMTP destination
     keys come from the YAML -- their absence included, so a TLS default cannot be switched off by writing a
-    value the file never set. Likewise, when a YAML notifier has a ``url`` together with any owned credential
-    (``headers``, ``secret``, ``password``, ``token``, or ``key``), ``url`` is pinned to the YAML value. This
-    overwrites, unlike the ``setdefault`` carry-over: those values are credentials the overlay may not write,
-    while these are destination fields it could otherwise redirect.
+    value the file never set. Likewise, when a YAML notifier has any owned credential (``headers``, ``secret``,
+    ``password``, ``token``, or ``key``), ``url`` is pinned to the YAML value when present; when the YAML omits
+    ``url``, an overlay-supplied ``url`` is refused so the overlay cannot choose where the credential is sent.
+    This overwrites, unlike the ``setdefault`` carry-over: those values are credentials the overlay may not
+    write, while these are destination fields it could otherwise redirect.
 
     The type is read as written, before expansion. That is sound because ``config_from_document`` refuses a
     ``${NAME}`` reference in a notifier ``type``: a document that loads has the type here that the builder gets.
@@ -790,8 +791,14 @@ def _pin_credential_destination(entry: dict, owner: dict | None) -> None:
                 entry[key] = owner[key]
             else:
                 entry.pop(key, None)
-    if "url" in owner and any(key in owner for key in _NOTIFIER_OWNED_CREDENTIALS):
-        entry["url"] = owner["url"]
+    if any(key in owner for key in _NOTIFIER_OWNED_CREDENTIALS):
+        if "url" in owner:
+            entry["url"] = owner["url"]
+        elif "url" in entry:
+            raise ConfigError(
+                f"settings: notifier {entry.get('id')!r} owns YAML credentials without a url; "
+                "the overlay may not supply its url"
+            )
 
 
 def _merge_sources(raw: object, overlay: dict) -> object:

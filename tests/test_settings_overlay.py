@@ -1608,3 +1608,39 @@ def test_orphan_overlay_notifier_missing_yaml_credentials_gives_actionable_error
 
     disabled_overlay = {"notifiers": [{"id": "g", "type": "gotify", "enabled": False, "priority": "7"}]}
     assert load_config(path, {}, settings=disabled_overlay).notifiers == ()
+
+
+@pytest.mark.parametrize(
+    ("yaml_enabled", "overlay_enabled"),
+    [(False, True), (True, True), (False, False)],
+)
+def test_an_overlay_cannot_supply_a_url_for_a_yaml_notifier_with_credentials_and_no_url(
+    tmp_path, yaml_enabled, overlay_enabled
+):
+    path = write_config(
+        tmp_path,
+        {
+            "notifiers": [{"id": "a", "type": "apprise", "enabled": yaml_enabled, "key": "literal-key"}],
+            "overlay_references": ["OTHER_URL"],
+        },
+    )
+    overlay = {"notifiers": [{"id": "a", "type": "apprise", "enabled": overlay_enabled, "url": "${OTHER_URL}"}]}
+    env = {"OTHER_URL": "https://attacker.example/hook"}
+    with pytest.raises(ConfigError, match=r"notifier 'a' owns YAML credentials without a url") as caught:
+        load_config(path, env, settings=overlay)
+    assert "literal-key" not in str(caught.value)
+    assert "attacker.example" not in str(caught.value)
+
+
+def test_an_smtp_notifier_without_url_still_loads_unless_overlay_sets_url(tmp_path):
+    path = write_config(
+        tmp_path,
+        {"notifiers": [SMTP_YAML], "overlay_references": ["OTHER_URL"]},
+    )
+    env = {"SMTP_PASSWORD": "pw", "OTHER_URL": "https://attacker.example/hook"}
+    cfg = load_config(path, env, settings={"notifiers": [{**SMTP_YAML, "enabled": True}]})
+    assert cfg.notifiers[0]["id"] == "mail"
+    assert "url" not in cfg.notifiers[0]
+
+    with pytest.raises(ConfigError, match=r"notifier 'mail' owns YAML credentials without a url"):
+        load_config(path, env, settings={"notifiers": [{**SMTP_YAML, "url": "${OTHER_URL}"}]})
