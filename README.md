@@ -71,7 +71,12 @@ Configuration is `config/config.yml` on the read-only `/config` mount, and state
 lives in the `advisory-radar-data` volume, which is `/data` in the container
 ([a directory works too](docs/deployment.md#state-in-a-directory-instead-of-a-volume));
 start from [examples/config.yml](examples/config.yml) and read
-[docs/configuration.md](docs/configuration.md). Secrets come from environment
+[docs/configuration.md](docs/configuration.md). To validate the configuration,
+settings overlay, watchlist, and any configured environment secrets offline
+(with zero network calls and no state writes), run
+`docker compose exec advisory-radar advisory-radar check` (which uses
+`ADVISORY_RADAR_CONFIG`, or pass `--config <path>` outside the container).
+Secrets come from environment
 variables or a `${NAME_FILE}` reference to a file, never from committed files.
 [docs/deployment.md](docs/deployment.md) is the canonical deployment procedure,
 including Podman (the quadlet at `deploy/podman/advisory-radar.container`) and

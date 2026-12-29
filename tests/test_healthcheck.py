@@ -393,3 +393,311 @@ def test_cli_log_lines_include_level_prefix(tmp_path):
     assert len(lines) == 2, completed.stderr
     assert lines[0].startswith("advisory-radar: ERROR: "), lines[0]
     assert lines[1] == "advisory-radar: INFO: scheduler ready", lines[1]
+
+
+def _write_watchlist(path: Path, *, product_id: str = "example-app") -> Path:
+    import json
+
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "security-watchlist.v1",
+                "debian_source_packages": ["*"],
+                "excluded_products": [],
+                "products": [{"id": product_id, "aliases": ["Example App"], "domains": [], "metadata_only": False}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _forbid_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def blocked(*args: object, **kwargs: object) -> None:
+        raise AssertionError("network access is forbidden during advisory-radar check")
+
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(socket, "create_connection", blocked)
+    monkeypatch.setattr(cli.urllib.request, "urlopen", blocked)
+
+
+def test_check_valid_config_prints_summary_with_timezone_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    import os
+
+    _forbid_network(monkeypatch)
+    previous_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
+    if hasattr(time, "tzset"):
+        time.tzset()
+    try:
+        sources = (
+            "sources:\n"
+            "  - id: feed-on\n"
+            "    type: rss\n"
+            "    url: https://feeds.example.net/advisories.xml\n"
+            "  - id: feed-off\n"
+            "    type: rss\n"
+            "    url: https://feeds.example.net/disabled.xml\n"
+            "    enabled: false\n"
+        )
+        notifiers = (
+            "notifiers:\n"
+            "  - id: hook-on\n"
+            "    type: webhook\n"
+            "    url: ${HOOK_URL}\n"
+            "  - id: hook-off\n"
+            "    type: webhook\n"
+            "    url: ${UNUSED_HOOK_URL}\n"
+            "    enabled: false\n"
+        )
+        extra = "poll_interval: 30m\npass_budget: 5m\nquiet_hours: 22:00-07:00\n"
+        config = write_config(tmp_path, 8080, notifiers=notifiers, extra=extra).read_text(encoding="utf-8")
+        config = config.replace("sources: []\n", sources)
+        cfg_path = tmp_path / "config.yml"
+        cfg_path.write_text(config, encoding="utf-8")
+        settings.save_settings(settings.settings_path(tmp_path / "state.json"), {"digest": True}, now=1)
+        before = sorted(path.name for path in tmp_path.iterdir())
+        hook_secret = "https://hooks.example.net/check-secret-token"
+        env = {
+            "HOOK_URL": hook_secret,
+            "ADVISORY_RADAR_AUTH_TOKEN": "auth-token-0123456789abcdef",
+            "ADVISORY_RADAR_WEBHOOK_SECRET": "hook-token-0123456789abcdef",
+            "ADVISORY_RADAR_FORWARDED_ALLOW_IPS": "192.0.2.10,2001:db8::/32",
+        }
+
+        def forbid_http(*args: object, **kwargs: object) -> tuple[int, dict[str, str], bytes]:
+            raise AssertionError("http transport must not be called during check")
+
+        logger = logging.getLogger("advisory_radar")
+        filters_before = list(logger.filters)
+        code = cli.main(["check", "--config", str(cfg_path)], env=env, http=forbid_http, clock=lambda: 1_700_000_000.0)
+        captured = capsys.readouterr()
+
+        assert code == 0
+        assert f"ok: config valid ({cfg_path})" in captured.out
+        assert "overlay revision: 1" in captured.out
+        assert "storage backend: json" in captured.out
+        assert "poll interval: 30m" in captured.out
+        assert "pass budget: 5m" in captured.out
+        assert "quiet hours: 22:00-07:00 (local timezone: " in captured.out
+        assert "UTC+00:00" in captured.out
+        assert "sources: 1/2 enabled" in captured.out
+        assert "notifiers: 1/2 enabled" in captured.out
+        assert "watchlist: default" in captured.out
+        for secret in (hook_secret, env["ADVISORY_RADAR_AUTH_TOKEN"], env["ADVISORY_RADAR_WEBHOOK_SECRET"]):
+            assert secret not in captured.out
+            assert secret not in captured.err
+        assert sorted(path.name for path in tmp_path.iterdir()) == before
+        assert list(logger.filters) == filters_before
+    finally:
+        if previous_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous_tz
+        if hasattr(time, "tzset"):
+            time.tzset()
+
+
+@pytest.mark.parametrize(
+    ("storage_line", "expected_backend"),
+    [
+        ("", "json"),
+        ("storage: sqlite:///{dir}/state.db\n", "sqlite"),
+        ("storage: postgresql://radar:{password}@db.example/radar\n", "postgresql"),
+    ],
+)
+def test_check_reports_storage_backend_without_leaking_url_or_creating_files(
+    tmp_path, monkeypatch, capsys, storage_line, expected_backend
+):
+    _forbid_network(monkeypatch)
+    password = "pg-super-secret-password-987654"
+    extra = storage_line.format(dir=tmp_path, password=password)
+    cfg_path = write_config(tmp_path, 8080, extra=extra)
+    before = sorted(path.name for path in tmp_path.iterdir())
+
+    code = cli.main(["--config", str(cfg_path), "check"], env={}, clock=lambda: 1_700_000_000.0)
+    captured = capsys.readouterr()
+
+    assert code == 0
+    assert "overlay revision: 0" in captured.out
+    assert f"storage backend: {expected_backend}" in captured.out
+    assert "quiet hours: disabled (local timezone: " in captured.out
+    assert password not in captured.out
+    assert password not in captured.err
+    assert "postgresql://" not in captured.out
+    assert "sqlite:///" not in captured.out
+    assert sorted(path.name for path in tmp_path.iterdir()) == before
+
+
+def test_check_validates_configured_and_saved_watchlist(tmp_path, monkeypatch, capsys):
+    _forbid_network(monkeypatch)
+    saved = _write_watchlist(tmp_path / "watchlist.json", product_id="saved-app")
+    cfg_path = write_config(tmp_path, 8080)
+    assert cli.main(["--config", str(cfg_path), "check"], env={}, clock=lambda: 1_700_000_000.0) == 0
+    assert "watchlist: saved (1 product(s))" in capsys.readouterr().out
+
+    saved.unlink()
+    custom = _write_watchlist(tmp_path / "custom-scope.json", product_id="custom-app")
+    cfg_path = write_config(tmp_path, 8080, extra=f"watchlist: {custom}\n")
+    assert cli.main(["--config", str(cfg_path), "check"], env={}, clock=lambda: 1_700_000_000.0) == 0
+    assert "watchlist: configured (1 product(s))" in capsys.readouterr().out
+
+
+def test_check_never_prints_secrets_from_yaml_file_db_or_env(tmp_path, monkeypatch, capsys):
+    _forbid_network(monkeypatch)
+    yaml_secret = "https://hooks.example.net/YAML-VAR-SECRET-VALUE"
+    file_secret = "https://hooks.example.net/FILE-VAR-SECRET-VALUE"
+    db_secret = "db-password-SECRET-VALUE"
+    auth_token = "auth-token-SECRET-VALUE-0123456789"
+    webhook_secret = "webhook-secret-SECRET-VALUE-0123456789"
+    secret_file = tmp_path / "hook-file-secret"
+    secret_file.write_text(file_secret + "\n", encoding="utf-8")
+    notifiers = (
+        "notifiers:\n"
+        "  - id: from-env\n"
+        "    type: webhook\n"
+        "    url: ${HOOK_ENV}\n"
+        "  - id: from-file\n"
+        "    type: webhook\n"
+        "    url: ${HOOK_FILE}\n"
+    )
+    extra = f"storage: postgresql://radar:{db_secret}@db.example/radar\n"
+    cfg_path = write_config(tmp_path, 8080, notifiers=notifiers, extra=extra)
+    env = {
+        "HOOK_ENV": yaml_secret,
+        "HOOK_FILE": str(secret_file),
+        "ADVISORY_RADAR_AUTH_TOKEN": auth_token,
+        "ADVISORY_RADAR_WEBHOOK_SECRET": webhook_secret,
+    }
+
+    code = cli.main(["--config", str(cfg_path), "check"], env=env, clock=lambda: 1_700_000_000.0)
+    captured = capsys.readouterr()
+
+    assert code == 0
+    combined = captured.out + captured.err
+    for secret in (yaml_secret, file_secret, db_secret, auth_token, webhook_secret):
+        assert secret not in combined
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "invalid_yaml",
+        "broken_overlay",
+        "missing_env_var",
+        "unreadable_env_file",
+        "invalid_configured_watchlist",
+        "invalid_saved_watchlist",
+        "bad_forwarded_ips_wildcard",
+        "bad_forwarded_ips_syntax",
+        "short_auth_token",
+        "conflicting_auth_token",
+        "short_webhook_secret",
+        "conflicting_webhook_secret",
+    ],
+)
+def test_check_rejects_invalid_inputs_with_exit_one_and_no_secret_leak(tmp_path, monkeypatch, caplog, case):
+    _forbid_network(monkeypatch)
+    notifiers = NO_NOTIFIERS
+    extra = ""
+    env: dict[str, str] = {}
+    leaked_markers: list[str] = []
+
+    if case == "invalid_yaml":
+        cfg_path = tmp_path / "config.yml"
+        cfg_path.write_text("sources: [unclosed\n", encoding="utf-8")
+    else:
+        if case == "broken_overlay":
+            (tmp_path / "settings.json").write_text("{not-json", encoding="utf-8")
+        elif case == "missing_env_var":
+            notifiers = "notifiers:\n  - id: hook\n    type: webhook\n    url: ${MISSING_HOOK_URL}\n"
+        elif case == "unreadable_env_file":
+            notifiers = "notifiers:\n  - id: hook\n    type: webhook\n    url: ${HOOK_URL_FILE}\n"
+            missing_file = tmp_path / "secret-dir-marker" / "absent"
+            env["HOOK_URL_FILE"] = str(missing_file)
+            leaked_markers.append(str(missing_file))
+        elif case == "invalid_configured_watchlist":
+            bad_wl = tmp_path / "bad.json"
+            bad_wl.write_text('{"schema": "wrong"}', encoding="utf-8")
+            extra = f"watchlist: {bad_wl}\n"
+        elif case == "invalid_saved_watchlist":
+            (tmp_path / "watchlist.json").write_text('{"schema": "wrong"}', encoding="utf-8")
+        elif case == "bad_forwarded_ips_wildcard":
+            env["ADVISORY_RADAR_FORWARDED_ALLOW_IPS"] = "*"
+        elif case == "bad_forwarded_ips_syntax":
+            env["ADVISORY_RADAR_FORWARDED_ALLOW_IPS"] = "not-an-ip"
+        elif case == "short_auth_token":
+            env["ADVISORY_RADAR_AUTH_TOKEN"] = "too-short-auth"
+            leaked_markers.append("too-short-auth")
+        elif case == "conflicting_auth_token":
+            token_file = tmp_path / "auth-token"
+            token_file.write_text("a" * 32, encoding="utf-8")
+            env["ADVISORY_RADAR_AUTH_TOKEN"] = "b" * 32
+            env["ADVISORY_RADAR_AUTH_TOKEN_FILE"] = str(token_file)
+            leaked_markers.extend(["b" * 32, str(token_file)])
+        elif case == "short_webhook_secret":
+            env["ADVISORY_RADAR_WEBHOOK_SECRET"] = "too-short-hook"
+            leaked_markers.append("too-short-hook")
+        elif case == "conflicting_webhook_secret":
+            hook_file = tmp_path / "hook-secret"
+            hook_file.write_text("c" * 32, encoding="utf-8")
+            env["ADVISORY_RADAR_WEBHOOK_SECRET"] = "d" * 32
+            env["ADVISORY_RADAR_WEBHOOK_SECRET_FILE"] = str(hook_file)
+            leaked_markers.extend(["d" * 32, str(hook_file)])
+        cfg_path = write_config(tmp_path, 8080, notifiers=notifiers, extra=extra)
+
+    logger = logging.getLogger("advisory_radar")
+    filters_before = list(logger.filters)
+    with caplog.at_level(logging.ERROR, logger="advisory_radar"):
+        code = cli.main(["--config", str(cfg_path), "check"], env=env, clock=lambda: 1_700_000_000.0)
+
+    assert code == 1
+    assert_one_plain_error(caplog)
+    for marker in leaked_markers:
+        assert marker not in caplog.text
+    assert not (tmp_path / "state.json").exists()
+    assert not (tmp_path / "state.db").exists()
+    assert list(logger.filters) == filters_before
+
+
+def test_test_notify_uses_shared_delivery_test_entry(tmp_path, monkeypatch):
+    cfg_path = write_config(
+        tmp_path,
+        8080,
+        notifiers="notifiers:\n  - id: hook\n    type: webhook\n    url: ${HOOK_URL}\n",
+        extra="language: en\n",
+    )
+    sentinel = {
+        "kind": "test",
+        "tag": "warning",
+        "title": "shared-test-title",
+        "body": "shared-test-body",
+        "ids": ["TEST"],
+        "cves": [],
+        "levels": {},
+        "source": "advisory-radar",
+        "link": "",
+    }
+    called_with: list[str] = []
+    sent: list[dict] = []
+
+    def fake_entry(language: str) -> dict:
+        called_with.append(language)
+        return sentinel
+
+    def fake_http(method: str, url: str, headers: object, body: bytes | None) -> tuple[int, dict[str, str], bytes]:
+        import json
+
+        sent.append(json.loads(body.decode("utf-8")) if body else {})
+        return 200, {}, b""
+
+    monkeypatch.setattr(cli.notifiers, "delivery_test_entry", fake_entry)
+    code = cli.main(
+        ["--config", str(cfg_path), "test-notify"],
+        env={"HOOK_URL": "https://hooks.example.net/test"},
+        http=fake_http,
+    )
+
+    assert code == 0
+    assert called_with == ["en"]
+    assert sent and sent[0]["title"] == "shared-test-title"
