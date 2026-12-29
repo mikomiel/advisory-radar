@@ -84,10 +84,10 @@ def normalise_id(identifier: str) -> str:
 
 
 def normalise_name(ecosystem: str, name: str) -> str:
-    """The name an ecosystem treats as one package: PyPI collapses ``-_.`` runs, npm and crates.io ignore case."""
+    """The name an ecosystem treats as one package: PyPI collapses ``-_.`` runs; others ignore case (crates: ``_``)."""
     if ecosystem == "PyPI":
         return re.sub(r"[-_.]+", "-", name).lower()
-    if ecosystem == "npm":
+    if ecosystem in ("npm", "Packagist"):
         return name.lower()
     if ecosystem == "crates.io":
         return name.lower().replace("_", "-")

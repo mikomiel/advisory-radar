@@ -74,9 +74,12 @@ advisory (or none for every id it names), an inventory too old to confirm that t
 not apply, or a scan, which lists only what it found something in and so cannot rule out another
 installed version.
 
-- **Versions are compared** for npm, Go modules and crates.io (semantic versioning) and PyPI (PEP
-  440). Another ecosystem is listed but its versions are not compared. A version that does not parse
-  completely is unknown, not guessed. Two things in an advisory's own data are not read either, because
+- **Versions are compared** for npm, Go modules and crates.io (semantic versioning), PyPI (PEP
+  440), and Packagist (Composer/Magento release strings, including patch suffixes such as `-p1`,
+  normalized to four numeric segments so `2.4.7-p1 < 2.4.7.1`). Another ecosystem is listed but its
+  versions are not compared. Branch, dev and rolling labels (`dev-main`, `x-dev`, `2.4.8-2026-oct`)
+  and any version that does not parse completely are unknown, not guessed. Two things in an advisory's
+  own data are not read either, because
   neither shows a version as outside it: a range with no `introduced` event (no event at all, or only
   fixes), and an affected version listed in text that does not parse, which may be the installed one.
   Either never clears an advisory, and the advisory's stored data is marked incomplete, like a cut list

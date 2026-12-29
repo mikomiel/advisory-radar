@@ -84,6 +84,7 @@ def test_package_names_are_normalised_the_way_each_ecosystem_compares_them():
     assert inventory.normalise_name("npm", "@Scope/Name") == "@scope/name"
     assert inventory.normalise_name("crates.io", "Serde_Json") == "serde-json"
     assert inventory.normalise_name("Go", "github.com/Example/Mod") == "github.com/Example/Mod"
+    assert inventory.normalise_name("Packagist", "Vendor/Package-Name") == "vendor/package-name"
 
 
 @pytest.mark.parametrize(
@@ -962,6 +963,8 @@ def test_lookups_use_each_ecosystems_own_name_rules_and_one_finding_is_returned_
     assert stored.versions_of("PyPI", "foo.bar") == ["1.0"]
     assert stored.versions_of("PyPI", "other") == []
     assert stored.versions_of("npm", "foo-bar") == []
+    packagist_stored = Inventory(document_of(cyclonedx(sbom_component("Vendor/Widget", "2.4.7-p1", "composer"))))
+    assert packagist_stored.versions_of("Packagist", "vendor/widget") == ["2.4.7-p1"]
     assert len(stored.findings_for(["ghsa-AAAA-bbbb-CCCC", "cve-2026-0001"])) == 1
     assert stored.findings_for(["CVE-2099-0000"]) == []
 

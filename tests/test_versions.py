@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from advisory_radar.versions import MAX_VERSION_CHARS, evaluate, pep440_key, semver_key, version_key
+from advisory_radar.versions import MAX_VERSION_CHARS, evaluate, packagist_key, pep440_key, semver_key, version_key
 
 
 def in_order(key, *versions: str) -> None:
@@ -84,6 +84,86 @@ def test_an_ecosystem_without_a_comparator_or_an_oversized_version_has_no_key():
     assert version_key("Go", "v1.2.3") == semver_key("1.2.3")
     assert version_key("crates.io", "1.2.3") == semver_key("1.2.3")
     assert version_key("PyPI", "1.2.3") == pep440_key("1.2.3")
+    assert version_key("Packagist", "2.4.7-p1") == packagist_key("2.4.7-p1")
+
+
+def test_packagist_orders_pre_releases_releases_and_patch_suffixes():
+    in_order(
+        packagist_key,
+        "2.4.7-alpha",
+        "2.4.7-alpha1",
+        "2.4.7-beta",
+        "2.4.7-beta1",
+        "2.4.7-beta.2",
+        "2.4.7-rc1",
+        "2.4.7",
+        "2.4.7-p",
+        "2.4.7-p1",
+        "2.4.7-p2",
+        "2.4.7-p10",
+        "2.4.7.1",
+        "2.4.8",
+    )
+
+
+def test_packagist_spellings_leading_v_and_build_metadata_normalize():
+    assert packagist_key("v2.4.7") == packagist_key("V2.4.7") == packagist_key("2.4.7") == packagist_key("2.4.7.0")
+    assert packagist_key("2.4.7+build.1") == packagist_key("2.4.7+other") == packagist_key("2.4.7")
+    assert packagist_key("2.4") == packagist_key("2.4.0") == packagist_key("2.4.0.0")
+    assert packagist_key("2.4.7-p1") == packagist_key("2.4.7.0-p1")
+    assert packagist_key("2.4.7-alpha1") == packagist_key("2.4.7-a1") == packagist_key("2.4.7.alpha.1")
+    assert packagist_key("2.4.7-beta1") == packagist_key("2.4.7-b1") == packagist_key("2.4.7-beta-1")
+    assert packagist_key("2.4.7-rc1") == packagist_key("2.4.7-RC1") == packagist_key("2.4.7-rc.1")
+    assert (
+        packagist_key("2.4.7-p1")
+        == packagist_key("2.4.7-P1")
+        == packagist_key("2.4.7-p.1")
+        == packagist_key("2.4.7-patch1")
+        == packagist_key("2.4.7-patch.1")
+        == packagist_key("2.4.7-pl1")
+        == packagist_key("2.4.7p1")
+        == packagist_key("2.4.7.p1")
+        == packagist_key("2.4.7-p1+meta.1")
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "dev-main",
+        "2.4.x-dev",
+        "x-dev",
+        "2.4.7-dev",
+        "2.4.8-2026-oct",
+        "2.4.7-preview1",
+        "2.4.7-c1",
+        "2.4.7-foo1",
+        "2.4.7-beta1-dev",
+        "2.4.7-1",
+        "2.4.7-",
+        "2.4.7.1.2",
+        "2",
+        "2..4.7",
+        " 2.4.7",
+        "2.4.7 ",
+    ],
+)
+def test_text_that_is_not_a_packagist_release_has_no_key(text):
+    assert packagist_key(text) is None
+
+
+def test_packagist_ranges_evaluate_patch_releases_and_fail_closed_on_unknown_strings():
+    ranges = [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.4.7-p2"}]}]
+    assert evaluate("Packagist", "2.4.7", ranges).affected is True
+    assert evaluate("Packagist", "2.4.7-p1", ranges).affected is True
+    assert (evaluate("Packagist", "2.4.7-p2", ranges).affected, evaluate("Packagist", "2.4.7-p2", ranges).fixed) == (
+        False,
+        "2.4.7-p2",
+    )
+    assert evaluate("Packagist", "2.4.7-p10", ranges).affected is False
+    assert evaluate("Packagist", "2.4.7.1", ranges).affected is False
+    assert evaluate("Packagist", "2.4.8-2026-oct", ranges).affected is None
 
 
 def semver_range(*events: dict, kind: str = "SEMVER") -> list[dict]:

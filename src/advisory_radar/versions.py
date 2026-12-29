@@ -1,9 +1,10 @@
 """Version comparison for the package ecosystems an inventory is judged in.
 
-Two schemes, because that is what the supported ecosystems publish: semantic versioning (npm, Go modules,
-crates.io) and PEP 440 (PyPI). Every other ecosystem is unsupported on purpose. A wrong order becomes a wrong
-"not affected", so a version that does not parse completely, or an ecosystem with no comparator here, answers
-``None`` ("cannot tell"), never a guess and never a plain string comparison.
+Three schemes, because that is what the supported ecosystems publish: semantic versioning (npm, Go modules,
+crates.io), PEP 440 (PyPI), and Composer/Packagist release strings (Packagist, including patch suffixes such as
+``-p1``). Every other ecosystem is unsupported on purpose. A wrong order becomes a wrong "not affected", so a
+version that does not parse completely, or an ecosystem with no comparator here, answers ``None`` ("cannot tell"),
+never a guess and never a plain string comparison.
 
 The range logic follows the OSV schema: a range is a list of ``introduced``, ``fixed`` and ``last_affected``
 events, read in version order. ``GIT`` ranges name commits, not versions, and are never evaluated. A range that
@@ -19,7 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 #: The OSV ecosystem names this module can compare, and the scheme each one uses.
-SUPPORTED_ECOSYSTEMS = ("npm", "Go", "crates.io", "PyPI")
+SUPPORTED_ECOSYSTEMS = ("npm", "Go", "crates.io", "PyPI", "Packagist")
 
 _SEMVER = re.compile(
     r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
@@ -37,9 +38,20 @@ _PEP440 = re.compile(
     """,
     re.VERBOSE | re.IGNORECASE,
 )
+_PACKAGIST = re.compile(
+    r"""
+    v?
+    (?P<release>[0-9]+(?:\.[0-9]+){1,3})
+    (?:[-.]?(?P<label>alpha|beta|rc|patch|pl|a|b|p)(?:[-.]?(?P<number>[0-9]+))?)?
+    (?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
 #: The longest version this module parses; a hostile value cannot make a regular expression or a tuple large.
 MAX_VERSION_CHARS = 128
 _PRE_RANK = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2, "pre": 2, "preview": 2}
+_PACKAGIST_PRE_RANK = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "rc": 2}
+_PACKAGIST_PATCH = frozenset({"p", "pl", "patch"})
 #: Sorts before every real version key: the OSV ``introduced: "0"`` event.
 _FLOOR: tuple = ()
 
@@ -87,11 +99,36 @@ def pep440_key(version: str) -> Key | None:
     return (int(match["epoch"] or 0), tuple(release), pre, post or (0,), dev)
 
 
+def packagist_key(version: str) -> Key | None:
+    """A sortable key for a Composer/Packagist release string, or ``None``.
+
+    Accepts an optional leading ``v``/``V``, 2-4 numeric segments, an optional pre-release (``alpha``/``a``,
+    ``beta``/``b``, ``rc``) or patch (``p``/``pl``/``patch``) suffix with optional dot/dash separator, and ignored
+    ``+build`` metadata. Branch, dev and rolling labels return ``None``.
+    """
+    match = _PACKAGIST.fullmatch(version)
+    if match is None:
+        return None
+    release = [int(part) for part in match["release"].split(".")]
+    # Composer normalizes -pN to X.Y.Z.0-patchN (so 2.4.7.0-patchN < 2.4.7.1).
+    while len(release) < 4:
+        release.append(0)
+    label = match["label"]
+    if label is None:
+        stage: tuple = (1,)
+    else:
+        lowered = label.lower()
+        number = int(match["number"] or 0)
+        stage = (2, number) if lowered in _PACKAGIST_PATCH else (0, _PACKAGIST_PRE_RANK[lowered], number)
+    return (tuple(release), stage)
+
+
 _SCHEMES: dict[str, Callable[[str], Key | None]] = {
     "npm": semver_key,
     "Go": semver_key,
     "crates.io": semver_key,
     "PyPI": pep440_key,
+    "Packagist": packagist_key,
 }
 
 
