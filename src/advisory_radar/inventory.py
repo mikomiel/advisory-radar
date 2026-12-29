@@ -35,7 +35,7 @@ LOG = logging.getLogger("advisory_radar")
 
 INVENTORY_NAME = "inventory.json"
 SCHEMA = "advisory-radar-inventory.v1"
-FORMATS = ("osv-scanner", "cyclonedx", "spdx")
+FORMATS = ("osv-scanner", "cyclonedx", "spdx", "merged")
 #: One import is read whole, so it is capped like a feed: the same 8 MiB, for the same reason (a parsed tree costs
 #: many times its source in memory).
 MAX_INVENTORY_BYTES = MAX_FEED_BYTES
@@ -54,6 +54,8 @@ MAX_FILENAME_CHARS = 120
 MAX_DROP_ENTRIES = 1000
 #: The origins an import records: the web upload and the file dropped in the configured directory.
 ORIGINS = ("upload", "drop")
+#: The drop-directory reading modes: newest file only (default) or all ``*.json`` files merged fail-closed.
+DROP_MODES = ("latest", "merge")
 #: purl types read, and the OSV ecosystem each one names. Others (distro packages, containers) are skipped and
 #: counted: an advisory about a language package cannot be judged against them.
 _PURL_ECOSYSTEMS = {
@@ -162,7 +164,7 @@ def _sbom_component(purl: str, version: str) -> dict | None:
     return _component(ecosystem, name, version or from_purl)
 
 
-def _cyclonedx(document: Mapping) -> tuple[list[dict], str, int]:
+def _cyclonedx(document: Mapping) -> tuple[list[dict], str, int, int]:
     _text(document.get("specVersion"), "specVersion", 16, required=True)
     metadata = document.get("metadata")
     info = _object(metadata, "metadata") if metadata else {}
@@ -194,10 +196,10 @@ def _cyclonedx(document: Mapping) -> tuple[list[dict], str, int]:
             skipped += 1
         else:
             found.append(component)
-    return found, created, skipped
+    return found, created, skipped, visited
 
 
-def _spdx(document: Mapping) -> tuple[list[dict], str, int]:
+def _spdx(document: Mapping) -> tuple[list[dict], str, int, int]:
     _text(document.get("spdxVersion"), "spdxVersion", 16, required=True)
     info = document.get("creationInfo")
     created = _text(_object(info, "creationInfo").get("created"), "creationInfo.created", 40) if info else ""
@@ -222,7 +224,7 @@ def _spdx(document: Mapping) -> tuple[list[dict], str, int]:
             skipped += 1
         else:
             found.append(component)
-    return found, created, skipped
+    return found, created, skipped, len(packages)
 
 
 #: The member of a ``groups[]`` entry that carries call analysis, in the two spellings OSV-Scanner's layouts use. Both
@@ -285,7 +287,7 @@ def _fixed(ecosystem: str, name: str, version: str, affected: object) -> str:
     return ", ".join(dict.fromkeys(fixes[:3]))[:MAX_NAME_CHARS]
 
 
-def _osv_scanner(document: Mapping) -> tuple[list[dict], list[dict]]:
+def _osv_scanner(document: Mapping) -> tuple[list[dict], list[dict], dict[str, int]]:
     """Components and findings from OSV-Scanner's JSON output (``results[].packages[]``).
 
     A finding is one vulnerability the scanner matched to one installed package version: its ids (the record id
@@ -341,7 +343,7 @@ def _osv_scanner(document: Mapping) -> tuple[list[dict], list[dict]]:
                     "fixed": _fixed(ecosystem, name, version, record.get("affected")),
                     "called": called,
                 }
-    return list(components.values()), list(findings.values())
+    return list(components.values()), list(findings.values()), listed
 
 
 def display_name(name: str) -> str:
@@ -351,14 +353,11 @@ def display_name(name: str) -> str:
     return cleaned[:MAX_FILENAME_CHARS] or "unnamed"
 
 
-def parse(data: bytes, *, name: str, now: int, origin: str) -> dict:
-    """The stored inventory document for one import, or :class:`InventoryError` and nothing else.
+def _parse_with_counts(data: bytes, *, name: str, now: int, origin: str) -> tuple[dict, dict[str, int]]:
+    """Parse one import into ``(document, raw_counts)``; nothing but :class:`InventoryError` leaves for bad data.
 
-    "Nothing else" holds whatever ``data`` holds; an unknown ``origin`` is a caller's bug and raises ``ValueError``.
-    Nothing here runs, fetches or resolves anything in ``data``: it is decoded as UTF-8 JSON and read field by
-    field. A document that is not one of the three supported formats is refused rather than guessed at. So is a
-    file that trips a fault no check foresaw: the message then names only the kind of error, so the callers
-    (a pass, an upload) need no net of their own.
+    ``raw_counts`` records the listed entry counts before deduplication or skipping (``components``, ``findings``,
+    and ``call-analysis groups``) so merge mode enforces aggregate ``MAX_ENTRIES`` bounds without trusting dedup.
     """
     if origin not in ORIGINS:
         raise ValueError(f"unknown origin {origin!r}")
@@ -375,18 +374,26 @@ def parse(data: bytes, *, name: str, now: int, origin: str) -> dict:
     created = ""
     skipped = 0
     findings: list[dict] = []
+    counts = {"components": 0, "findings": 0, "call-analysis groups": 0}
     try:
         if document.get("bomFormat") == "CycloneDX":
             fmt = "cyclonedx"
-            components, created, skipped = _cyclonedx(document)
+            components, created, skipped, visited = _cyclonedx(document)
+            counts["components"] = visited
         elif "spdxVersion" in document:
             fmt = "spdx"
             if not str(document["spdxVersion"]).startswith("SPDX-2."):
                 raise InventoryError("only SPDX 2.x JSON documents are supported")
-            components, created, skipped = _spdx(document)
+            components, created, skipped, total_packages = _spdx(document)
+            counts["components"] = total_packages
         elif "results" in document:
             fmt = "osv-scanner"
-            components, findings = _osv_scanner(document)
+            components, findings, listed = _osv_scanner(document)
+            counts = {
+                "components": listed["packages"],
+                "findings": listed["findings"],
+                "call-analysis groups": listed["call-analysis groups"],
+            }
         else:
             raise InventoryError("the file is not an OSV-Scanner result, a CycloneDX SBOM or an SPDX 2.x SBOM")
     except InventoryError:
@@ -400,21 +407,37 @@ def parse(data: bytes, *, name: str, now: int, origin: str) -> dict:
         raise InventoryError("the SBOM lists no component with a package URL of a supported type")
     if len(components) > MAX_ENTRIES:
         raise InventoryError(f"the document has more than {MAX_ENTRIES} components")
-    return {
-        "schema": SCHEMA,
-        "format": fmt,
-        "name": display_name(name),
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "size": len(data),
-        "imported_at": now,
-        "origin": origin,
-        "created": "".join(char for char in created if char.isprintable()),
-        # A scan result lists the packages it found something in; only an SBOM claims to list every component.
-        "complete": fmt != "osv-scanner",
-        "skipped": skipped,
-        "components": components,
-        "findings": findings,
-    }
+    return (
+        {
+            "schema": SCHEMA,
+            "format": fmt,
+            "name": display_name(name),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "size": len(data),
+            "imported_at": now,
+            "origin": origin,
+            "created": "".join(char for char in created if char.isprintable()),
+            # A scan result lists the packages it found something in; only an SBOM claims to list every component.
+            "complete": fmt != "osv-scanner",
+            "skipped": skipped,
+            "components": components,
+            "findings": findings,
+        },
+        counts,
+    )
+
+
+def parse(data: bytes, *, name: str, now: int, origin: str) -> dict:
+    """The stored inventory document for one import, or :class:`InventoryError` and nothing else.
+
+    "Nothing else" holds whatever ``data`` holds; an unknown ``origin`` is a caller's bug and raises ``ValueError``.
+    Nothing here runs, fetches or resolves anything in ``data``: it is decoded as UTF-8 JSON and read field by
+    field. A document that is not one of the three supported formats is refused rather than guessed at. So is a
+    file that trips a fault no check foresaw: the message then names only the kind of error, so the callers
+    (a pass, an upload) need no net of their own.
+    """
+    document, _ = _parse_with_counts(data, name=name, now=now, origin=origin)
+    return document
 
 
 class Inventory:
@@ -562,16 +585,217 @@ def _read(path: Path) -> bytes:
         return handle.read(MAX_INVENTORY_BYTES + 1)
 
 
-def pick_up(directory: Path, state: dict, path: Path, now: int) -> None:
-    """Import the newest file in the drop ``directory`` when it is not the one the last look already handled.
+def _drop_entries(directory: Path) -> list[tuple[str, os.stat_result | None]]:
+    """Every non-hidden ``*.json`` entry in ``directory``, sorted by name, without following links.
 
-    The file's own digest is what is remembered (``state["inventory_drop"]``), not the stored inventory's: an
-    upload made since must not be undone by a drop file nobody changed, and a file that is refused is refused
-    once -- the next look finds the same digest and says nothing. A refused or unreadable file never changes
-    the stored inventory and never fails the pass: ``parse`` raises nothing but ``InventoryError`` for any file
-    content, so that and ``OSError`` are every fault to expect here. A file that parses but cannot be stored is
-    not remembered, so the next pass tries it again.
+    Raises :class:`InventoryError` when ``directory`` holds more than ``MAX_DROP_ENTRIES`` entries so merge mode
+    never silently drops files past the directory limit.
     """
+    found: list[tuple[str, os.stat_result | None]] = []
+    with os.scandir(directory) as entries:
+        for position, entry in enumerate(entries):
+            if position >= MAX_DROP_ENTRIES:
+                raise InventoryError(f"the drop directory has more than {MAX_DROP_ENTRIES} entries")
+            if entry.name.startswith(".") or not entry.name.lower().endswith(".json"):
+                continue
+            try:
+                info: os.stat_result | None = entry.stat(follow_symlinks=False)
+            except OSError:
+                info = None
+            found.append((entry.name, info))
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def _entries_snapshot(entries: list[tuple[str, os.stat_result | None]]) -> list[tuple[str, int, int, int]] | None:
+    snapshot: list[tuple[str, int, int, int]] = []
+    for name, info in entries:
+        if info is None:
+            return None
+        snapshot.append((name, info.st_ino, info.st_size, info.st_mtime_ns))
+    return snapshot
+
+
+def _entries_fingerprint(entries: list[tuple[str, os.stat_result | None]], error: str) -> str:
+    digest = hashlib.sha256()
+    digest.update(error.encode("utf-8"))
+    for name, info in entries:
+        sig = f"{info.st_mode}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}" if info is not None else "err"
+        raw_name = name.encode("utf-8", errors="surrogateescape")
+        digest.update(len(raw_name).to_bytes(4, "big"))
+        digest.update(raw_name)
+        digest.update(b":")
+        digest.update(sig.encode("ascii"))
+        digest.update(b"\n")
+    return f"merge-err:{digest.hexdigest()}"
+
+
+def _merge_digest(file_digests: list[tuple[str, str]]) -> str:
+    digest = hashlib.sha256()
+    for name, file_hash in file_digests:
+        raw_name = name.encode("utf-8", errors="surrogateescape")
+        digest.update(len(raw_name).to_bytes(4, "big"))
+        digest.update(raw_name)
+        digest.update(file_hash.encode("ascii"))
+    return digest.hexdigest()
+
+
+def _record_refusal(state: dict, seen: str, shown: str, now: int, error: str) -> None:
+    LOG.warning("inventory file %s was refused (%s); the previous inventory stays", shown, error)
+    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "refused", "error": error}
+
+
+def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
+    """Merge every non-hidden ``*.json`` file in ``directory`` incrementally; any bad file refuses the whole merge."""
+    previous = state.get("inventory_drop")
+    last = previous.get("seen") if isinstance(previous, dict) else None
+    try:
+        entries = _drop_entries(directory)
+    except OSError:
+        LOG.debug("inventory drop directory %s cannot be read", directory)
+        return
+    except InventoryError as exc:
+        seen = "merge-overflow"
+        if seen != last:
+            _record_refusal(state, seen, "drop directory", now, str(exc))
+        return
+    if not entries:
+        return
+    size_limit_mib = MAX_INVENTORY_BYTES // (1024 * 1024)
+    for name, info in entries:
+        error = ""
+        if info is None:
+            error = "the file could not be read"
+        elif stat.S_ISLNK(info.st_mode):
+            error = "the file is a symlink"
+        elif not stat.S_ISREG(info.st_mode):
+            error = "the file is not a regular file"
+        elif info.st_size > MAX_INVENTORY_BYTES:
+            error = f"the file is larger than {size_limit_mib} MiB"
+        if error:
+            seen = _entries_fingerprint(entries, error)
+            if seen != last:
+                _record_refusal(state, seen, display_name(name), now, error)
+            return
+    file_digests: list[tuple[str, str]] = []
+    for name, _ in entries:
+        try:
+            data = _read(directory / name)
+        except (InventoryError, OSError) as exc:
+            error = str(exc) if isinstance(exc, InventoryError) else "the file could not be read"
+            seen = _entries_fingerprint(entries, error)
+            if seen != last:
+                _record_refusal(state, seen, display_name(name), now, error)
+            return
+        file_digests.append((name, hashlib.sha256(data).hexdigest()))
+    combined = _merge_digest(file_digests)
+    seen = f"merge:{combined}"
+    if seen == last:
+        return
+    totals = {"components": 0, "findings": 0, "call-analysis groups": 0}
+    components: dict[tuple[str, str, str], dict] = {}
+    findings: dict[tuple[tuple[str, ...], str, str, str], dict] = {}
+    formats: set[str] = set()
+    total_size = skipped = 0
+    created = ""
+    complete = True
+    shown = f"merged ({len(entries)} files)"
+    try:
+        for name, expected_hash in file_digests:
+            shown = display_name(name)
+            try:
+                data = _read(directory / name)
+            except (InventoryError, OSError):
+                LOG.warning("inventory file %s could not be re-read; the next pass tries again", shown)
+                return
+            if hashlib.sha256(data).hexdigest() != expected_hash:
+                LOG.warning("inventory file %s changed while being read; the next pass tries again", shown)
+                return
+            doc, counts = _parse_with_counts(data, name=name, now=now, origin="drop")
+            del data
+            for kind in ("components", "findings", "call-analysis groups"):
+                totals[kind] += counts[kind]
+                if totals[kind] > MAX_ENTRIES:
+                    raise InventoryError(f"the merged inventory has more than {MAX_ENTRIES} {kind}")
+            total_size += doc["size"]
+            skipped += doc["skipped"]
+            complete = complete and doc["complete"]
+            formats.add(doc["format"])
+            if doc["created"] and doc["created"] > created:
+                created = doc["created"]
+            for item in doc["components"]:
+                key = (item["ecosystem"], normalise_name(item["ecosystem"], item["name"]), item["version"])
+                components.setdefault(key, item)
+            for finding in doc["findings"]:
+                key = (
+                    tuple(sorted(finding["ids"])),
+                    finding["ecosystem"],
+                    normalise_name(finding["ecosystem"], finding["name"]),
+                    finding["version"],
+                )
+                previous_finding = findings.get(key)
+                if previous_finding is None:
+                    findings[key] = dict(finding)
+                else:
+                    previous_finding["called"] = _merge_called(previous_finding["called"], finding["called"])
+                    if not previous_finding["fixed"] and finding["fixed"]:
+                        previous_finding["fixed"] = finding["fixed"]
+            del doc
+        fmt = next(iter(formats)) if len(formats) == 1 else "merged"
+        shown = display_name(file_digests[0][0]) if len(file_digests) == 1 else f"merged ({len(file_digests)} files)"
+        document = {
+            "schema": SCHEMA,
+            "format": fmt,
+            "name": shown,
+            "sha256": combined,
+            "size": total_size,
+            "imported_at": now,
+            "origin": "drop",
+            "created": created,
+            "complete": complete,
+            "skipped": skipped,
+            "components": list(components.values()),
+            "findings": list(findings.values()),
+        }
+    except InventoryError as exc:
+        _record_refusal(state, seen, shown, now, str(exc))
+        return
+    initial = _entries_snapshot(entries)
+    try:
+        current = _entries_snapshot(_drop_entries(directory))
+    except (InventoryError, OSError):
+        LOG.warning("inventory drop directory changed while being read; the next pass tries again")
+        return
+    if initial is None or current is None or current != initial:
+        LOG.warning("inventory drop directory changed while being read; the next pass tries again")
+        return
+    try:
+        save(path, document)
+    except OSError:
+        LOG.warning("inventory file %s could not be stored; the next pass tries again", shown)
+        return
+    LOG.info("inventory: imported %s from the drop directory", shown)
+    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "imported", "error": ""}
+
+
+def pick_up(directory: Path, state: dict, path: Path, now: int, *, mode: str = "latest") -> None:
+    """Import from the drop ``directory`` when its content differs from what the last look handled.
+
+    In ``"latest"`` mode (the default), the newest regular ``*.json`` file is imported and remembered by its own
+    digest (``state["inventory_drop"]``): an upload made since must not be undone by a drop file nobody changed,
+    and a file that is refused is refused once -- the next look finds the same digest and says nothing. In
+    ``"merge"`` mode, every non-hidden ``*.json`` file is merged incrementally into one document, failing closed if
+    any file is corrupt, unreadable, a symlink, non-regular, or pushes the directory or raw totals past their
+    limits, and retrying on the next pass if directory membership changes mid-merge. A refused or unreadable input
+    never changes the stored inventory and never fails the pass: ``parse`` raises nothing but ``InventoryError``
+    for any file content, so that and ``OSError`` are every fault to expect here. A document that parses but cannot
+    be stored is not remembered, so the next pass tries it again.
+    """
+    if mode not in DROP_MODES:
+        raise ValueError(f"unknown inventory mode {mode!r}")
+    if mode == "merge":
+        _pick_up_merged(directory, state, path, now)
+        return
     try:
         newest = _newest_file(directory)
     except OSError:
@@ -597,27 +821,30 @@ def pick_up(directory: Path, state: dict, path: Path, now: int) -> None:
     if seen == last:
         return
     if document is None:
-        LOG.warning("inventory file %s was refused (%s); the previous inventory stays", shown, error)
-    else:
-        try:
-            save(path, document)
-        except OSError:
-            LOG.warning("inventory file %s could not be stored; the next pass tries again", shown)
-            return
-        LOG.info("inventory: imported %s from the drop directory", shown)
-    outcome = "refused" if document is None else "imported"
-    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": outcome, "error": error}
+        _record_refusal(state, seen, shown, now, error)
+        return
+    try:
+        save(path, document)
+    except OSError:
+        LOG.warning("inventory file %s could not be stored; the next pass tries again", shown)
+        return
+    LOG.info("inventory: imported %s from the drop directory", shown)
+    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "imported", "error": ""}
 
 
-def refresh(state_path: Path, directory: Path | None, state: dict, now: int) -> Inventory | None:
-    """What a pass does about the inventory: take a new drop file, then return the stored inventory if it reads.
+def refresh(
+    state_path: Path, directory: Path | None, state: dict, now: int, *, mode: str = "latest"
+) -> Inventory | None:
+    """What a pass does about the inventory: take a new drop file (or merge), then return the stored inventory.
 
     ``load`` raises nothing but ``InventoryError``, so an inventory that cannot be read is logged and skipped here,
     never raised into the pass.
     """
+    if mode not in DROP_MODES:
+        raise ValueError(f"unknown inventory mode {mode!r}")
     path = inventory_path(state_path)
     if directory is not None:
-        pick_up(directory, state, path, now)
+        pick_up(directory, state, path, now, mode=mode)
     try:
         return load(path)
     except InventoryError as exc:

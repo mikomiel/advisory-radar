@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from advisory_radar import applicability, core, inventory
+from advisory_radar.config import ConfigError, load_config
 from advisory_radar.inventory import Inventory, InventoryError, parse
 from inventory_fixtures import (
     AFFECTED_NPM,
@@ -1093,3 +1094,333 @@ def test_refresh_returns_the_stored_inventory_and_says_nothing_of_a_damaged_one(
     with caplog.at_level(logging.WARNING, logger="advisory_radar"):
         assert inventory.refresh(state_path, None, {}, NOW) is None
     assert "no applicability evidence is recorded" in caplog.text
+
+
+# --- merge mode and inventory.mode config -------------------------------------------------------------
+
+
+def _write_inventory_config(tmp_path: Path, extra: str) -> Path:
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        "sources: []\nnotifiers: []\n" + f"state_path: {tmp_path / 'state.json'}\n" + extra,
+        encoding="utf-8",
+    )
+    return cfg_path
+
+
+def test_inventory_mode_defaults_to_latest_and_accepts_merge(tmp_path):
+    default_cfg = load_config(_write_inventory_config(tmp_path, "inventory:\n  dir: drop\n"), {})
+    assert default_cfg.inventory_mode == "latest"
+    merge_cfg = load_config(_write_inventory_config(tmp_path, "inventory:\n  dir: drop\n  mode: merge\n"), {})
+    assert merge_cfg.inventory_mode == "merge"
+
+
+@pytest.mark.parametrize("bad_mode", ["all", "union", "true", "123", "''"])
+def test_inventory_mode_rejects_invalid_values_without_echoing_them(tmp_path, bad_mode):
+    cfg_path = _write_inventory_config(tmp_path, f"inventory:\n  dir: drop\n  mode: {bad_mode}\n")
+    with pytest.raises(ConfigError, match="inventory.mode must be one of latest, merge") as exc_info:
+        load_config(cfg_path, {})
+    assert "all" not in str(exc_info.value) and "union" not in str(exc_info.value)
+
+
+def test_refresh_defaults_to_latest_and_rejects_unknown_mode(tmp_path):
+    state_path = tmp_path / "state.json"
+    directory = tmp_path / "drop"
+    directory.mkdir()
+    drop(directory, "old.json", cyclonedx(sbom_component("old-lib", "1.0.0")), at=1_000)
+    drop(directory, "new.json", cyclonedx(sbom_component("new-lib", "1.0.0")), at=2_000)
+    loaded = inventory.refresh(state_path, directory, {}, NOW)
+    assert loaded is not None and loaded.name == "new.json"
+    assert loaded.versions_of("npm", "old-lib") == []
+    with pytest.raises(ValueError, match="unknown inventory mode"):
+        inventory.pick_up(directory, {}, tmp_path / inventory.INVENTORY_NAME, NOW, mode="bogus")
+    with pytest.raises(ValueError, match="unknown inventory mode"):
+        inventory.refresh(state_path, None, {}, NOW, mode="bogus")
+
+
+def test_merge_combines_multiple_sboms_and_preserves_complete_and_skipped(tmp_path):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    drop(
+        directory,
+        "a-service.json",
+        cyclonedx(
+            sbom_component("Vendor/Widget", "2.4.7-p1", "composer"),
+            sbom_component("shared-lib", "1.0.0"),
+        ),
+    )
+    drop(
+        directory,
+        "b-service.json",
+        spdx(
+            sbom_component("vendor/widget", "2.4.7-p1", "composer"),
+            sbom_component("other-lib", "2.0.0"),
+            {"name": "untracked", "version": "1.0.0", "purl": "pkg:deb/debian/untracked@1.0.0"},
+        ),
+    )
+    inventory.pick_up(directory, state, path, NOW, mode="merge")
+    loaded = inventory.load(path)
+    assert loaded is not None
+    assert (loaded.format, loaded.name, loaded.origin, loaded.complete, loaded.skipped) == (
+        "merged",
+        "merged (2 files)",
+        "drop",
+        True,
+        1,
+    )
+    assert loaded.versions_of("Packagist", "vendor/widget") == ["2.4.7-p1"]
+    assert loaded.versions_of("npm", "shared-lib") == ["1.0.0"]
+    assert loaded.versions_of("npm", "other-lib") == ["2.0.0"]
+    assert len(loaded.components) == 3
+    inventory.pick_up(directory, state, path, NOW + 100, mode="merge")
+    assert inventory.load(path).imported_at == NOW
+    drop(directory, "c-service.json", cyclonedx(sbom_component("third-lib", "3.0.0")))
+    inventory.pick_up(directory, state, path, NOW + 200, mode="merge")
+    reloaded = inventory.load(path)
+    assert reloaded is not None and reloaded.imported_at == NOW + 200
+    assert reloaded.name == "merged (3 files)" and reloaded.versions_of("npm", "third-lib") == ["3.0.0"]
+
+
+def test_merge_with_scan_sets_complete_false_and_combines_findings(tmp_path):
+    directory, state = tmp_path / "drop", {}
+    directory.mkdir()
+    drop(directory, "a-sbom.json", cyclonedx(sbom_component("safe-lib", "2.0.0")))
+    drop(directory, "b-scan.json", osv_scanner(scan_finding("npm", PACKAGE, "2.3.0", GHSA, called=False)))
+    drop(directory, "c-scan.json", osv_scanner(scan_finding("npm", PACKAGE, "2.3.0", GHSA, called=True)))
+    loaded = inventory.refresh(tmp_path / "state.json", directory, state, NOW, mode="merge")
+    assert loaded is not None
+    assert loaded.format == "merged" and loaded.complete is False
+    assert loaded.versions_of("npm", "safe-lib") == ["2.0.0"]
+    findings = loaded.findings_for([GHSA])
+    assert len(findings) == 1 and findings[0]["called"] is True
+
+
+def test_merge_single_file_keeps_its_format_and_name(tmp_path):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    drop(directory, "only.json", cyclonedx(sbom_component("only-lib", "1.0.0")))
+    inventory.pick_up(directory, state, path, NOW, mode="merge")
+    loaded = inventory.load(path)
+    assert loaded is not None and (loaded.format, loaded.name, loaded.complete) == ("cyclonedx", "only.json", True)
+
+
+def test_merge_fails_closed_on_corrupt_file_and_logs_once(tmp_path, caplog):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    inventory.save(path, stored_document())
+    kept = path.read_bytes()
+    drop(directory, "a-good.json", cyclonedx(sbom_component("good-lib", "1.0.0")))
+    drop(directory, "b-bad.json", b"{not-json")
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        inventory.pick_up(directory, state, path, NOW, mode="merge")
+        inventory.pick_up(directory, state, path, NOW + 60, mode="merge")
+    assert path.read_bytes() == kept
+    refusals = [record for record in caplog.records if "was refused" in record.getMessage()]
+    assert len(refusals) == 1 and "b-bad.json" in refusals[0].getMessage()
+    assert state["inventory_drop"]["outcome"] == "refused"
+    drop(directory, "b-bad.json", cyclonedx(sbom_component("fixed-lib", "2.0.0")))
+    inventory.pick_up(directory, state, path, NOW + 120, mode="merge")
+    loaded = inventory.load(path)
+    assert loaded is not None and state["inventory_drop"]["outcome"] == "imported"
+    assert loaded.versions_of("npm", "good-lib") == ["1.0.0"]
+    assert loaded.versions_of("npm", "fixed-lib") == ["2.0.0"]
+
+
+def test_merge_refuses_symlinks_and_non_regular_files(tmp_path):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(cyclonedx(sbom_component("outside-lib", "1.0.0")))
+    drop(directory, "good.json", cyclonedx(sbom_component("good-lib", "1.0.0")))
+    link = directory / "link.json"
+    link.symlink_to(outside)
+    inventory.pick_up(directory, state, path, NOW, mode="merge")
+    assert not path.exists()
+    assert state["inventory_drop"]["outcome"] == "refused"
+    assert "symlink" in state["inventory_drop"]["error"]
+
+    link.unlink()
+    (directory / "subdir.json").mkdir()
+    inventory.pick_up(directory, state, path, NOW + 60, mode="merge")
+    assert not path.exists()
+    assert state["inventory_drop"]["outcome"] == "refused"
+    assert "not a regular file" in state["inventory_drop"]["error"]
+
+    (directory / "subdir.json").rmdir()
+    link.symlink_to(tmp_path / "missing.json")
+    inventory.pick_up(directory, state, path, NOW + 120, mode="merge")
+    assert not path.exists()
+    assert "symlink" in state["inventory_drop"]["error"]
+
+
+def test_merge_refuses_drop_directory_overflow_and_raw_counts_stop_before_later_files(tmp_path, monkeypatch):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    # Duplicates and skipped entries still count towards raw MAX_ENTRIES (2 + 2 = 4 > 3), stopping before c.json.
+    drop(
+        directory,
+        "a.json",
+        cyclonedx(sbom_component("dup-lib", "1.0.0"), {"name": "skip", "purl": "pkg:deb/debian/skip@1"}),
+    )
+    drop(
+        directory,
+        "b.json",
+        cyclonedx(sbom_component("dup-lib", "1.0.0"), sbom_component("dup-lib", "1.0.0")),
+    )
+    drop(directory, "c.json", cyclonedx(sbom_component("never-parsed", "1.0.0")))
+    parsed_names: list[str] = []
+    real_parse = inventory._parse_with_counts
+
+    def spy_parse(data: bytes, *, name: str, now: int, origin: str):
+        parsed_names.append(name)
+        return real_parse(data, name=name, now=now, origin=origin)
+
+    monkeypatch.setattr(inventory, "MAX_ENTRIES", 3)
+    monkeypatch.setattr(inventory, "_parse_with_counts", spy_parse)
+    inventory.pick_up(directory, state, path, NOW, mode="merge")
+    assert not path.exists()
+    assert parsed_names == ["a.json", "b.json"]
+    assert state["inventory_drop"]["outcome"] == "refused"
+    assert "more than 3 components" in state["inventory_drop"]["error"]
+
+    monkeypatch.setattr(inventory, "MAX_ENTRIES", 20_000)
+    monkeypatch.setattr(inventory, "MAX_DROP_ENTRIES", 2)
+    inventory.pick_up(directory, state, path, NOW + 60, mode="merge")
+    assert not path.exists()
+    assert state["inventory_drop"]["outcome"] == "refused"
+    assert "more than 2 entries" in state["inventory_drop"]["error"]
+
+
+def test_merge_refuses_total_findings_and_call_analysis_groups_incrementally(tmp_path, monkeypatch):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    scan_with = lambda vuln_ids, group_ids=(): json.dumps(  # noqa: E731
+        {
+            "results": [
+                {
+                    "packages": [
+                        {
+                            "package": {"ecosystem": "npm", "name": "pkg-a", "version": "1.0.0"},
+                            "groups": [{"ids": [identifier]} for identifier in group_ids],
+                            "vulnerabilities": [{"id": identifier} for identifier in vuln_ids],
+                        }
+                    ]
+                }
+            ]
+        }
+    ).encode()
+    # One package per file keeps components (2) within MAX_ENTRIES=2 while findings hit 3 before c.json.
+    drop(directory, "a.json", scan_with(["GHSA-0000-0000-0001", "GHSA-0000-0000-0002"]))
+    drop(directory, "b.json", scan_with(["GHSA-0000-0000-0003"]))
+    drop(directory, "c.json", scan_with(["GHSA-0000-0000-0004"]))
+    parsed_names: list[str] = []
+    real_parse = inventory._parse_with_counts
+
+    def spy_parse(data: bytes, *, name: str, now: int, origin: str):
+        parsed_names.append(name)
+        return real_parse(data, name=name, now=now, origin=origin)
+
+    monkeypatch.setattr(inventory, "MAX_ENTRIES", 2)
+    monkeypatch.setattr(inventory, "_parse_with_counts", spy_parse)
+    inventory.pick_up(directory, state, path, NOW, mode="merge")
+    assert not path.exists()
+    assert parsed_names == ["a.json", "b.json"]
+    assert state["inventory_drop"]["outcome"] == "refused"
+    assert "more than 2 findings" in state["inventory_drop"]["error"]
+
+    # Call-analysis groups also trip aggregate MAX_ENTRIES incrementally (1 + 2 = 3 > 2, while packages/findings <= 2).
+    group_dir = tmp_path / "groups"
+    group_dir.mkdir()
+    drop(group_dir, "a.json", scan_with([], ["GHSA-0000-0000-0001"]))
+    drop(group_dir, "b.json", scan_with([], ["GHSA-0000-0000-0002", "GHSA-0000-0000-0003"]))
+    drop(group_dir, "c.json", scan_with([], ["GHSA-0000-0000-0004"]))
+    parsed_names.clear()
+    group_state: dict = {}
+    inventory.pick_up(group_dir, group_state, path, NOW, mode="merge")
+    assert not path.exists()
+    assert parsed_names == ["a.json", "b.json"]
+    assert "more than 2 call-analysis groups" in group_state["inventory_drop"]["error"]
+
+
+def test_merge_retries_without_saving_when_a_new_file_arrives_mid_merge(tmp_path, monkeypatch, caplog):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    drop(directory, "a.json", cyclonedx(sbom_component("lib-a", "1.0.0")))
+    drop(directory, "b.json", cyclonedx(sbom_component("lib-b", "1.0.0")))
+    real_parse = inventory._parse_with_counts
+    injected = False
+
+    def race_parse(data: bytes, *, name: str, now: int, origin: str):
+        nonlocal injected
+        result = real_parse(data, name=name, now=now, origin=origin)
+        if not injected and name == "a.json":
+            injected = True
+            drop(directory, "c.json", cyclonedx(sbom_component("lib-c", "1.0.0")))
+        return result
+
+    monkeypatch.setattr(inventory, "_parse_with_counts", race_parse)
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        inventory.pick_up(directory, state, path, NOW, mode="merge")
+    assert not path.exists()
+    assert "inventory_drop" not in state
+    assert "changed while being read" in caplog.text
+
+    inventory.pick_up(directory, state, path, NOW + 60, mode="merge")
+    loaded = inventory.load(path)
+    assert loaded is not None and state["inventory_drop"]["outcome"] == "imported"
+    assert loaded.name == "merged (3 files)"
+    assert loaded.versions_of("npm", "lib-c") == ["1.0.0"]
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError("gone"), inventory.InventoryError("not regular")])
+def test_merge_retries_without_recording_seen_when_pass_two_read_fails(tmp_path, monkeypatch, caplog, failure):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    inventory.save(path, stored_document())
+    kept = path.read_bytes()
+    drop(directory, "a.json", cyclonedx(sbom_component("lib-a", "1.0.0")))
+    drop(directory, "b.json", cyclonedx(sbom_component("lib-b", "1.0.0")))
+    real_read = inventory._read
+    calls = 0
+
+    def flaky_read(target: Path) -> bytes:
+        nonlocal calls
+        calls += 1
+        if target.name == "b.json" and calls == 4:
+            raise failure
+        return real_read(target)
+
+    monkeypatch.setattr(inventory, "_read", flaky_read)
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        inventory.pick_up(directory, state, path, NOW, mode="merge")
+    assert path.read_bytes() == kept
+    assert "inventory_drop" not in state
+    assert "b.json" in caplog.text and "next pass tries again" in caplog.text
+
+    monkeypatch.setattr(inventory, "_read", real_read)
+    inventory.pick_up(directory, state, path, NOW + 60, mode="merge")
+    loaded = inventory.load(path)
+    assert loaded is not None and state["inventory_drop"]["outcome"] == "imported"
+    assert loaded.name == "merged (2 files)"
+    assert loaded.versions_of("npm", "lib-a") == ["1.0.0"]
+    assert loaded.versions_of("npm", "lib-b") == ["1.0.0"]
+
+
+def test_merge_refuses_symlink_swapped_in_after_listing(tmp_path, monkeypatch):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(cyclonedx(sbom_component(PACKAGE, "1.0.0")))
+    link = directory / "late.json"
+    link.symlink_to(outside)
+    monkeypatch.setattr(inventory, "_drop_entries", lambda listed: [("late.json", os.stat(outside))])
+    inventory.pick_up(directory, state, path, NOW, mode="merge")
+    assert state["inventory_drop"]["outcome"] == "refused" and not path.exists()
+
+
+def test_merge_on_missing_or_empty_drop_directory_changes_nothing(tmp_path):
+    path, state = tmp_path / inventory.INVENTORY_NAME, {}
+    inventory.pick_up(tmp_path / "absent", state, path, NOW, mode="merge")
+    (tmp_path / "empty").mkdir()
+    inventory.pick_up(tmp_path / "empty", state, path, NOW, mode="merge")
+    assert state == {} and not path.exists()

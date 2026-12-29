@@ -816,3 +816,48 @@ def test_the_state_file_cannot_be_named_like_the_stored_inventory(tmp_path):
 
 def test_the_settings_overlay_cannot_move_the_drop_directory():
     assert "inventory" not in settings.OVERLAY_KEYS, "a browser session must never choose a directory to read"
+
+
+def test_mixed_merged_inventory_shows_findings_and_scopes_reachability_to_scan_matches(tmp_path):
+    other_ghsa = "GHSA-aaaa-bbbb-cccc"
+    other_cve = "CVE-2026-0099"
+    state = advisory_state((GHSA_A, [GHSA_A, CVE_A]), (other_ghsa, [other_ghsa, other_cve]))
+    client, token, runtime = make_client(tmp_path, state=state)
+    sign_in(client, token)
+    drop_dir = tmp_path / "drop"
+    drop_dir.mkdir()
+    (drop_dir / "a-sbom.json").write_bytes(cyclonedx(sbom_component(PACKAGE, "2.3.0")))
+    (drop_dir / "b-scan.json").write_bytes(
+        osv_scanner(scan_finding("npm", "scan-pkg", "1.0.0", other_ghsa, aliases=(other_cve,), called=False))
+    )
+    loaded = inventory.refresh(runtime.cfg.state_path, drop_dir, state, NOW, mode="merge")
+    assert loaded is not None and loaded.format == "merged"
+
+    page_facts = facts(client.get("/inventory").text)
+    assert page_facts["Format"] == "merged"
+    assert page_facts["Scan findings"] == "1"
+
+    sbom_match = evidence(client, GHSA_A)
+    assert sbom_match.startswith("applies") and "Reachability" not in sbom_match
+    scan_match = evidence(client, other_ghsa)
+    assert scan_match.startswith("applies")
+    assert "Reachability (scanner call analysis): not called, extra evidence only" in scan_match
+
+
+def test_inventory_page_drop_directory_copy_reflects_inventory_mode(tmp_path):
+    latest_dir = tmp_path / "latest"
+    latest_dir.mkdir()
+    client, token, _ = make_client(latest_dir, body="sources: []\nnotifiers: []\ninventory:\n  dir: drop\n")
+    sign_in(client, token)
+    latest_html = client.get("/inventory").text
+    assert "The newest <code>*.json</code> file is read" in latest_html
+
+    merge_dir = tmp_path / "merge"
+    merge_dir.mkdir()
+    client, token, _ = make_client(
+        merge_dir,
+        body="sources: []\nnotifiers: []\ninventory:\n  dir: drop\n  mode: merge\n",
+    )
+    sign_in(client, token)
+    merge_html = client.get("/inventory").text
+    assert "Every non-hidden <code>*.json</code> file is merged" in merge_html

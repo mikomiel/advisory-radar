@@ -2243,7 +2243,9 @@ class _InventoryView:
         assert found is not None
         name, tone, text = _evidence_text(found, self.max_age_days)
         extra = ""
-        if found.status == "applies" and self.stored.format == "osv-scanner":
+        if found.status == "applies" and (
+            self.stored.format == "osv-scanner" or (self.stored.format == "merged" and self.stored.findings_for(ids))
+        ):
             # A scan that ran no call analysis for this finding (or for its language) says nothing: unknown, never
             # "not called".
             reach = "unknown" if found.called is None else "called" if found.called else "not called"
@@ -2266,7 +2268,15 @@ def _evidence_ids(identifier: str, *records: object) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
-def _inventory_body(view: _InventoryView, directory: Path | None, drop: object, csrf: str, notice: str = "") -> str:
+def _inventory_body(
+    view: _InventoryView,
+    directory: Path | None,
+    drop: object,
+    csrf: str,
+    notice: str = "",
+    *,
+    inventory_mode: str = "latest",
+) -> str:
     """The Inventory page: what is stored, how to replace it, and where the drop directory stands."""
     if view.stored is not None:
         stored = view.stored
@@ -2282,7 +2292,7 @@ def _inventory_body(view: _InventoryView, directory: Path | None, drop: object, 
             ("Document time", esc(stored.created) or "<span class='muted'>not stated</span>"),
             ("Components", str(len(stored.components))),
         ]
-        if stored.format == "osv-scanner":
+        if stored.format == "osv-scanner" or stored.findings:
             facts.append(("Scan findings", str(len(stored.findings))))
         if stored.skipped:
             facts.append(("Skipped", f"{stored.skipped} without a package URL of a supported type"))
@@ -2328,10 +2338,17 @@ def _inventory_body(view: _InventoryView, directory: Path | None, drop: object, 
             if outcome
             else "No file has been picked up yet."
         )
-        drop_text = (
-            f"<p>Drop directory: <code>{esc(directory)}</code>. The newest <code>*.json</code> file is read at the "
-            f"start of each pass and replaces the inventory when its content changed. {last}</p>"
-        )
+        if inventory_mode == "merge":
+            drop_text = (
+                f"<p>Drop directory: <code>{esc(directory)}</code>. Every non-hidden <code>*.json</code> file is "
+                f"merged at the start of each pass when content changed; any invalid file refuses the whole merge. "
+                f"{last}</p>"
+            )
+        else:
+            drop_text = (
+                f"<p>Drop directory: <code>{esc(directory)}</code>. The newest <code>*.json</code> file is read at "
+                f"the start of each pass and replaces the inventory when its content changed. {last}</p>"
+            )
     limit = inventory.MAX_INVENTORY_BYTES // (1024 * 1024)
     form = (
         '<form method="post" action="/inventory/upload" enctype="multipart/form-data">'
@@ -3464,7 +3481,14 @@ def create_app(
             drop = load_state().get("inventory_drop")
         except (SourceError, StoreUnavailable):
             drop = None  # the page is still the way to replace an inventory while the store is unreadable
-        body = _inventory_body(inventory_view(), runtime.cfg.inventory_dir, drop, csrf_token(request), notice)
+        body = _inventory_body(
+            inventory_view(),
+            runtime.cfg.inventory_dir,
+            drop,
+            csrf_token(request),
+            notice,
+            inventory_mode=runtime.cfg.inventory_mode,
+        )
         return page("Inventory", body, active="/inventory", actions=sign_out_form(request), status_code=status)
 
     @app.get("/inventory", response_class=HTMLResponse)

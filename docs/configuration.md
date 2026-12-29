@@ -471,13 +471,18 @@ An imported SBOM or scan result adds version-aware evidence to the advisory page
 
 ```yaml
 inventory:
-  dir: /data/inventory     # optional: the newest *.json file here is read at the start of each pass
+  dir: /data/inventory     # optional: where dropped *.json files are read at the start of each pass
+  mode: latest             # latest (default: newest *.json) or merge (combine all *.json, fail-closed)
   max_age_days: 30         # 1..3650: after this an inventory can no longer clear an advisory
 ```
 
-`dir` is YAML-only (the overlay cannot set it) and must be a directory inside the directory of
-`state_path` or of the configuration file, and not contain the directory of `state_path`; a
-relative name is relative to the directory of `state_path`. With the shipped compose file `/data`
+`dir` and `mode` are YAML-only (the overlay cannot set them). `dir` must be a directory inside the
+directory of `state_path` or of the configuration file, and not contain the directory of
+`state_path`; a relative name is relative to the directory of `state_path`. `mode` defaults to
+`latest` (single newest `*.json` file); `merge` opts in to combining every non-hidden `*.json` file
+in `dir` incrementally into one inventory, failing closed if any file is corrupt, unreadable, a
+symlink, non-regular, or pushes directory or raw total entry limits over their bounds, and retrying
+on the next pass if directory membership changes mid-merge. With the shipped compose file `/data`
 is the data volume, so `/data/inventory` is a directory of that volume. Without `dir`, an upload on
 `/inventory` is the only way in. Formats, limits and the meaning of each result are in
 [inventory.md](inventory.md).
