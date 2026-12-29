@@ -578,7 +578,9 @@ def _url_secret_names(value: object) -> set[str]:
     for match in _ENV_RE.finditer(authority):
         default = match.group(2)
         if default and any(ch in default for ch in "@/?#"):
-            names.add(match.group(1))
+            # A delimiter inside a default can shift userinfo/path/query boundaries for the whole authority.
+            names |= _reference_names(authority)
+            break
     return names
 
 

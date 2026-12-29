@@ -1253,3 +1253,30 @@ def test_url_secret_names_allows_host_only_default_in_id(tmp_path):
     cfg = config_from_document(doc, tmp_path / "config.yml", {"TENANT": "north"})
     assert cfg.sources[0]["id"] == "tenant-north"
     assert cfg.sources[0]["url"] == "https://north.example.net/feed"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://${HOST:-feeds.example.net/a}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${HOST:-feeds.example.net?t=}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${HOST:-feeds.example.net#}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${USER:-a@b}:${PASS}.example.net/feed", {"USER", "PASS"}),
+        ("https://${USER}:${PASS}@${TENANT:-acme}.example.net/feed", {"USER", "PASS"}),
+    ],
+)
+def test_url_secret_names_fails_closed_for_authority_delimiters_in_defaults(url, expected):
+    from advisory_radar.config import _url_secret_names
+
+    assert _url_secret_names(url) == expected
+
+
+def test_url_secret_names_rejects_neighbor_var_after_default_delimiter_in_id(tmp_path):
+    from advisory_radar.config import ConfigError, config_from_document
+
+    doc = {
+        "sources": [{"id": "feed-${TOKEN}", "type": "rss", "url": "https://${HOST:-feeds.example.net/a}${TOKEN}"}],
+        "notifiers": [],
+    }
+    with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
+        config_from_document(doc, tmp_path / "config.yml", {"TOKEN": "tok"})
