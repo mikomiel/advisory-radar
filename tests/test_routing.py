@@ -48,7 +48,7 @@ class TestSelect:
         routes = [{"match": {"source": "php-releases"}, "notifiers": ["matrix"]}]
         entry = {"source_id": "php-releases", "tag": "warning"}
         assert routing.select(entry, routes, (), ENABLED) == (["matrix"], "route 1")
-        # An entry without a source id (an escalation, an Adobe bulletin) never matches a source rule.
+        # An entry without a source id (such as an escalation) never matches a source rule.
         assert routing.select({"tag": "warning"}, routes, ["discord"], ENABLED) == (["discord"], "default")
         assert routing.select({"source_id": "other", "tag": "warning"}, routes, (), ENABLED) == (ENABLED, "all")
 
@@ -673,3 +673,174 @@ def test_the_pass_judges_each_source_with_its_own_thresholds(tmp_path, monkeypat
 
     assert code == 0
     assert seen == {"php-releases": Thresholds(critical_cvss=7.0), "later": DEFAULT_THRESHOLDS}
+
+
+def test_adobe_commerce_routing_and_max_cvss():
+    from advisory_radar import adobe
+
+    bulletin = adobe.Bulletin("APSB26-99", 1, ("CVE-2026-1001",), "https://helpx.adobe.com/apsb26-99.html")
+    detail = adobe.Detail(
+        cves=(
+            adobe.CveDetail("CVE-2026-1001", "critical", False, 9.8),
+            adobe.CveDetail("CVE-2026-1001", "medium", False, 5.0),
+        ),
+        affected=(("Adobe Commerce", ("2.4.7-p1",)),),
+        fixed=(("Adobe Commerce", ("2.4.7-p2",)),),
+        hotfix_note="",
+        exploited=True,
+    )
+    msg_kev = core._adobe_new_message(bulletin, detail, "yes", kev_listed=True)
+    msg_no_kev = core._adobe_new_message(bulletin, detail, "no", kev_listed=False)
+    msg_unknown = core._adobe_new_message(bulletin, detail, "unknown", kev_listed=None)
+    msg_followup = core._adobe_kev_message(bulletin, ["CVE-2026-1001"])
+
+    assert (msg_kev["source_id"], msg_kev["products"], msg_kev["scores"], msg_kev["kev"]) == (
+        "adobe-commerce",
+        ["magento", "adobe-commerce"],
+        {"CVE-2026-1001": 9.8},
+        True,
+    )
+    assert "9.8" in msg_kev["body"]
+    assert msg_kev["cves"] == [] and msg_kev["levels"] == {} and msg_kev["ids"] == ["APSB26-99"]
+    assert (msg_followup["source_id"], msg_followup["products"], msg_followup["scores"], msg_followup["kev"]) == (
+        "adobe-commerce",
+        ["magento", "adobe-commerce"],
+        {},
+        True,
+    )
+    routes = [
+        {
+            "match": {"source": "adobe-commerce", "product": "magento", "min_cvss": 9.0, "kev": True},
+            "notifiers": ("p",),
+        },
+        {"match": {"product": "adobe-commerce", "kev": False}, "notifiers": ("q",)},
+    ]
+    assert routing.select(msg_kev, routes, ["d"], ["p", "q", "d"]) == (["p"], "route 1")
+    assert routing.select(msg_no_kev, routes, ["d"], ["p", "q", "d"]) == (["q"], "route 2")
+    assert routing.select(msg_unknown, routes, ["d"], ["p", "q", "d"]) == (["d"], "default")
+    kev_routes = [{"match": {"source": "adobe-commerce", "kev": True}, "notifiers": ("p",)}]
+    assert routing.select(msg_followup, kev_routes, ["d"], ["p", "d"]) == (["p"], "route 1")
+
+
+@pytest.mark.parametrize(
+    ("kev_known", "kev", "has_detail", "expected"),
+    [
+        (True, frozenset({"CVE-2026-2001"}), True, True),
+        (True, frozenset(), True, False),
+        (False, frozenset(), True, None),
+        (False, frozenset({"CVE-2026-2001"}), True, True),
+        (True, frozenset(), False, None),
+        (True, frozenset({"CVE-2026-2001"}), False, True),
+    ],
+)
+def test_adobe_pass_kev_truth_table(kev_known, kev, has_detail, expected):
+    from advisory_radar import adobe
+
+    adobe_state = {"window": ["APSB26-01"], "seen": {"APSB26-01": {"cves": [], "at": NOW - 3600, "exploited": False}}}
+    if not has_detail:
+        adobe_state["retry"] = {"APSB26-02": NOW - core.ADOBE_DETAIL_RETRY_SECONDS}
+    state = {"pending": [], "adobe": adobe_state}
+    caas = json.dumps(
+        {
+            "cards": [
+                {
+                    "contentArea": {"title": "APSB26-01", "detailText": adobe.COMMERCE_MNEMONIC, "description": "P2"},
+                    "search": {"search": ""},
+                },
+                {
+                    "contentArea": {"title": "APSB26-02", "detailText": adobe.COMMERCE_MNEMONIC, "description": "P1"},
+                    "search": {"search": "CVE-2026-2001"},
+                },
+            ]
+        }
+    ).encode()
+    detail_html = (
+        b'<div class="accordion"><div>CVE-2026-2001</div><div><p>Severity: Critical</p>'
+        b"<p>Authentication required to exploit? No</p><p>CVSS base score: 9.8</p></div></div>"
+        b'<div class="table"><div><div>Product</div><div>Version</div></div>'
+        b"<div><div>Adobe Commerce</div><div>2.4.7-p1</div></div></div>"
+        b'<div class="table"><div><div>Product</div><div>Updated Version</div></div>'
+        b"<div><div>Adobe Commerce</div><div>2.4.7-p2</div></div></div>"
+    )
+
+    def http(method, url, headers, body):
+        if url == adobe.CAAS_URL:
+            return 200, {}, caas
+        if has_detail and url == adobe.detail_url("APSB26-02"):
+            return 200, {}, detail_html
+        return 404, {}, b""
+
+    assert core.adobe_pass(state, http, kev, kev_known, NOW) is True
+    queued = state["pending"][0]
+    assert queued["source_id"] == "adobe-commerce"
+    assert queued["products"] == ["magento", "adobe-commerce"]
+    assert queued["kev"] is expected
+    assert queued["scores"] == ({"CVE-2026-2001": 9.8} if has_detail else {})
+
+
+@pytest.mark.parametrize("adobe_line", ["adobe_commerce: true", "adobe_commerce: false"])
+def test_web_recognises_and_reserves_adobe_commerce_always(tmp_path, monkeypatch, adobe_line):
+    import re
+
+    from fastapi.testclient import TestClient
+
+    from advisory_radar.runtime import Runtime
+    from advisory_radar.web import create_app
+
+    token = "test-auth-token-0123456789abcdef"
+    monkeypatch.setenv("ADVISORY_RADAR_INSECURE_COOKIES", "1")
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        f"{adobe_line}\nallow_private_sources: true\nsources: []\n"
+        "notifiers:\n  - id: ops\n    type: log\n"
+        "routes:\n  - match:\n      source: adobe-commerce\n    notifiers: [ops]\n"
+        f"state_path: {tmp_path}/state.json\n"
+    )
+    environment = {"ADVISORY_RADAR_AUTH_TOKEN": token, "ADVISORY_RADAR_INSECURE_COOKIES": "1"}
+    runtime = Runtime.build(cfg_path, environment)
+    try:
+        client = TestClient(create_app(runtime, environment))
+        assert client.post("/login", data={"token": token}, follow_redirects=False).status_code == 303
+        page = client.get("/config").text
+        assert "stays inert" not in page
+        csrf = re.search(r"""name=["']csrf["'] value=["']([^"']+)["']""", page).group(1)
+        fp = re.search(r"name='fingerprint' value='([^']+)'", page).group(1)
+        rev = re.search(r"name='revision' value='([^']+)'", page).group(1)
+        resp = client.post(
+            "/config/sources",
+            data={
+                "csrf": csrf,
+                "fingerprint": fp,
+                "revision": rev,
+                "new:type": "rss",
+                "new:url": "https://adobe.commerce/feed.xml",
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        saved = json.loads((tmp_path / "settings.json").read_text())
+        assert [entry["id"] for entry in saved["settings"]["sources_added"]] == ["adobe-commerce-2"]
+    finally:
+        runtime.detach_redaction()
+
+
+@pytest.mark.parametrize(
+    ("adobe_line", "source_id", "enabled_line", "env"),
+    [
+        ("adobe_commerce: true", "adobe-commerce", "", {}),
+        ("adobe_commerce: false", "adobe-commerce", "", {}),
+        ("adobe_commerce: true", "adobe-commerce", "    enabled: false\n", {}),
+        ("adobe_commerce: false", "adobe-${VENDOR}", "", {"VENDOR": "commerce"}),
+        ("adobe_commerce: false", "adobe-${VENDOR}", "    enabled: false\n", {"VENDOR": "commerce"}),
+    ],
+)
+def test_adobe_commerce_source_id_always_reserved(tmp_path, adobe_line, source_id, enabled_line, env):
+    from advisory_radar.config import ConfigError
+
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        f"{adobe_line}\nsources:\n  - id: {source_id}\n    type: rss\n    url: {FEED_URL}\n{enabled_line}"
+        f"notifiers: []\nstate_path: {tmp_path}/state.json\n"
+    )
+    with pytest.raises(ConfigError, match="adobe-commerce"):
+        load_config(cfg_path, env)
