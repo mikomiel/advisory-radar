@@ -210,3 +210,26 @@ def test_every_example_is_shown_in_the_docs_exactly_as_the_catalogue_has_it():
         )
         section = text.split(f"\n## {kind}\n", 1)[1].split("\n## ", 1)[0]
         assert shown in section, f"the {kind} example in docs/notifiers.md drifted from the catalogue"
+
+
+def test_ntfy_catalogue_declares_optional_auth_keys(tmp_path):
+    spec = specs()["ntfy"]
+    assert {"token", "username", "password"} <= set(spec.optional)
+    assert spec.secret_keys == ("url", "token", "password")
+
+    env = {"NTFY_URL": "https://ntfy.example.net", "NTFY_TOKEN": "tok-val", "NTFY_PASSWORD": "pw-val"}
+    allowed = config_file(tmp_path / "allowed", notifiers=[], extra={"overlay_references": sorted(env)})
+    bearer = {"id": "phone-tok", "type": "ntfy", "url": "${NTFY_URL}", "topic": "alerts", "token": "${NTFY_TOKEN}"}
+    basic = {
+        "id": "phone-basic",
+        "type": "ntfy",
+        "url": "${NTFY_URL}",
+        "topic": "alerts",
+        "username": "radar",
+        "password": "${NTFY_PASSWORD}",
+    }
+    cfg = load_config(allowed, env, settings={"notifiers": [bearer, basic]})
+    assert [build_notifier(dict(entry), env).id for entry in cfg.notifiers] == ["phone-tok", "phone-basic"]
+    for key in ("token", "password"):
+        with pytest.raises(ConfigError, match="reference"):
+            load_config(allowed, env, settings={"notifiers": [{**bearer, key: "literal-secret"}]})

@@ -12,7 +12,7 @@ file; the page says so before anything is submitted. The same catalogue is on th
 | `discord_webhook` | A Discord channel webhook; the message is cut to fit one Discord message. | `url` | `enabled` | `url` | - |
 | `webhook` | Any JSON webhook: the whole structured message is posted, signed when a secret is set. | `url` | `secret`, `headers`, `enabled` | `url`, `secret` | `headers` |
 | `matrix_webhook` | A Matrix Hookshot or Element webhook; the bridge renders the Markdown. | `url` | `enabled` | `url` | - |
-| `ntfy` | An ntfy topic, published through the server's JSON API. | `url`, `topic` | `priority`, `enabled` | `url` | - |
+| `ntfy` | An ntfy topic, published through the server's JSON API. | `url`, `topic` | `priority`, `token`, `username`, `password`, `enabled` | `url`, `token`, `password` | - |
 | `gotify` | A Gotify server, posted to `/message` with the application token. | `url`, `token` | `priority`, `enabled` | `url`, `token` | - |
 | `smtp` | Email through an SMTP server, over STARTTLS (587) or implicit TLS (465). | `host`, `from`, `to` | `port`, `username`, `password`, `use_tls`, `implicit_tls`, `enabled` | `password` | - |
 | `log` | Writes each message to the application log and delivers nothing, for a shadow run. | - | `enabled` | - | - |
@@ -117,8 +117,16 @@ notifiers:
 ```
 
 ## ntfy
-Publishes JSON to the server root with the `topic` in the document. `url` is the server, `priority` runs from 1 to
-5 and defaults to 3.
+Publishes UTF-8 JSON to the server root with the `topic` in the document. `url` is the server, `priority` runs
+from 1 to 5 and defaults to 3. `message` sends the body without repeating `title` (falling back to `title` when
+the body is empty). `click` is included only for a public `https://` link that passes the notification URL guard
+(ASCII host, no userinfo or percent-encoded authority, no control/whitespace/markup characters, not a
+single-label host, an IP literal including shorthand/hex/octal IPv4, or `internal`/`local`/`localhost`/`home.arpa`
+and their subdomains, and not listed in `hidden_source_hosts`).
+
+Authentication is optional and uses either a Bearer `token` or HTTP Basic credentials (`username` and
+`password`), never both and never only one of `username`/`password`. Blank values are rejected. `url`, `token`
+and `password` are reference keys.
 
 ```yaml
 notifiers:
@@ -127,6 +135,23 @@ notifiers:
     url: ${NTFY_URL}
     topic: advisories
     priority: 4
+```
+
+With authentication, add either `token` or the `username`/`password` pair:
+
+```yaml
+notifiers:
+  - id: phone-token
+    type: ntfy
+    url: ${NTFY_URL}
+    topic: advisories
+    token: ${NTFY_TOKEN}
+  - id: phone-basic
+    type: ntfy
+    url: ${NTFY_URL}
+    topic: advisories
+    username: radar
+    password: ${NTFY_PASSWORD}
 ```
 
 ## gotify
