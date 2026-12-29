@@ -377,11 +377,13 @@ and escaped when rendered, so a legacy sender that supplies a lone surrogate
 there keeps working. The bearer secret, the 64 KiB body bound and the inbox
 limit are unchanged.
 
-Two answers say nothing about the payload: they mean "not queued, try again". While a pass
+Three answers say nothing about the payload: they mean "not queued, try again". While a pass
 holds the state lock (it holds it for its whole transaction, so for as long as the pass runs)
 the endpoint answers `503` with `{"error": "busy, retry"}` and `Retry-After: 30`, and when the
 inbox is full it answers `429` with `Retry-After: 60` until a pass has processed some entries.
-Neither response queues anything and this side keeps no copy, so the retry belongs to the
+When the state store is unavailable, it answers `503` with
+`{"error": "state store is unavailable"}` and `Retry-After: 30`.
+None of these responses queues anything and this side keeps no copy, so the retry belongs to the
 sender: a sender that treats a `503` or a `429` as final loses that advisory. Retry after the
 `Retry-After` interval. A `400`, `401`, `404`, `413` or `422` will not succeed when the same
 request is sent again.

@@ -7,6 +7,7 @@ import logging
 import re
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -2305,6 +2306,132 @@ def test_web_pages_and_api_return_503_when_state_store_is_unavailable(tmp_path, 
         # Unauthenticated requests still redirect to /login before reading state.
         anon = TestClient(app, raise_server_exceptions=False)
         assert anon.get("/", follow_redirects=False).status_code == 303
+
+
+def _quiet_window_for(epoch: int, *, active: bool) -> str:
+    """A 2-hour local quiet window that either contains ``epoch`` or stays clear of it in any timezone."""
+    local = datetime.fromtimestamp(epoch)
+    start_hour = local.hour if active else (local.hour + 2) % 24
+    end_hour = (start_hour + 2) % 24
+    return f"{start_hour:02d}:00-{end_hour:02d}:00"
+
+
+def _pending_age_metric(text: str) -> int:
+    """Parse the label-free ``advisory_radar_pending_oldest_age_seconds`` gauge sample from ``/metrics``."""
+    assert "# TYPE advisory_radar_pending_oldest_age_seconds gauge" in text
+    matches = re.findall(r"^advisory_radar_pending_oldest_age_seconds (\d+)$", text, re.MULTILINE)
+    assert len(matches) == 1, matches
+    return int(matches[0])
+
+
+def _pending_entry(tag: str, **extra) -> dict:
+    return {
+        "kind": "new",
+        "tag": tag,
+        "title": "T",
+        "body": "b",
+        "ids": ["CVE-2026-2"],
+        "cves": [],
+        "levels": {},
+        "source": "s",
+        "link": "",
+        **extra,
+    }
+
+
+def _metrics_app(tmp_path: Path, *, quiet_hours: str = "", pending: list, now: list[float], ticker: Ticker):
+    cfg_path = tmp_path / "config.yml"
+    quiet_line = f"quiet_hours: '{quiet_hours}'\n" if quiet_hours else ""
+    cfg_path.write_text(f"sources: []\nnotifiers: []\n{quiet_line}state_path: {tmp_path}/state.json\n")
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN}
+    runtime = Runtime.build(cfg_path, env, clock=lambda: now[0])
+    state = core.new_state()
+    state["pending"] = pending
+    state["runs"] = [{"at": int(now[0]), "sent": 0, "parked": 0, "pending": len(pending), "code": 0}]
+    save_state(runtime.cfg.state_path, state)
+    return TestClient(create_app(runtime, env, clock=lambda: now[0], monotonic=ticker)), runtime
+
+
+def test_pending_oldest_age_grows_without_notifiers_while_readyz_stays_ok(tmp_path):
+    """No enabled notifier leaves sendable messages queued; the gauge grows while passes stay healthy."""
+    now = [float(NOW)]
+    ticker = Ticker()
+    client, runtime = _metrics_app(
+        tmp_path,
+        pending=[_pending_entry("warning", queued_at=NOW - 300)],
+        now=now,
+        ticker=ticker,
+    )
+    assert client.get("/readyz").status_code == 200
+    assert _pending_age_metric(client.get("/metrics").text) == 300
+
+    # Advance inside the readiness window (poll_interval defaults to 15m -> 2700 s threshold).
+    now[0] = float(NOW + 1200)
+    ticker.now += 10.0
+    assert client.get("/readyz").status_code == 200
+    assert _pending_age_metric(client.get("/metrics").text) == 1500
+
+    # Unreadable state omits the gauge rather than reporting zero.
+    runtime.cfg.state_path.write_text("{not json")
+    ticker.now += 10.0
+    unreadable = client.get("/metrics")
+    assert unreadable.status_code == 200
+    assert "advisory_radar_pending_oldest_age_seconds" not in unreadable.text
+
+
+def test_pending_oldest_age_skips_quiet_hours_held_messages_and_counts_critical(tmp_path):
+    """Held warnings stay at 0 during quiet hours, criticals still count, and full age appears once released."""
+    now = [float(NOW)]
+    ticker = Ticker()
+    active_window = _quiet_window_for(NOW, active=True)
+    client, runtime = _metrics_app(
+        tmp_path,
+        quiet_hours=active_window,
+        pending=[_pending_entry("warning", queued_at=NOW - 7200)],
+        now=now,
+        ticker=ticker,
+    )
+    assert _pending_age_metric(client.get("/metrics").text) == 0
+
+    state = load_state_document(runtime.cfg.state_path, core.STATE_SCHEMA, "state")
+    assert state is not None
+    state["pending"].append(_pending_entry("critical", queued_at=NOW - 900))
+    save_state(runtime.cfg.state_path, state)
+    ticker.now += 10.0
+    assert _pending_age_metric(client.get("/metrics").text) == 900
+
+    # Once quiet hours end (2 hours later), the held warning contributes its full age from queued_at.
+    now[0] = float(NOW + 7200)
+    ticker.now += 10.0
+    assert _pending_age_metric(client.get("/metrics").text) == 14400
+
+
+def test_pending_oldest_age_handles_empty_missing_unparseable_and_future_timestamps(tmp_path):
+    """Empty queue and bad/future timestamps yield 0; a valid older first_attempt_at still counts."""
+    now = [float(NOW)]
+    ticker = Ticker()
+    client, runtime = _metrics_app(tmp_path, pending=[], now=now, ticker=ticker)
+    assert _pending_age_metric(client.get("/metrics").text) == 0
+
+    state = load_state_document(runtime.cfg.state_path, core.STATE_SCHEMA, "state")
+    assert state is not None
+    state["pending"] = [
+        "not-a-dict",
+        _pending_entry("warning"),
+        _pending_entry("warning", queued_at="not-a-timestamp"),
+        _pending_entry("warning", queued_at=True),
+        _pending_entry("warning", queued_at=NOW + 600),
+        _pending_entry("warning", queued_at=0),
+        _pending_entry("warning", queued_at=-10),
+    ]
+    save_state(runtime.cfg.state_path, state)
+    ticker.now += 10.0
+    assert _pending_age_metric(client.get("/metrics").text) == 0
+
+    state["pending"].append(_pending_entry("warning", first_attempt_at=NOW - 450))
+    save_state(runtime.cfg.state_path, state)
+    ticker.now += 10.0
+    assert _pending_age_metric(client.get("/metrics").text) == 450
 
 
 def test_failed_inventory_write_logs_class_and_redacted_single_line_reason(tmp_path, monkeypatch, caplog):
