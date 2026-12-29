@@ -165,7 +165,7 @@ NEW_FIELDS = {
     "discord_webhook": {"new:reference"},
     "webhook": {"new:reference", "new:secret"},
     "matrix_webhook": {"new:reference"},
-    "ntfy": {"new:reference", "new:topic", "new:priority"},
+    "ntfy": {"new:reference", "new:topic", "new:priority", "new:token", "new:username", "new:password"},
     "gotify": {"new:reference", "new:token", "new:priority"},
     "smtp": {
         "new:reference",
@@ -218,7 +218,7 @@ def test_an_unknown_type_in_the_url_opens_nothing_and_is_not_echoed(tmp_path):
 def test_each_configured_row_renders_only_the_keys_of_its_type(tmp_path):
     rows = notifier_rows(Page(tmp_path).get().text)
     assert set(rows) == {"ops", "mail", "hook"}
-    assert {*re.findall(r"name='field:ops:([a-z_]+)'", rows["ops"])} == {"topic", "priority"}
+    assert {*re.findall(r"name='field:ops:([a-z_]+)'", rows["ops"])} == {"topic", "priority", "username"}
     assert {*re.findall(r"name='field:mail:([a-z_]+)'", rows["mail"])} == {
         "host",
         "port",
