@@ -1745,6 +1745,64 @@ def test_a_predicate_alone_is_a_rule(tmp_path):
     assert runtime.cfg.routes == ({"match": {"kev": True}, "notifiers": ("phone",)},)
 
 
+@pytest.mark.parametrize(
+    ("raw_kev", "env", "expected_option", "submitted_kev", "expected_saved", "expected_bool"),
+    [
+        ("false", {}, "value='false' selected", "false", False, False),
+        ("yes", {}, "value='true' selected", "true", True, True),
+        (
+            "${KEV_FILTER:-false}",
+            {},
+            "value='${KEV_FILTER:-false}' selected>${KEV_FILTER:-false} (reference)",
+            "${KEV_FILTER:-false}",
+            "${KEV_FILTER:-false}",
+            False,
+        ),
+        (
+            "${KEV_FILTER:-true}",
+            {"KEV_FILTER": ""},
+            "value='${KEV_FILTER:-true}' selected>${KEV_FILTER:-true} (reference)",
+            "${KEV_FILTER:-true}",
+            "${KEV_FILTER:-true}",
+            True,
+        ),
+    ],
+)
+def test_routes_form_preserves_kev_string_and_env_reference_without_broadening(
+    tmp_path, raw_kev, env, expected_option, submitted_kev, expected_saved, expected_bool
+):
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        PREDICATE_CONFIG.replace("kev: true", f"kev: {raw_kev!r}") + f"state_path: {tmp_path}/state.json\n"
+    )
+    full_env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, **PREDICATE_ENV, **env}
+    runtime = Runtime.build(cfg_path, full_env, clock=lambda: float(NOW))
+    save_state(runtime.cfg.state_path, core.new_state())
+    client = TestClient(create_app(runtime, full_env, clock=lambda: float(NOW)))
+    csrf, fingerprint = config_form(client, TOKEN)
+
+    page = client.get("/config").text
+    assert expected_option in page
+
+    saved = client.post(
+        "/config/routes",
+        data={
+            "csrf": csrf,
+            "fingerprint": fingerprint,
+            "route:1:min_cvss": "9.5",
+            "route:1:epss_gte": "0.3",
+            "route:1:kev": submitted_kev,
+            "route:1:notifiers": ["phone"],
+            "default": ["ops"],
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+    overlay = load_settings(settings_path(runtime.cfg.state_path))
+    assert overlay["routes"][0]["match"]["kev"] == expected_saved
+    assert runtime.cfg.routes[0]["match"]["kev"] is expected_bool
+
+
 def test_a_refused_predicate_writes_nothing(tmp_path):
     client, token, runtime = predicate_client(tmp_path)
     csrf, fingerprint = config_form(client, token)

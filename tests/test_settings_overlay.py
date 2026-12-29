@@ -1659,6 +1659,15 @@ def test_disabled_plugins_with_env_default_skip_credential_expansion(tmp_path):
         load_config(only_first, {"ENABLE_FEED": "secret-bad-bool"})
     assert "secret-bad-bool" not in str(caught.value)
 
+    assert config.enabled_flag({"id": "a"}, {}) is True
+    assert config.enabled_flag({"id": "a", "enabled": False}, {}) is False
+    assert config.enabled_flag({"id": "a", "enabled": "${FLAG:-false}"}, {}) is False
+    assert config.enabled_flag({"id": "a", "enabled": "${FLAG:-true}"}, {}) is True
+    assert config.enabled_flag({"id": "a", "enabled": "${FLAG:-false}"}, {"FLAG": "yes"}) is True
+    assert config.enabled_flag({"id": "a", "enabled": "${FLAG}"}, {}) is False
+    assert config.enabled_flag({"id": "a", "enabled": "${FLAG}"}, {"FLAG": "not-a-bool"}) is False
+    assert config.enabled_flag({"id": "a", "enabled": "${FLAG}"}, {}, fallback=True) is True
+
     # State-only lenient load skips unresolved plugin enabled refs instead of blocking recovery.
     lenient_path = write_config(
         tmp_path,

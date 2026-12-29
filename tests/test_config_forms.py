@@ -511,6 +511,59 @@ def test_the_whole_confirmation_form_sends_when_nothing_changed_in_between(tmp_p
     assert [item["url"] for item in page.sent] == [ENV["OPS_HOOK"]]
 
 
+def test_env_default_enabled_false_renders_disabled_and_saves_without_credentials(tmp_path):
+    body = (
+        "sources:\n"
+        "  - id: opt-feed\n"
+        "    type: rss\n"
+        "    enabled: '${ENABLE_FEED:-false}'\n"
+        "    url: '${MISSING_FEED_URL}'\n"
+        "notifiers:\n"
+        "  - id: ops\n"
+        "    type: ntfy\n"
+        "    url: ${OPS_HOOK}\n"
+        "    topic: advisories\n"
+        "  - id: opt\n"
+        "    type: discord_webhook\n"
+        "    enabled: '${ENABLE_OPT:-false}'\n"
+        "    url: '${MISSING_OPT_URL}'\n" + REFERENCES
+    )
+    page = Page(tmp_path, body=body)
+    html = page.get().text
+    rows = notifier_rows(html)
+    assert "checked" not in rows["opt"]
+    assert "not live yet" not in rows["opt"]
+    assert "<b>opt-feed</b> <span class='muted'>(disabled)</span>" in html
+    assert "opt (disabled)" in html
+    assert "name='enabled:opt-feed' value='1' checked" not in html
+    assert page.post("/config/notifiers/test", id="opt").status_code == 409
+
+    # Saving the notifier form with opt left unchecked keeps it disabled and skips required-key errors.
+    saved = page.post("/config/notifiers", **{"enabled:ops": "1", "field:ops:topic": "advisories"})
+    assert saved.status_code == 303
+    assert [item["id"] for item in page.runtime.cfg.notifiers] == ["ops"]
+
+
+@pytest.mark.parametrize("env_override", [{}, {"ENABLE_OPS": "yes"}], ids=["default-true", "env-yes"])
+def test_env_default_enabled_true_matches_live_in_runs_as_saved(tmp_path, env_override):
+    body = (
+        "sources: []\n"
+        "notifiers:\n"
+        "  - id: ops\n"
+        "    type: ntfy\n"
+        "    enabled: '${ENABLE_OPS:-true}'\n"
+        "    url: ${OPS_HOOK}\n"
+        "    topic: advisories\n" + REFERENCES
+    )
+    page = Page(tmp_path, body=body, extra_env=env_override)
+    row = notifier_rows(page.get().text)["ops"]
+    assert "checked" in row
+    assert "not live yet" not in row
+    sent = confirm(page, "ops")
+    assert sent.status_code == 200 and "Accepted" in sent.text
+    assert [item["url"] for item in page.sent] == [ENV["OPS_HOOK"]]
+
+
 @pytest.mark.parametrize("kind", NOTIFIER_SPECS)
 def test_a_notifier_that_runs_as_saved_is_not_marked_and_is_bound_whatever_its_type(tmp_path, kind):
     example = NOTIFIER_SPECS[kind].example

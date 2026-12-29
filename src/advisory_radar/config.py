@@ -201,6 +201,24 @@ def expand_entry(entry: dict, env: Mapping[str, str], resolved: list[str] | None
     return expanded
 
 
+def enabled_flag(entry: Mapping[str, object], env: Mapping[str, str], *, fallback: bool = False) -> bool:
+    """Whether a raw plugin entry is enabled once its ``enabled`` reference is expanded.
+
+    An entry that omits ``enabled`` is enabled. A reference that cannot be resolved or does not parse as a
+    documented boolean falls back to ``fallback`` (``False`` by default) so UI forms never treat an unresolvable
+    disabled entry as enabled.
+    """
+    if "enabled" not in entry:
+        return True
+    raw = entry["enabled"]
+    try:
+        if isinstance(raw, str):
+            raw = _expand(raw, env)
+        return _bool_option(raw, f"{entry.get('id', 'plugin')}: enabled")
+    except ConfigError:
+        return fallback
+
+
 #: The names the ``thresholds`` block may carry, in the order its documentation lists them.
 THRESHOLD_KEYS = ("critical_cvss", "critical_epss", "suppress_below_cvss")
 
