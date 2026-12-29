@@ -972,7 +972,7 @@ class ConditionalProvider(Provider):
         return super().__call__(method, url, headers, payload)
 
 
-def test_changes_csv_conditional_get_persists_validators_and_skips_parse_on_304(monkeypatch):
+def test_changes_csv_conditional_get_persists_strong_etag_and_skips_parse_on_304(monkeypatch):
     provider, source, state = ConditionalProvider(), make_source(), {}
     provider.publish(1, 300)
     provider.publish(2, 200)
@@ -984,7 +984,7 @@ def test_changes_csv_conditional_get_persists_validators_and_skips_parse_on_304(
     record = state["csaf"]["vendor"]
     assert record["caught_up"] is True
     assert record["etag"] == '"v1"'
-    assert record["last_modified"] == "Thu, 01 Jan 2026 00:00:00 GMT"
+    assert "last_modified" not in record
     assert "If-None-Match" not in provider.index_headers[-1]
     assert "If-Modified-Since" not in provider.index_headers[-1]
 
@@ -994,7 +994,7 @@ def test_changes_csv_conditional_get_persists_validators_and_skips_parse_on_304(
     monkeypatch.setattr(csaf, "parse_index", fail_parse)
     second = read(source, provider, state)
     assert provider.index_headers[-1]["If-None-Match"] == '"v1"'
-    assert provider.index_headers[-1]["If-Modified-Since"] == "Thu, 01 Jan 2026 00:00:00 GMT"
+    assert "If-Modified-Since" not in provider.index_headers[-1]
     assert provider.documents_read() == []
     assert second.items == ()
     assert second.problems == first.problems
@@ -1002,12 +1002,42 @@ def test_changes_csv_conditional_get_persists_validators_and_skips_parse_on_304(
 
     monkeypatch.undo()
     provider.etag = ""
-    provider.last_modified = ""
     third = read(source, provider, state)
     assert third.items == ()
     assert "etag" not in state["csaf"]["vendor"]
     assert "last_modified" not in state["csaf"]["vendor"]
     assert state["csaf"]["vendor"]["caught_up"] is True
+
+
+@pytest.mark.parametrize("bad_etag", ["", 'W/"v1"', 'w/"v1"', "   "])
+def test_changes_csv_ignores_weak_or_missing_etag_and_last_modified(bad_etag):
+    provider, source, state = ConditionalProvider(), make_source(), {}
+    provider.publish(1, 300)
+    provider.etag = bad_etag
+    read(source, provider, state)
+    assert "etag" not in state["csaf"]["vendor"]
+    assert "last_modified" not in state["csaf"]["vendor"]
+
+    # Legacy stored last_modified or weak etag sends no conditional headers and is dropped on commit.
+    state["csaf"]["vendor"]["last_modified"] = provider.last_modified
+    if bad_etag:
+        state["csaf"]["vendor"]["etag"] = bad_etag
+    read(source, provider, state)
+    assert "If-None-Match" not in provider.index_headers[-1]
+    assert "If-Modified-Since" not in provider.index_headers[-1]
+    assert "etag" not in state["csaf"]["vendor"]
+    assert "last_modified" not in state["csaf"]["vendor"]
+
+    # A 200 carrying only Last-Modified or a weak ETag clears a previously stored strong ETag.
+    provider.etag = '"strong"'
+    read(source, provider, state)
+    assert state["csaf"]["vendor"]["etag"] == '"strong"'
+    provider.etag = bad_etag
+    read(source, provider, state)
+    assert provider.index_headers[-1]["If-None-Match"] == '"strong"'
+    assert "If-Modified-Since" not in provider.index_headers[-1]
+    assert "etag" not in state["csaf"]["vendor"]
+    assert "last_modified" not in state["csaf"]["vendor"]
 
 
 def test_changes_csv_omits_conditional_headers_while_catching_up_or_retrying(monkeypatch):
@@ -1029,10 +1059,9 @@ def test_changes_csv_omits_conditional_headers_while_catching_up_or_retrying(mon
 
     read(source, provider, state)
     assert provider.index_headers[-1]["If-None-Match"] == '"v1"'
-    assert provider.index_headers[-1]["If-Modified-Since"] == "Thu, 01 Jan 2026 00:00:00 GMT"
+    assert "If-Modified-Since" not in provider.index_headers[-1]
 
     provider.etag = '"v2"'
-    provider.last_modified = "Thu, 01 Jan 2026 00:05:00 GMT"
     provider.publish(3, 100)
     break_title(provider, 3)
     read(source, provider, state)
@@ -1059,10 +1088,9 @@ def test_unsolicited_304_without_conditional_headers_fails():
     source.commit(state)
     assert state == {}
 
-    # Caught up with cursor, but no stored validators -> no conditional headers sent -> 304 is an error.
+    # Caught up with cursor, but no stored strong ETag -> no conditional headers sent -> 304 is an error.
     provider.force_304 = False
     provider.etag = ""
-    provider.last_modified = ""
     provider.publish(1, 300)
     read(source, provider, state)
     assert state["csaf"]["vendor"]["caught_up"] is True
@@ -1076,7 +1104,6 @@ def test_unsolicited_304_without_conditional_headers_fails():
     # Legacy state without caught_up -> no conditional headers sent -> 304 is an error.
     provider.force_304 = False
     provider.etag = '"v1"'
-    provider.last_modified = "Thu, 01 Jan 2026 00:00:00 GMT"
     read(source, provider, state)
     del state["csaf"]["vendor"]["caught_up"]
     provider.force_304 = True

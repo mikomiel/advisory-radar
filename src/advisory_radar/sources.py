@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import time
 import urllib.parse
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from . import csaf, feeds, messages
@@ -262,6 +262,16 @@ def _shaped(value: object, **kinds: type) -> bool:
     )
 
 
+def _strong_etag(value: object) -> str:
+    """Return ``value`` stripped when it is a strong ETag, else empty string."""
+    if not isinstance(value, str):
+        return ""
+    stripped = value.strip()
+    if not stripped or stripped.startswith(("W/", "w/")):
+        return ""
+    return stripped
+
+
 @dataclass(frozen=True)
 class _Stored:
     """What ``state["csaf"][id]`` holds that is still valid for this source: every field is checked, none trusted."""
@@ -273,7 +283,6 @@ class _Stored:
     #: Documents given up on, by path: ``{"release": int, "since": int, "reason": str}``.
     given_up: dict[str, dict] = field(default_factory=dict)
     etag: str = ""
-    last_modified: str = ""
     caught_up: bool = False
 
 
@@ -296,10 +305,10 @@ class CsafSource:
     ``csaf.LAG_LIMIT`` ago the window says so in ``problems`` too, which turns the source red and keeps it red
     until it has caught up.
 
-    State, under ``state["csaf"][id]``: the cursor, whether the previous pass caught up, the index validators
-    (``etag``/``last_modified``), the one document being retried, and the documents given up on, all written by
-    ``commit`` and keyed by a digest of the directory URL (which is configuration and may be private). Conditional
-    ``changes.csv`` requests are sent only when a cursor exists and the source is caught up with no retry pending.
+    State, under ``state["csaf"][id]``: the cursor, whether the previous pass caught up, the strong index ``etag``,
+    the one document being retried, and the documents given up on, all written by ``commit`` and keyed by a digest of
+    the directory URL (which is configuration and may be private). Conditional ``If-None-Match`` requests are sent
+    only when a cursor exists, the source is caught up with no retry pending, and a strong ETag was stored.
     """
 
     kind = "csaf"
@@ -326,14 +335,10 @@ class CsafSource:
         started = self._monotonic()
         now = int(self._clock())
         stored = self._stored(state, now)
-        validators: dict[str, str] = {}
-        # Only send conditional headers once caught up with no retry pending: a 304 must never stall backlog draining.
-        if stored.cursor is not None and stored.caught_up and stored.retry is None:
-            if stored.etag:
-                validators["If-None-Match"] = stored.etag
-            if stored.last_modified:
-                validators["If-Modified-Since"] = stored.last_modified
-        rows, fresh = self._index(http, now, validators)
+        # Send If-None-Match only with a strong ETag when caught up and not retrying: Last-Modified-only or weak
+        # ETags can miss same-second fractional revisions, and a 304 must never stall backlog draining.
+        conditional = stored.etag if stored.cursor is not None and stored.caught_up and stored.retry is None else ""
+        rows, fresh_etag = self._index(http, now, conditional)
         given_up = dict(stored.given_up)
         items: list[Item] = []
         retry: dict | None = None
@@ -343,7 +348,7 @@ class CsafSource:
             if stored.cursor is None:
                 raise csaf.CsafError("changes.csv: HTTP 304")
             cursor = stored.cursor
-            etag, last_modified = stored.etag, stored.last_modified
+            etag = stored.etag
         else:
             cursor = stored.cursor
             if cursor is None:
@@ -376,8 +381,7 @@ class CsafSource:
             cursor = cursor.advance(passed)
             # What this pass did not reach, oldest first. A source is behind when the oldest of it has waited too long.
             waiting = unread[len(passed) :]
-            etag = fresh.get("etag", "")
-            last_modified = fresh.get("last_modified", "")
+            etag = fresh_etag
         newest = sorted(given_up.items(), key=lambda entry: (-entry[1]["release"], entry[0]))
         record: dict = {
             "dir": self._digest,
@@ -387,8 +391,6 @@ class CsafSource:
         }
         if etag:
             record["etag"] = etag
-        if last_modified:
-            record["last_modified"] = last_modified
         if retry is not None:
             record["retry"] = retry
         if newest:
@@ -422,25 +424,16 @@ class CsafSource:
             group = state["csaf"] = {}
         group[self.id] = record
 
-    def _index(
-        self, http: Http, now: int, validators: Mapping[str, str] | None = None
-    ) -> tuple[tuple[csaf.Row, ...] | None, dict[str, str]]:
+    def _index(self, http: Http, now: int, etag: str = "") -> tuple[tuple[csaf.Row, ...] | None, str]:
         headers = {"Accept": "text/csv, */*;q=0.1"}
-        if validators:
-            headers.update(validators)
+        if etag:
+            headers["If-None-Match"] = etag
         status, response_headers, raw = http("GET", self.base + "changes.csv", headers, None)
-        if status == 304 and validators:
-            return None, {}
+        if status == 304 and etag:
+            return None, ""
         if status != 200:
             raise csaf.CsafError("changes.csv: unreachable" if status == 0 else f"changes.csv: HTTP {status}")
-        fresh: dict[str, str] = {}
-        etag = header(response_headers, "ETag")
-        last_modified = header(response_headers, "Last-Modified")
-        if etag:
-            fresh["etag"] = etag
-        if last_modified:
-            fresh["last_modified"] = last_modified
-        return csaf.parse_index(raw, now), fresh
+        return csaf.parse_index(raw, now), _strong_etag(header(response_headers, "ETag"))
 
     def _document(self, http: Http, row: csaf.Row) -> csaf.Document:
         status, _, raw = http("GET", self.base + row.path, {"Accept": "application/json"}, None)
@@ -478,12 +471,9 @@ class CsafSource:
                 and -csaf.FUTURE_SLACK < now - entry["since"] < csaf.PROBLEM_RETENTION
             ):
                 given_up[path] = {"release": entry["release"], "since": entry["since"], "reason": entry["reason"][:300]}
-        raw_etag = record.get("etag")
-        raw_modified = record.get("last_modified")
-        etag = raw_etag if isinstance(raw_etag, str) and raw_etag else ""
-        last_modified = raw_modified if isinstance(raw_modified, str) and raw_modified else ""
+        etag = _strong_etag(record.get("etag"))
         caught_up = record.get("caught_up") is True
-        return _Stored(cursor, retrying, given_up, etag, last_modified, caught_up)
+        return _Stored(cursor, retrying, given_up, etag, caught_up)
 
 
 def _ago(seconds: int) -> str:
