@@ -188,10 +188,10 @@ NOTIFIER_SPECS: dict[str, NotifierSpec] = {
         kind="ntfy",
         summary="An ntfy topic, published through the server's JSON API.",
         required=("url", "topic"),
-        optional=("priority", "enabled"),
+        optional=("priority", "token", "username", "password", "enabled"),
         example={"id": "phone", "type": "ntfy", "url": "${NTFY_URL}", "topic": "advisories", "priority": 4},
         docs_anchor="docs/notifiers.md#ntfy",
-        secret_keys=("url",),
+        secret_keys=("url", "token", "password"),
     ),
     "gotify": NotifierSpec(
         kind="gotify",
