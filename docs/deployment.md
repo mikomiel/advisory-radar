@@ -501,6 +501,37 @@ ADVISORY_RADAR_FORWARDED_ALLOW_IPS=192.0.2.10,198.51.100.0/24
 - uvicorn's own `FORWARDED_ALLOW_IPS` variable is not read: the product always passes this
   list explicitly.
 
+### Trusting a private CA
+
+Outbound HTTPS (`urllib`) and TLS SMTP (`smtplib`) both build their TLS context with
+`ssl.create_default_context()`, which honors OpenSSL's `SSL_CERT_FILE` and `SSL_CERT_DIR`
+environment variables while standard public CAs come from the base image's `ca-certificates`
+package. To trust an internal or self-signed CA without disabling verification, mount the PEM
+bundle read-only and point `SSL_CERT_FILE` at it. If the instance also fetches public HTTPS
+feeds, append your private CA certificate to a copy of the system bundle
+(`/etc/ssl/certs/ca-certificates.crt`) so `SSL_CERT_FILE` trusts both.
+
+In Docker Compose:
+
+```yaml
+services:
+  advisory-radar:
+    volumes:
+      - ./certs/ca-bundle.pem:/certs/ca-bundle.pem:ro
+    environment:
+      SSL_CERT_FILE: /certs/ca-bundle.pem
+```
+
+In a rootless Podman quadlet (`~/.config/containers/systemd/advisory-radar.container`):
+
+```ini
+Volume=%h/.config/advisory-radar/certs/ca-bundle.pem:/certs/ca-bundle.pem:ro
+Environment=SSL_CERT_FILE=/certs/ca-bundle.pem
+```
+
+Both variables are read when connections are created; restart the container after changing the
+environment variable or replacing the bundle.
+
 ### Storage
 
 `storage:` in `config.yml` moves the state document without changing its model. Empty is
@@ -617,7 +648,7 @@ store. The measurement below meets both budgets there, so this release does not 
 the JSON file stays the default, and SQLite and PostgreSQL stay a choice for one-file backups or
 shared state, not a remedy for size.
 
-`scripts/benchmark_state.py` produced the numbers (standard library only, seed 1, real `fsync`,
+`scripts/benchmark_state.py` produced the numbers (requires the project environment including FastAPI via `advisory_radar.web`, seed 1, real `fsync`,
 times in seconds, medians of five runs for the first six rows and of three for the others). The
 first three histories were measured in one run and each of the others in a run of its own, a few
 minutes apart, on one shared Linux host with Python 3.14.10 and SQLite 3.53.1. A 4 KiB `fsync`

@@ -23,9 +23,10 @@ from email.utils import formatdate
 import pytest
 from fastapi.testclient import TestClient
 
-from advisory_radar import pipeline
+from advisory_radar import adobe, core, pipeline
 from advisory_radar.config import load_config
 from advisory_radar.sources import RssSource
+from advisory_radar.state import save_state
 from advisory_radar.web import create_app
 from test_pipeline import WindowSource
 from test_ui import DAY, INBOX_ROW_RE, NOW, TOKEN, RecordingNotifier, page_ids, sign_in
@@ -42,6 +43,19 @@ HEADING_A = "Parser library security update"
 #: The advisory the channel keeps refusing until the pass parks it.
 CVE_B = "CVE-2026-31002"
 HEADING_B = "Network daemon security update"
+#: The low-severity advisory the pass suppresses without sending a message.
+CVE_LOW = "CVE-2026-31003"
+HEADING_LOW = "Docs generator minor update"
+#: The unscored advisory whose severity is unknown (sent as a warning, never 0 or critical).
+CVE_UNKNOWN = "CVE-2026-31004"
+HEADING_UNKNOWN = "Unscored helper advisory"
+#: Adobe Commerce bulletins for the Adobe producer-to-UI test.
+APSB_SEED = "APSB26-01"
+APSB_NEW = "APSB26-02"
+CVE_ADOBE = "CVE-2026-32001"
+#: Legacy state identifiers for the backwards-compatibility test.
+CVE_LEGACY_SEEN = "CVE-2025-90001"
+CVE_LEGACY_PARKED = "CVE-2025-90002"
 #: The dash the pages print in a cell that has no value. Written as an escape so this file holds no dash.
 NO_VALUE = "\u2014"
 
@@ -284,3 +298,267 @@ def test_a_message_the_channel_kept_refusing_is_parked(operator):
     assert (shown["State"], shown["Delivery attempts"]) == ("parked", "3 (last HTTP 503)")
     # A refused message is owed, not delivered: it is no alert yet.
     assert CVE_B not in page_ids(alert_table(operator.get("/alerts").text))
+
+
+# --- Adobe Commerce bulletins ------------------------------------------------------------------
+
+
+class AdobeUpstream(Upstream):
+    """``Upstream`` plus Adobe Commerce's CaaS list and one synthetic bulletin detail page."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.bulletins = [APSB_SEED]
+
+    def __call__(self, method, url, headers, payload):
+        if url == adobe.CAAS_URL:
+            cards = [
+                {
+                    "contentArea": {
+                        "detailText": adobe.COMMERCE_MNEMONIC,
+                        "title": apsb,
+                        "description": "Priority 2",
+                        "url": f"https://helpx.example.com/{apsb.lower()}.html",
+                    },
+                    "search": {"search": CVE_ADOBE if apsb == APSB_NEW else ""},
+                }
+                for apsb in self.bulletins
+            ]
+            return 200, {}, json.dumps({"cards": cards}).encode()
+        if url == adobe.detail_url(APSB_NEW):
+            page = (
+                '<div class="accordion">'
+                f"<div><p>{CVE_ADOBE}</p></div>"
+                "<div><p>Severity: Important</p>"
+                "<p>Authentication required to exploit? Yes</p>"
+                "<p>CVSS Base Score: 7.5</p></div>"
+                "</div>"
+                '<div class="table"><div><div>Product</div><div>Version</div></div>'
+                "<div><div>Adobe Commerce</div><div>2.4.8-p9</div></div></div>"
+                '<div class="table"><div><div>Product</div><div>Updated Version</div></div>'
+                "<div><div>Adobe Commerce</div><div>2.4.8-p10</div></div></div>"
+            ).encode()
+            return 200, {}, page
+        return super().__call__(method, url, headers, payload)
+
+
+def test_adobe_bulletin_and_kev_followup_render_across_ui(tmp_path):
+    config = tmp_path / "config.yml"
+    config.write_text(
+        CONFIG.format(source=SOURCE_ID, url=FEED_URL, channel=CHANNEL, state=tmp_path / "state.json")
+        + "adobe_commerce: true\n"
+    )
+    cfg = load_config(config, {})
+    channel = Channel(CHANNEL, refuse=())
+    upstream = AdobeUpstream()
+
+    def run(at: int) -> None:
+        source = WindowSource(SOURCE_ID, (), host="feeds.example.com")
+        pipeline.run_pass(cfg, [source], [channel], http=upstream, clock=lambda: float(at), sleep=lambda seconds: None)
+
+    run(NOW)
+    upstream.bulletins.append(APSB_NEW)
+    run(NOW + 600)
+    upstream.kev.add(CVE_ADOBE)
+    later = NOW + 1200
+    run(later)
+    assert [(message["kind"], message["tag"], tuple(sorted(message["ids"]))) for message in channel.sent] == [
+        ("adobe", "warning", (APSB_NEW,)),
+        ("adobe-kev", "critical", (APSB_NEW,)),
+    ]
+
+    client = TestClient(create_app(cfg, {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN}, clock=lambda: float(later)))
+    sign_in(client)
+    adobe_new = ["adobe", "delivered", "warning", APSB_NEW, CHANNEL, NO_VALUE]
+    adobe_kev = ["adobe-kev", "delivered", "critical", APSB_NEW, CHANNEL, NO_VALUE]
+
+    alerts = client.get("/alerts").text
+    assert APSB_NEW not in page_ids(alert_table(alerts))
+    recent = section(alerts, "Recent notifications")
+    assert events(recent) == [adobe_kev, adobe_new]
+
+    inbox = body_rows(client.get("/inbox", params={"q": APSB_NEW}).text)
+    assert [(row[0].split()[0], row[1].split()[0], row[2]) for row in inbox] == [(APSB_NEW, "delivered", "critical")]
+    assert "Also: delivered warning" in inbox[0][0]
+
+    advisory = client.get(link_to(recent, APSB_NEW))
+    assert advisory.status_code == 200
+    shown = facts(advisory.text)
+    assert (
+        shown["Identifier"],
+        shown["Outcome"],
+        shown["Tag"],
+        shown["Message kind"],
+        shown["Source id"],
+        shown["Accepted by"],
+        shown["Identifiers"],
+    ) == (APSB_NEW, "delivered", "critical", "adobe-kev", "not a feed source", CHANNEL, APSB_NEW)
+    assert events(section(advisory.text, "Notifications")) == [adobe_kev, adobe_new]
+
+
+# --- suppressed and unknown-severity evidence --------------------------------------------------
+
+
+class MixedSeverityUpstream(Upstream):
+    """``Upstream`` answering low severity for ``CVE_LOW`` and no score for ``CVE_UNKNOWN``."""
+
+    def __call__(self, method, url, headers, payload):
+        parts = urllib.parse.urlsplit(url)
+        if parts.hostname == "cveawg.mitre.org":
+            cve = parts.path.rsplit("/", 1)[-1]
+            if cve == CVE_LOW:
+                metric = {"baseScore": 2.5, "vectorString": "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N"}
+                metrics = [{"cvssV3_1": metric}]
+            elif cve == CVE_UNKNOWN:
+                metrics = []
+            else:
+                return super().__call__(method, url, headers, payload)
+            document = {
+                "cveMetadata": {"cveId": cve, "state": "PUBLISHED"},
+                "containers": {"cna": {"metrics": metrics}},
+            }
+            return 200, {}, json.dumps(document).encode()
+        if parts.hostname == "services.nvd.nist.gov":
+            cve = urllib.parse.parse_qs(parts.query)["cveId"][0]
+            document = {"vulnerabilities": [{"cve": {"id": cve, "metrics": {}}}]}
+            return 200, {}, json.dumps(document).encode()
+        if parts.hostname == "api.first.org":
+            requested = urllib.parse.parse_qs(parts.query)["cve"][0].split(",")
+            rows = [
+                {"cve": cve, "epss": "0.005" if cve == CVE_LOW else "0.01", "percentile": "0.20"}
+                for cve in requested
+                if cve != CVE_UNKNOWN
+            ]
+            return 200, {}, json.dumps({"data": rows}).encode()
+        return super().__call__(method, url, headers, payload)
+
+
+def test_suppressed_and_unknown_severity_stay_explicit(tmp_path):
+    feed = f"""<?xml version="1.0"?><rss version="2.0"><channel><title>Vendor advisories</title>
+<link>https://feeds.example.com/</link>
+<item><title>{HEADING_LOW}</title><link>https://vendor.example.com/advisories/low</link>
+<guid>low-1</guid><description>Fixes {CVE_LOW}.</description>
+<pubDate>{formatdate(NOW - 7200, usegmt=True)}</pubDate></item>
+<item><title>{HEADING_UNKNOWN}</title><link>https://vendor.example.com/advisories/unknown</link>
+<guid>unknown-1</guid><description>Fixes {CVE_UNKNOWN}.</description>
+<pubDate>{formatdate(NOW - 3600, usegmt=True)}</pubDate></item>
+</channel></rss>""".encode()
+
+    config = tmp_path / "config.yml"
+    config.write_text(CONFIG.format(source=SOURCE_ID, url=FEED_URL, channel=CHANNEL, state=tmp_path / "state.json"))
+    cfg = load_config(config, {})
+    channel = Channel(CHANNEL, refuse=())
+    source = WindowSource(SOURCE_ID, read_feed(feed), host="feeds.example.com")
+    pipeline.run_pass(
+        cfg, [source], [channel], http=MixedSeverityUpstream(), clock=lambda: float(NOW), sleep=lambda seconds: None
+    )
+    assert [(message["kind"], message["tag"], tuple(sorted(message["ids"]))) for message in channel.sent] == [
+        ("new", "warning", (CVE_UNKNOWN,))
+    ]
+
+    client = TestClient(create_app(cfg, {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN}, clock=lambda: float(NOW)))
+    sign_in(client)
+
+    suppressed_alerts = client.get("/alerts", params={"outcome": "suppressed"}).text
+    assert page_ids(alert_table(suppressed_alerts)) == [CVE_LOW]
+    assert [row[:5] for row in body_rows(alert_table(suppressed_alerts))] == [
+        [CVE_LOW, NO_VALUE, NO_VALUE, NO_VALUE, "suppressed"]
+    ]
+    assert page_ids(alert_table(client.get("/alerts", params={"outcome": "delivered"}).text)) == [CVE_UNKNOWN]
+    assert page_ids(alert_table(client.get("/alerts", params={"tag": "critical"}).text)) == []
+
+    suppressed_inbox = body_rows(client.get("/inbox", params={"state": "suppressed"}).text)
+    assert [(row[0].split()[0], row[1].split()[0], row[2]) for row in suppressed_inbox] == [
+        (CVE_LOW, "suppressed", NO_VALUE)
+    ]
+
+    low_page = client.get(link_to(alert_table(suppressed_alerts), CVE_LOW)).text
+    low_body = low_page.partition("<main")[2]
+    assert facts(low_body)["Outcome"] == "suppressed"
+    assert facts(low_body)["Tag"] == ""
+    assert "not recorded" in low_body and "no message was delivered" in low_body
+    assert "CVEs and levels" not in low_body
+    assert "critical" not in words(low_body).lower()
+    assert "2.5" not in words(low_body)
+
+    delivered_alerts = alert_table(client.get("/alerts", params={"outcome": "delivered"}).text)
+    unknown_row = body_rows(delivered_alerts)[0]
+    assert (unknown_row[0], unknown_row[1], unknown_row[2], unknown_row[4]) == (
+        CVE_UNKNOWN,
+        "warning",
+        SOURCE_ID,
+        "delivered",
+    )
+    assert HEADING_UNKNOWN in unknown_row[3]
+    unknown_page = client.get(link_to(delivered_alerts, CVE_UNKNOWN)).text
+    assert (facts(unknown_page)["Outcome"], facts(unknown_page)["Tag"]) == ("delivered", "warning")
+    assert body_rows(section(unknown_page, "CVEs and levels")) == [[CVE_UNKNOWN, "warning", "unscored"]]
+
+
+# --- legacy-state compatibility ----------------------------------------------------------------
+
+
+def test_legacy_state_entries_survive_pass_and_render_cleanly(tmp_path):
+    state_path = tmp_path / "state.json"
+    state = core.new_state()
+    state["seen"][CVE_LEGACY_SEEN] = {"at": NOW - 7200, "outcome": "delivered"}
+    state["parked"] = [
+        {
+            "kind": "new",
+            "tag": "warning",
+            "title": f"WARNING: {CVE_LEGACY_PARKED} legacy item",
+            "body": "BODY-MARKER: legacy body must not render",
+            "ids": [CVE_LEGACY_PARKED],
+            "source": "Legacy Vendor Feed",
+            "link": f"https://vendor.example.com/advisories/{CVE_LEGACY_PARKED}",
+            "attempts": 3,
+            "first_attempt_at": NOW - 3600,
+            "parked_at": NOW - 1800,
+            "last_status": 502,
+        }
+    ]
+    save_state(state_path, state)
+
+    config = tmp_path / "config.yml"
+    config.write_text(CONFIG.format(source=SOURCE_ID, url=FEED_URL, channel=CHANNEL, state=state_path))
+    cfg = load_config(config, {})
+    source = WindowSource(SOURCE_ID, (), host="feeds.example.com")
+    pipeline.run_pass(cfg, [source], [], http=Upstream(), clock=lambda: float(NOW), sleep=lambda seconds: None)
+
+    client = TestClient(create_app(cfg, {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN}, clock=lambda: float(NOW)))
+    sign_in(client)
+
+    alerts = client.get("/alerts")
+    assert alerts.status_code == 200
+    assert [row[:5] for row in body_rows(alert_table(alerts.text))] == [
+        [CVE_LEGACY_SEEN, NO_VALUE, NO_VALUE, NO_VALUE, "delivered"]
+    ]
+    assert page_ids(alert_table(client.get("/alerts", params={"source": SOURCE_ID}).text)) == []
+
+    legacy_seen_page = client.get(link_to(alert_table(alerts.text), CVE_LEGACY_SEEN))
+    assert legacy_seen_page.status_code == 200
+    legacy_seen_body = legacy_seen_page.text.partition("<main")[2]
+    assert facts(legacy_seen_body)["Outcome"] == "delivered"
+    assert "not recorded" in legacy_seen_body and "older version" in legacy_seen_body
+    assert "CVEs and levels" not in legacy_seen_body
+    assert "critical" not in words(legacy_seen_body).lower()
+
+    parked_page = client.get("/parked")
+    assert parked_page.status_code == 200
+    assert [(row[0], row[2]) for row in body_rows(parked_page.text)] == [("warning", CVE_LEGACY_PARKED)]
+
+    inbox_parked = client.get("/inbox", params={"state": "parked"})
+    assert inbox_parked.status_code == 200
+    assert [(row[0].split()[0], row[1].split()[0]) for row in body_rows(inbox_parked.text)] == [
+        (CVE_LEGACY_PARKED, "parked")
+    ]
+
+    legacy_parked_page = client.get(link_to(inbox_parked.text, CVE_LEGACY_PARKED))
+    assert legacy_parked_page.status_code == 200
+    shown = facts(legacy_parked_page.text)
+    assert (shown["State"], shown["Source id"], shown["Delivery attempts"]) == (
+        "parked",
+        "not recorded",
+        "3 (last HTTP 502)",
+    )
+    assert "BODY-MARKER" not in legacy_parked_page.text

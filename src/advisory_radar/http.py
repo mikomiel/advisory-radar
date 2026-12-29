@@ -11,12 +11,14 @@ import ipaddress
 import json
 import logging
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator, Mapping
 
+LOG = logging.getLogger("advisory_radar")
 USER_AGENT = "advisory-radar (+https://github.com/mikomiel/advisory-radar)"
 #: One Discord message holds 2000 characters; titles and bodies are capped below it.
 MESSAGE_LIMIT = 2000
@@ -301,6 +303,39 @@ def _read_within(response, limit: int, deadline: float) -> bytes:
     return b"".join(chunks)
 
 
+def _safe_origin(url: str) -> str:
+    """Return ``scheme://host[:port]`` without userinfo, path, query or fragment."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        scheme, host, port = parts.scheme.lower(), parts.hostname, parts.port
+    except ValueError:
+        return "<invalid url>"
+    if not scheme or not host:
+        return "<invalid url>"
+    if ":" in host:
+        host = f"[{host}]"
+    origin = f"{scheme}://{host}" if port is None else f"{scheme}://{host}:{port}"
+    return log_safe(origin)
+
+
+def _transport_failure_reason(exc: BaseException) -> str:
+    """Map a transport exception to a fixed category label without echoing exception text."""
+    cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return "TLS certificate verification failed"
+    if isinstance(cause, ssl.SSLError):
+        return "TLS handshake failed"
+    if isinstance(cause, socket.gaierror):
+        return "DNS lookup failed"
+    if isinstance(cause, TimeoutError):
+        return "timed out"
+    if isinstance(cause, ConnectionRefusedError):
+        return "connection refused"
+    if isinstance(cause, http.client.HTTPException):
+        return "malformed HTTP response"
+    return "network error"
+
+
 def urllib_http(
     method: str, url: str, headers: Mapping[str, str], body: bytes | None
 ) -> tuple[int, dict[str, str], bytes]:
@@ -348,8 +383,9 @@ def urllib_http(
         except (OSError, http.client.HTTPException):
             payload = b""  # the refusal's status is still the answer; only its body was lost
         return exc.code, dict(exc.headers or {}), payload
-    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
-        # The exception text may carry the URL, and the URL may carry a token.
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+        # The exception text and URL path/query/userinfo may carry a token: log only the origin and a fixed label.
+        LOG.warning("http: %s %s failed: %s", log_safe(method), _safe_origin(url), _transport_failure_reason(exc))
         return 0, {}, b""
 
 
