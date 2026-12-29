@@ -35,8 +35,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
+import socket
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -176,32 +178,101 @@ class MatrixWebhookNotifier:
         return _post_json(http, self.url, {}, payload)
 
 
-class NtfyNotifier:
-    """An ntfy topic: POST the body with Title/Priority headers."""
+_NON_PUBLIC_NAMES = frozenset({"localhost", "local", "internal", "home.arpa"})
+_NON_PUBLIC_SUFFIXES = tuple(f".{name}" for name in _NON_PUBLIC_NAMES)
 
-    def __init__(self, notifier_id: str, url: str, topic: str, priority: int = 3) -> None:
+
+def _safe_click_url(link: object) -> str | None:
+    """Return ``link`` only when it is safe to send to ntfy as a ``click`` URL.
+
+    Reuses ``core._public_https`` and ``core.HIDDEN_SOURCE_HOSTS`` so ``click`` obeys the same
+    notification privacy guard as the rendered message body, and additionally rejects percent-encoded
+    authorities, single-label hosts, IP literals (including shorthand/hex/octal IPv4 via
+    ``socket.inet_aton``), and non-public names or suffixes.
+    """
+    from . import core
+
+    if not isinstance(link, str) or not core._public_https(link):
+        return None
+    if "%" in urllib.parse.urlsplit(link).netloc:
+        return None
+    host = core._host(link)
+    normalized = host.rstrip(".")
+    if not normalized or normalized in _NON_PUBLIC_NAMES or "." not in normalized:
+        return None
+    if normalized.endswith(_NON_PUBLIC_SUFFIXES):
+        return None
+    if host in core.HIDDEN_SOURCE_HOSTS or normalized in core.HIDDEN_SOURCE_HOSTS:
+        return None
+    try:
+        ipaddress.ip_address(normalized)
+        return None
+    except ValueError:
+        pass
+    try:
+        socket.inet_aton(normalized)
+        return None
+    except OSError:
+        return link
+
+
+def _non_blank_optional(value: str | None, name: str, notifier_id: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"ntfy notifier {notifier_id!r}: {name} must not be blank")
+    return value
+
+
+class NtfyNotifier:
+    """An ntfy topic: POST to the JSON publish endpoint, with optional Bearer or Basic auth."""
+
+    def __init__(
+        self,
+        notifier_id: str,
+        url: str,
+        topic: str,
+        priority: int = 3,
+        token: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+    ) -> None:
         self.id = notifier_id
         # The structured publish API posts to the server root with the topic in the document; posting the JSON
         # to /<topic> would publish it as message text.
         self.url = url.rstrip("/")
         self.topic = topic
         self.priority = priority
+        self.token = _non_blank_optional(token, "token", notifier_id)
+        self.username = _non_blank_optional(username, "username", notifier_id)
+        self.password = _non_blank_optional(password, "password", notifier_id)
+        has_basic = self.username is not None or self.password is not None
+        if self.token is not None and has_basic:
+            raise ValueError(f"ntfy notifier {notifier_id!r}: configure either token or username/password, not both")
+        if (self.username is None) != (self.password is None):
+            raise ValueError(f"ntfy notifier {notifier_id!r}: username and password must both be set")
+        if self.token is not None:
+            self._authorization: str | None = f"Bearer {self.token}"
+        elif self.username is not None and self.password is not None:
+            credential = base64.b64encode(f"{self.username}:{self.password}".encode()).decode("ascii")
+            self._authorization = f"Basic {credential}"
+        else:
+            self._authorization = None
 
     def send(self, entry: dict, http: Http) -> int:
         # JSON publishing, not Title/X-Title headers: http.client encodes header values as Latin-1, so an em
         # dash or CJK title in a header fails on every retry and the message parks. The JSON body is UTF-8.
-        return _post_json(
-            http,
-            self.url,
-            {},
-            {
-                "topic": self.topic,
-                "title": entry["title"][:250],
-                "message": f"{entry['title']}\n{entry['body']}"[:3500],
-                "priority": self.priority,
-                "tags": [entry["tag"]],
-            },
-        )
+        headers = {"Authorization": self._authorization} if self._authorization is not None else {}
+        payload = {
+            "topic": self.topic,
+            "title": entry["title"][:250],
+            "message": (entry["body"].lstrip("\n") or entry["title"])[:3500],
+            "priority": self.priority,
+            "tags": [entry["tag"]],
+        }
+        if (click := _safe_click_url(entry.get("link"))) is not None:
+            payload["click"] = click
+        return _post_json(http, self.url, headers, payload)
 
 
 class GotifyNotifier:
@@ -354,7 +425,15 @@ NOTIFIER_BUILDERS = {
     "discord_webhook": lambda cfg, env: DiscordWebhookNotifier(cfg["id"], cfg["url"]),
     "webhook": lambda cfg, env: WebhookNotifier(cfg["id"], cfg["url"], cfg.get("headers") or {}, cfg.get("secret")),
     "matrix_webhook": lambda cfg, env: MatrixWebhookNotifier(cfg["id"], cfg["url"]),
-    "ntfy": lambda cfg, env: NtfyNotifier(cfg["id"], cfg["url"], cfg["topic"], int(cfg.get("priority", 3))),
+    "ntfy": lambda cfg, env: NtfyNotifier(
+        cfg["id"],
+        cfg["url"],
+        cfg["topic"],
+        int(cfg.get("priority", 3)),
+        token=cfg.get("token"),
+        username=cfg.get("username"),
+        password=cfg.get("password"),
+    ),
     "gotify": lambda cfg, env: GotifyNotifier(cfg["id"], cfg["url"], cfg["token"], int(cfg.get("priority", 5))),
     "smtp": lambda cfg, env: SmtpNotifier(
         cfg["id"],

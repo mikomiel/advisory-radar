@@ -228,6 +228,9 @@ def test_notifier_payload_shapes():
     published = json.loads(ntfy_call[3])
     assert ntfy_call[1] == "https://ntfy.example" and published["title"] == "CRITICAL: X"
     assert published["topic"] == "alerts" and published["priority"] == 3
+    assert published["message"] == "- **Severity:** CVSS 9.8"
+    assert published["click"] == "https://v.example"
+    assert "Authorization" not in ntfy_call[2]
     gotify_call = next(c for c in calls if "gotify" in c[1])
     assert gotify_call[1] == "https://gotify.example/message"
     assert "token=" not in gotify_call[1]
@@ -423,7 +426,157 @@ def test_a_non_latin1_title_is_delivered_by_ntfy():
     assert isinstance(body, bytes)
     decoded = json.loads(body.decode("utf-8"))
     assert decoded["title"] == "CRITICAL: fixed — 修正"
+    assert decoded["message"] == "b"
+    assert "click" not in decoded
     assert not any("Title" in name for name in calls[0][1])
+
+
+def test_ntfy_auth_headers_and_validation():
+    import base64
+
+    from advisory_radar.notifiers import build_notifier
+
+    entry = {"title": "WARNING: Y", "body": "\nbody text", "tag": "warning"}
+
+    plain_calls: list = []
+    assert NtfyNotifier("n", "https://ntfy.example/", "alerts").send(entry, recording_http(plain_calls)) == 204
+    assert "Authorization" not in plain_calls[0][2]
+
+    bearer_calls: list = []
+    bearer = build_notifier(
+        {"id": "n-tok", "type": "ntfy", "url": "https://ntfy.example", "topic": "alerts", "token": "tk-synthetic"},
+        {},
+    )
+    assert bearer.send(entry, recording_http(bearer_calls)) == 204
+    assert bearer_calls[0][2]["Authorization"] == "Bearer tk-synthetic"
+
+    basic_calls: list = []
+    basic = build_notifier(
+        {
+            "id": "n-basic",
+            "type": "ntfy",
+            "url": "https://ntfy.example",
+            "topic": "alerts",
+            "username": "radar-user",
+            "password": "pw-synthetic",
+        },
+        {},
+    )
+    assert basic.send(entry, recording_http(basic_calls)) == 204
+    auth_header = basic_calls[0][2]["Authorization"]
+    assert auth_header.startswith("Basic ")
+    assert base64.b64decode(auth_header.removeprefix("Basic ")).decode("utf-8") == "radar-user:pw-synthetic"
+
+    # Conflicting, partial, and blank credentials fail fast without echoing secret values.
+    invalid_cases = [
+        {"token": "tk-secret", "username": "u"},
+        {"token": "tk-secret", "password": "pw-secret"},
+        {"token": "tk-secret", "username": "u", "password": "pw-secret"},
+        {"username": "u"},
+        {"password": "pw-secret"},
+        {"token": ""},
+        {"token": "   "},
+        {"username": "", "password": "pw-secret"},
+        {"username": "   ", "password": "pw-secret"},
+        {"username": "u", "password": ""},
+        {"username": "u", "password": "   "},
+    ]
+    for kwargs in invalid_cases:
+        with pytest.raises(ValueError) as exc_info:
+            build_notifier(
+                {"id": "n-bad", "type": "ntfy", "url": "https://ntfy.example", "topic": "alerts", **kwargs},
+                {},
+            )
+        assert "tk-secret" not in str(exc_info.value)
+        assert "pw-secret" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("link", "expected"),
+    [
+        ("https://advisory.example/1", "https://advisory.example/1"),
+        ("https://xn--bcher-kva.example/1", "https://xn--bcher-kva.example/1"),
+        ("http://advisory.example/2", None),
+        ("", None),
+        (None, None),
+        ("ftp://advisory.example/3", None),
+        ("javascript:alert(1)", None),
+        ("https://bücher.example/1", None),
+        ("https://user:pass@advisory.example/1", None),
+        ("https://user%40advisory.example/1", None),
+        ("https://localhost/1", None),
+        ("https://sub.localhost/1", None),
+        ("https://localhost./1", None),
+        ("https://intranet/1", None),
+        ("https://rsshub." + "internal/private-query?token=abc", None),
+        ("https://printer." + "local/1", None),
+        ("https://router." + "home.arpa/1", None),
+        ("https://home" + ".arpa/", None),
+        ("https://127.1/private?token=abc", None),
+        ("https://0x7f.1/1", None),
+        ("https://0177.0.0.1/1", None),
+        ("https://2130706433/1", None),
+        ("https://127.0.0.1/1", None),
+        ("https://" + ".".join(("10", "0", "0", "5")) + "/1", None),
+        ("https://198.51.100.1/1", None),
+        ("https://[::1]/1", None),
+        ("https://[::ffff:192.0.2.1]/1", None),
+    ],
+)
+def test_ntfy_click_url_and_message_body(link, expected):
+    calls: list = []
+    entry = {"title": "WARNING: Demo", "body": "\n\nFirst line\nSecond line", "tag": "warning", "link": link}
+    assert NtfyNotifier("n", "https://ntfy.example", "alerts").send(entry, recording_http(calls)) == 204
+    payload = json.loads(calls[0][3].decode("utf-8"))
+    assert payload["message"] == "First line\nSecond line"
+    assert payload.get("click") == expected
+    if expected is None:
+        assert "click" not in payload
+
+
+def test_ntfy_omits_click_for_hidden_source_host(monkeypatch):
+    from advisory_radar import core
+
+    hidden_url = "https://feed-mirror.example/private-query?token=abc"
+    trailing_dot_url = "https://FEED-MIRROR.EXAMPLE./private-query?token=abc"
+    public_url = "https://vendor.example/advisory"
+
+    monkeypatch.setattr(core, "HIDDEN_SOURCE_HOSTS", frozenset())
+    unhidden_calls: list = []
+    assert (
+        NtfyNotifier("n", "https://ntfy.example", "alerts").send(
+            {"title": "WARNING: Demo", "body": "\nbody", "tag": "warning", "link": hidden_url},
+            recording_http(unhidden_calls),
+        )
+        == 204
+    )
+    assert json.loads(unhidden_calls[0][3].decode("utf-8"))["click"] == hidden_url
+
+    monkeypatch.setattr(core, "HIDDEN_SOURCE_HOSTS", frozenset({"feed-mirror.example"}))
+    hidden_calls: list = []
+    for link in (hidden_url, trailing_dot_url, public_url):
+        assert (
+            NtfyNotifier("n", "https://ntfy.example", "alerts").send(
+                {"title": "WARNING: Demo", "body": "\nbody", "tag": "warning", "link": link},
+                recording_http(hidden_calls),
+            )
+            == 204
+        )
+    assert "click" not in json.loads(hidden_calls[0][3].decode("utf-8"))
+    assert "click" not in json.loads(hidden_calls[1][3].decode("utf-8"))
+    assert json.loads(hidden_calls[2][3].decode("utf-8"))["click"] == public_url
+
+
+def test_ntfy_empty_body_falls_back_to_title_and_caps_message():
+    calls: list = []
+    notifier = NtfyNotifier("n", "https://ntfy.example", "alerts")
+    empty_body_entry = {"title": "WARNING: Only title", "body": "\n\n", "tag": "warning"}
+    assert notifier.send(empty_body_entry, recording_http(calls)) == 204
+    assert json.loads(calls[0][3].decode("utf-8"))["message"] == "WARNING: Only title"
+
+    long_body_entry = {"title": "WARNING: Long", "body": "x" * 4000, "tag": "warning"}
+    assert notifier.send(long_body_entry, recording_http(calls)) == 204
+    assert len(json.loads(calls[1][3].decode("utf-8"))["message"]) == 3500
 
 
 def test_smtp_verifies_the_server_certificate():
