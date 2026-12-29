@@ -265,6 +265,48 @@ def test_passes_filter_is_the_same_decision_as_its_reason():
         assert core.passes_filter(probe, policy) is (core.filter_reason(probe, policy) == "")
 
 
+@pytest.mark.parametrize("package", ["openssl", "linux", "glibc", "sudo"])
+def test_debian_source_packages_pass_when_products_is_non_empty(package):
+    policy = parse_policy(document(debian_source_packages=["openssl", "linux", "glibc", "sudo"]))
+    advisory = item(f"DSA-6104-1 {package} - security update", "https://lists.debian.org/debian-security-announce/1")
+    assert core.filter_reason(advisory, policy) == ""
+    assert core.passes_filter(advisory, policy) is True
+
+
+@pytest.mark.parametrize("pattern", ["php*", "php8.4"])
+def test_versioned_debian_package_passes_before_product_matching(pattern):
+    policy = parse_policy(
+        document(
+            debian_source_packages=[pattern],
+            products=[{"id": "php", "aliases": ["php"], "domains": ["php.net"]}],
+        )
+    )
+    advisory = item("DSA-6105-1 php8.4 - security update", "https://lists.debian.org/debian-security-announce/2")
+    assert core.filter_reason(advisory, policy) == ""
+
+
+def test_debian_filter_preserves_rejections_exclusions_and_non_dsa_scope():
+    policy = parse_policy(
+        document(
+            debian_source_packages=["openssl"],
+            excluded_products=["legacy"],
+        )
+    )
+    unlisted = item("DSA-9999-1 foo - security update", "https://lists.debian.org/debian-security-announce/3")
+    assert core.filter_reason(unlisted, policy) == "debian-package"
+    malformed_host = item("Security announcement index", "https://lists.debian.org/debian-security-announce/4")
+    assert core.filter_reason(malformed_host, policy) == "debian-package"
+    malformed_title = item("DSA-malformed", "https://vendor.example.com/a")
+    assert core.filter_reason(malformed_title, policy) == "debian-package"
+    excluded = item(
+        "DSA-6106-1 openssl - legacy compatibility fix",
+        "https://lists.debian.org/debian-security-announce/5",
+    )
+    assert core.filter_reason(excluded, policy) == "excluded-product"
+    non_dsa = item("unrelated vendor advisory", "https://vendor.example.com/b")
+    assert core.filter_reason(non_dsa, policy) == "no-product-match"
+
+
 # ---------------------------------------------------------------------------
 # Concurrency and a document that is present but unreadable
 
