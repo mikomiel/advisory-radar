@@ -369,9 +369,11 @@ def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
 def filter_reason(item: Item, policy: Policy) -> str:
     """Why this item is outside the configured scope, or ``""`` when it is inside it.
 
-    Debian publishes every package; nginx.org mixes news with security notes. A configured watchlist is a
-    scope, not a label: an item that matches no configured product is dropped, and an item that matches an
-    excluded product is dropped even without a product list. The one implementation of the decision, so the
+    An excluded product is dropped first, even without a product list. Debian publishes every package, so
+    ``debian_source_packages`` decides Debian DSA items (on ``lists.debian.org`` or starting with ``DSA-``)
+    before ``products`` is checked; malformed DSA titles and unlisted packages return ``"debian-package"``.
+    A configured watchlist is a scope, not a label: any other item that matches no configured product is
+    dropped, and nginx.org mixes news with security notes. The one implementation of the decision, so the
     page that explains a scope cannot disagree with the pass that applies it.
     """
     host = _host(item.link)
@@ -383,8 +385,6 @@ def filter_reason(item: Item, policy: Policy) -> str:
             product = Product(excluded, (), (), False)
         if _matches_product(text, host, product):
             return "excluded-product"
-    if policy.products and not matched_products(item, policy):
-        return "no-product-match"
     if host == "lists.debian.org" or item.title.startswith("DSA-"):
         match = DSA_RE.match(item.title)
         if not match:
@@ -393,6 +393,8 @@ def filter_reason(item: Item, policy: Policy) -> str:
         if not any(fnmatch.fnmatchcase(package, pattern) for pattern in policy.debian_source_packages):
             return "debian-package"
         return ""
+    if policy.products and not matched_products(item, policy):
+        return "no-product-match"
     if host == "nginx.org" or host.endswith(".nginx.org"):
         text = f"{item.title} {item.summary}".lower()
         if not any(keyword in text for keyword in NGINX_KEYWORDS):
