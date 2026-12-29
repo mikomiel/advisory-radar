@@ -779,15 +779,6 @@ def _merge_settings(document: dict, settings: dict) -> None:
                 for key, value in (carried_by_owner.get(owner_key) or {}).items():
                     entry.setdefault(key, value)
                 _pin_credential_destination(entry, owners.get(owner_key))
-                spec = NOTIFIER_SPECS.get(entry_type) if owner_key is not None else None
-                if spec is not None and entry.get("enabled", True) is not False:
-                    missing_secrets = [k for k in spec.required if k in spec.secret_keys and k not in entry]
-                    if missing_secrets:
-                        raise ConfigError(
-                            f"settings: notifier {entry_id!r} ({spec.kind}) is missing required credential "
-                            f"key(s) {', '.join(missing_secrets)} (YAML entry removed, renamed, or type changed; "
-                            "update or remove it in settings.json)"
-                        )
             merged.append(entry)
         document["notifiers"] = merged
     if "sources" in settings:
@@ -1077,6 +1068,14 @@ def config_from_document(
             r = _expand(r, env, lenient=lenient) if isinstance(r, str) else r
             unres = lenient and isinstance(r, str) and _ENV_RE.search(r)
             entry["enabled"] = False if unres else _bool_option(r, f"{entry['id']}: enabled")
+        if entry in notifiers and entry.get("enabled", True) is True:
+            spec = NOTIFIER_SPECS.get(entry["type"])
+            miss = [k for k in spec.required if k in spec.secret_keys and k not in entry] if spec else []
+            if miss:
+                raise ConfigError(
+                    f"settings: notifier {entry['id']!r} ({spec.kind}) is missing required credential "
+                    f"key(s) {', '.join(miss)} (YAML entry removed, renamed, or type changed; fix in settings.json)"
+                )
     for entry in notifiers:
         # A notifier type is a name, never a reference. The type picks the keys that say where a credential is
         # sent (``CREDENTIAL_DESTINATION_KEYS``) and the overlay merge looks them up before ``_expand`` runs, so

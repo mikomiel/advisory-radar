@@ -4526,17 +4526,15 @@ def create_app(
                 for identifier, enabled in choices
             ) + "".join(f"<option value='{esc(value)}' selected>{esc(value)} (reference)</option>" for value in extra)
             kev = match.get("kev")
-            kv, ke = "", ""
-            if "kev" in match:
-                if isinstance(kev, bool):
-                    kv = str(kev).lower()
-                elif isinstance(kev, str) and _ENV_RE.search(kev):
-                    kv, ke = kev, f"<option value='{esc(kev)}' selected>{esc(kev)} (reference)</option>"
-                elif isinstance(kev, str):
-                    try:
-                        kv = str(_bool_option(kev, "kev")).lower()
-                    except ConfigError:
-                        kv, ke = kev, f"<option value='{esc(kev)}' selected>{esc(kev)}</option>"
+            if isinstance(kev, str) and _ENV_RE.search(kev):
+                kv, ke = kev, f"<option value='{esc(kev)}' selected>{esc(kev)} (reference)</option>"
+            elif "kev" in match:
+                try:
+                    kv, ke = str(_bool_option(kev, "kev")).lower(), ""
+                except ConfigError:
+                    kv, ke = str(kev), f"<option value='{esc(kev)}' selected>{esc(kev)}</option>"
+            else:
+                kv, ke = "", ""
             kev_options = (
                 f"<option value=''{' selected' if 'kev' not in match else ''}>any</option>"
                 f"<option value='true'{' selected' if kv == 'true' else ''}>in KEV</option>"
@@ -5294,7 +5292,9 @@ def create_app(
             if kev in ("true", "false"):
                 match["kev"] = kev == "true"
             elif kev:
-                # Kept as typed for ``_bool_option`` (accepts documented spellings or refuses without writing).
+                # Anything else is kept as typed so the merged validator refuses it with
+                # ``routes[1]: match.kev must be true or false`` and nothing is written. Dropping it, as the
+                # form used to, would silently broaden the rule to every message.
                 match["kev"] = kev
             selected = [value for value in form.get(f"{prefix}:notifiers", []) if value]
             if not match and not selected:

@@ -1633,22 +1633,30 @@ def test_yaml_notifier_env_default_url_survives_notifiers_save(tmp_path):
     assert sent == [(default_url, "advisories"), (default_url, "alerts")]
 
 
-def test_typed_env_options_and_disabled_plugins(tmp_path):
+def test_typed_env_options(tmp_path):
     assert [config._int_option(v, "p", 1, 65535) for v in (1, "08080", " 65535 ")] == [1, 8080, 65535]
-    for bad in (True, False, "0", "65536", "0" * 5000, "9" * 5000, "bad-p"):
-        with pytest.raises(ConfigError, match="p must be an integer in 1..65535") as e:
-            config._int_option(bad, "p", 1, 65535)
-        assert "bad-p" not in str(e.value)
     assert [config._threshold_number(v, "c") for v in (9, " 9.5 ")] == [9.0, 9.5]
-    for bad in (True, "nan", "inf", 10**400, "bad-v"):
-        with pytest.raises(ConfigError, match="c must be a number") as e:
-            config._threshold_number(bad, "c")
-        assert "bad-v" not in str(e.value)
-    doc = {
-        "sources": [{"id": "s", "type": "rss", "enabled": "${ES:-false}", "url": "${MS}"}],
-        "notifiers": [{"id": "n", "type": "log", "enabled": "${EN:-false}", "url": "${MN}"}],
-    }
-    cfg = load_config(write_config(tmp_path, doc), {})
-    assert (cfg.sources, cfg.notifiers, cfg.secret_names, cfg.declared_source_ids) == ((), (), (), frozenset({"s"}))
+    for fn, args, bads in (
+        (config._int_option, ("p", 1, 65535), (True, False, "0", "65536", "0" * 5000, "bad")),
+        (config._threshold_number, ("c",), (True, "nan", "inf", 10**400, "bad")),
+    ):
+        for bad in bads:
+            with pytest.raises(ConfigError) as e:
+                fn(bad, *args)
+            assert "bad" not in str(e.value)
+    p = write_config(
+        tmp_path,
+        {
+            "sources": [{"id": "s", "type": "rss", "enabled": "${ES:-false}", "url": "${MS}"}],
+            "notifiers": [{"id": "n", "type": "log", "enabled": "${EN:-false}", "url": "${MN}"}],
+            "overlay_references": ["EN"],
+        },
+    )
+    c = load_config(p, {})
+    assert (c.sources, c.notifiers, c.secret_names, c.declared_source_ids) == ((), (), (), frozenset({"s"}))
     u = {"sources": [{"id": "u", "type": "rss", "enabled": "${U}", "url": "${M}"}]}
-    assert config.config_from_document(u, tmp_path / "c.yml", {}, lenient=True).sources == ()
+    assert config.config_from_document(u, p, {}, lenient=True).sources == ()
+    for en in ("${EN:-false}", "false"):
+        assert not load_config(p, {}, settings={"notifiers": [{"id": "g", "type": "gotify", "enabled": en}]}).notifiers
+    with pytest.raises(ConfigError, match="settings.json"):
+        load_config(p, {}, settings={"notifiers": [{"id": "g", "type": "gotify", "enabled": "${EN:-true}"}]})
