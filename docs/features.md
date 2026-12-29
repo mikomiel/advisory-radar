@@ -50,4 +50,4 @@ turns critical, and never re-sends what you already received.
   and dropping the whole queue asks for confirmation first; `routes`/`default` editable on
   `/config` with the other settings
 - Docker and Podman deployment (compose file + quadlet/kube YAML), `/healthz` and `/metrics`
-- Secrets via environment / `${NAME_FILE}` references only; redaction filter on logs; fail-closed source errors
+- Secrets via environment / `${NAME_FILE}` references (overlay accepts references only; YAML literals stay in YAML); redaction filter on logs; fail-closed source errors
