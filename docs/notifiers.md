@@ -32,10 +32,13 @@ stored in the settings overlay and is live after the reload that follows the sav
 
 A row of a notifier that is already configured edits its enabled flag, its plain keys and, on a `webhook`, its
 signing `secret`. Its `url` and its other reference keys are set when the notifier is added: to point one
-somewhere else, add a new notifier and disable the old one, or edit the YAML.
+somewhere else, add a new notifier and disable the old one, or edit the YAML. Saving keeps `headers` and YAML
+credentials (`url`, `key`, `password`, `token`, `secret`) in the YAML via `(id, type)` carry-over, stripping
+literal YAML secrets from `settings.json`.
 
 An smtp notifier whose password the YAML holds keeps the host, port and TLS flags from the YAML too, so an edit
 made here cannot send that password to another server (see `configuration.md`, "Settings without a restart").
+Other YAML-owned credentials pin `url` to the YAML, or refuse an overlay `url` when omitted.
 
 ## Sending a test message
 Every enabled notifier row on `/config` has **Send test message**; a disabled row has none. It asks for

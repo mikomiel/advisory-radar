@@ -1,7 +1,8 @@
 """Configuration: one YAML file plus environment expansion, validated into dataclasses.
 
 Secrets are never written to the config file: a string ``${NAME}`` is replaced
-from the process environment, and a ``${NAME_FILE}`` reference reads the secret from
+from the process environment, ``${NAME:-default}`` falls back to ``default`` when
+``NAME`` is unset or empty, and a ``${NAME_FILE}`` reference reads the secret from
 the file the ``NAME_FILE`` environment variable names (Docker/Podman secrets
 pattern). Unknown keys are refused, so a typo fails at startup instead of silently
 doing nothing.
@@ -21,7 +22,7 @@ from pathlib import Path
 import yaml
 
 from .budget import DEFAULT_PASS_BUDGET_SECONDS, MAX_PASS_BUDGET_SECONDS, MIN_PASS_BUDGET_SECONDS
-from .catalogue import SOURCE_SPECS
+from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS
 from .delivery import QuietHours, parse_quiet_hours
 from .inventory import INVENTORY_NAME
 from .messages import DEFAULT_LANGUAGE, LANGUAGES
@@ -29,7 +30,9 @@ from .routing import MATCH_KEYS, SEVERITY_TAGS
 from .storage import Store, store_for
 from .watchlist import WATCHLIST_NAME
 
-_ENV_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?:_FILE)?\}")
+_ENV_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?::-([^}]*))?\}")
+#: Virtual ``source_id`` carried by built-in Adobe Commerce bulletins; permanently reserved for feed sources.
+ADOBE_SOURCE_ID = "adobe-commerce"
 
 
 class ConfigError(ValueError):
@@ -130,12 +133,26 @@ def forwarded_allow_ips(env: Mapping[str, str]) -> list[str]:
     return entries or list(DEFAULT_FORWARDED_ALLOW_IPS)
 
 
-def _expand(value: object, env: dict[str, str], resolved: list[str] | None = None, *, lenient: bool = False) -> object:
+def _expand(
+    value: object, env: Mapping[str, str], resolved: list[str] | None = None, *, lenient: bool = False
+) -> object:
     if isinstance(value, str):
 
         def replace(match: re.Match[str]) -> str:
             name = match.group(1)
-            file_mode = match.group(0).endswith("_FILE}")
+            default = match.group(2)
+            if default is not None:
+                if "${" in default:
+                    raise ConfigError(f"${{{name}:-...}}: nested ${{...}} references are not supported")
+                if name.endswith("_FILE"):
+                    raise ConfigError(f"${{{name}:-...}}: _FILE references do not support defaults")
+                value_from_env = env.get(name, "")
+                if value_from_env != "":
+                    if resolved is not None:
+                        resolved.append(value_from_env)
+                    return value_from_env
+                return default
+            file_mode = name.endswith("_FILE")
             if file_mode:
                 # ``name`` already ends in ``_FILE`` (the group is greedy), so the reference is named as written.
                 try:
@@ -222,14 +239,21 @@ DEFAULT_THRESHOLDS = Thresholds()
 
 
 def _threshold_number(raw: object, where: str) -> float:
-    """One number from the ``thresholds`` block; the value itself never reaches the message.
+    """One number from a threshold or numeric route predicate; the value itself never reaches the message.
 
     A block can be written with a ``${NAME}`` reference, which expands to a string of unknown content, and these
     messages are logged before any redaction exists.
     """
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
-        raise ConfigError(f"{where} must be a number")
-    return float(raw)
+    msg = f"{where} must be a number"
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise ConfigError(msg)
+    try:
+        number = float(raw.strip() if isinstance(raw, str) else raw)
+    except (OverflowError, ValueError):
+        raise ConfigError(msg) from None
+    if not math.isfinite(number):
+        raise ConfigError(msg)
+    return number
 
 
 def _thresholds(raw: object, *, base: Thresholds = DEFAULT_THRESHOLDS, context: str = "") -> Thresholds:
@@ -433,7 +457,7 @@ def _reference_names(value: object) -> set[str]:
     inside one, so a shape the scanner skipped would still supply the value an id borrows.
     """
     if isinstance(value, str):
-        return {_base_name(name) for name in _ENV_RE.findall(value)}
+        return {_base_name(match.group(1)) for match in _ENV_RE.finditer(value)}
     if isinstance(value, list):
         return set().union(*(_reference_names(item) for item in value)) if value else set()
     if isinstance(value, dict):
@@ -543,21 +567,38 @@ def _url_secret_names(value: object) -> set[str]:
 
     A reference in a host label names a host (``https://${TENANT}.example.net/feed``), so an id may use the same
     variable. Anywhere else in the URL -- userinfo, path, query -- is a position a credential occupies
-    (``?token=${FEED_TOKEN}``), so an id may not borrow it. A URL with no scheme is scanned whole.
+    (``?token=${FEED_TOKEN}``), so an id may not borrow it. A URL with no literal scheme or ambiguous authority
+    defaults is scanned whole.
     """
     if not isinstance(value, str):
         return set()
-    _, separator, rest = value.partition("://")
-    if not separator or not rest:
+    # Mask ${...} spans before splitting so delimiters inside defaults cannot shift scheme, authority or userinfo.
+    masked = _ENV_RE.sub(lambda m: "x" * (m.end() - m.start()), value)
+    scheme_masked, separator, rest_masked = masked.partition("://")
+    if not separator or not rest_masked:
         return _reference_names(value)
-    # The authority ends at the first of the three separators that can follow it: a URL may carry its query
-    # straight after the host, with no path at all (``https://feeds.example.net?token=…``).
-    ends = [index for index in (rest.find("/"), rest.find("?"), rest.find("#")) if index >= 0]
+    scheme = value[: len(scheme_masked)]
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", scheme):
+        return _reference_names(value)
+    rest = value[len(scheme) + len(separator) :]
+    ends = [
+        index
+        for index in (rest_masked.find("/"), rest_masked.find("?"), rest_masked.find("#"), rest_masked.find("\\"))
+        if index >= 0
+    ]
     cut = min(ends) if ends else len(rest)
     authority, tail = rest[:cut], rest[cut:]
+    authority_masked = rest_masked[:cut]
     names = _reference_names(tail)
-    if "@" in authority:
-        names |= _reference_names(authority.split("@", 1)[0])
+    at = authority_masked.rfind("@")
+    if at >= 0:
+        names |= _reference_names(authority[:at])
+    for match in _ENV_RE.finditer(authority):
+        default = match.group(2)
+        if default is not None and not re.fullmatch(r"[A-Za-z0-9._:-]*", default):
+            # A non-host character inside any authority default can shift URL boundaries for the whole authority.
+            names |= _reference_names(authority)
+            break
     return names
 
 
@@ -606,11 +647,7 @@ def _inventory_options(value: object, config_path: Path, state_path: Path) -> tu
         return None, INVENTORY_MAX_AGE_DAYS, "latest"
     _require(isinstance(value, dict), "inventory must be a mapping")
     _require(not set(value) - _INVENTORY_KEYS, f"unknown inventory keys {sorted(set(value) - _INVENTORY_KEYS)}")
-    age = value.get("max_age_days", INVENTORY_MAX_AGE_DAYS)
-    _require(
-        isinstance(age, int) and not isinstance(age, bool) and 1 <= age <= 3650,
-        "inventory.max_age_days must be an integer in 1..3650",
-    )
+    age = _int_option(value.get("max_age_days", INVENTORY_MAX_AGE_DAYS), "inventory.max_age_days", 1, 3650)
     mode = value.get("mode", "latest")
     _require(
         isinstance(mode, str) and mode in INVENTORY_MODES,
@@ -657,6 +694,18 @@ def _bool_option(value: object, name: str) -> bool:
     raise ConfigError(f"{name} must be true or false")
 
 
+def _int_option(value: object, name: str, low: int, high: int) -> int:
+    """Parse an int (not bool) or unsigned ASCII digit string in ``low..high`` without echoing the value."""
+    msg = f"{name} must be an integer in {low}..{high}"
+    if isinstance(value, str):
+        text = value.strip()
+        digits = text.lstrip("0") or "0"
+        _require(re.fullmatch(r"[0-9]+", text) is not None and high >= 0 and len(digits) <= len(str(high)), msg)
+        value = int(digits)
+    _require(isinstance(value, int) and not isinstance(value, bool) and low <= value <= high, msg)
+    return value
+
+
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ConfigError(message)
@@ -700,25 +749,38 @@ def _merge_settings(document: dict, settings: dict) -> None:
     if "notifiers" in settings:
         # A full replacement is how a notifier is added, edited or disabled from the overlay. ``headers`` is a
         # mapping the overlay may not store at all, and a signing ``secret`` is a credential the overlay may
-        # store only as a reference. Either can stay in the YAML, so both are carried over by id: editing
-        # enablement or an ordinary field must not silently drop authentication headers or unsign a webhook.
-        carried_keys = ("headers", "secret")
+        # store only as a reference. Either can stay in the YAML, so carry all below over by ``(id, type)``.
+        carried_keys = ("headers", *NOTIFIER_SECRET_KEYS)
         yaml_notifiers = [
             entry
             for entry in (document.get("notifiers") or [])
-            if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and isinstance(entry.get("type"), str)
         ]
-        carried_by_id = {
-            entry["id"]: {key: entry[key] for key in carried_keys if key in entry} for entry in yaml_notifiers
+        carried_by_owner = {
+            (entry["id"], entry["type"]): {key: entry[key] for key in carried_keys if key in entry}
+            for entry in yaml_notifiers
         }
-        owners = {entry["id"]: entry for entry in yaml_notifiers}
+        owners = {(entry["id"], entry["type"]): entry for entry in yaml_notifiers}
         merged = []
         for entry in settings["notifiers"]:
             entry = dict(entry) if isinstance(entry, dict) else entry
             if isinstance(entry, dict):
-                for key, value in (carried_by_id.get(entry.get("id")) or {}).items():
+                entry_id, entry_type = entry.get("id"), entry.get("type")
+                owner_key = (
+                    (entry_id, entry_type) if isinstance(entry_id, str) and isinstance(entry_type, str) else None
+                )
+                for key, value in (carried_by_owner.get(owner_key) or {}).items():
                     entry.setdefault(key, value)
-                _pin_credential_destination(entry, owners.get(entry.get("id")))
+                _pin_credential_destination(entry, owners.get(owner_key))
+                spec = NOTIFIER_SPECS.get(entry_type) if owner_key is not None else None
+                if spec is not None and entry.get("enabled", True) is not False:
+                    missing_secrets = [k for k in spec.required if k in spec.secret_keys and k not in entry]
+                    if missing_secrets:
+                        raise ConfigError(
+                            f"settings: notifier {entry_id!r} ({spec.kind}) is missing required credential "
+                            f"key(s) {', '.join(missing_secrets)} (YAML entry removed, renamed, or type changed; "
+                            "update or remove it in settings.json)"
+                        )
             merged.append(entry)
         document["notifiers"] = merged
     if "sources" in settings:
@@ -759,6 +821,7 @@ def _merge_settings(document: dict, settings: dict) -> None:
 #: ``tests/test_settings_overlay.py`` pins this table against every notifier builder, so a new type has to be
 #: classified here before it can ship.
 CREDENTIAL_DESTINATION_KEYS = {"smtp": ("host", "port", "use_tls", "implicit_tls")}
+_NOTIFIER_OWNED_CREDENTIALS = ("headers", *(key for key in NOTIFIER_SECRET_KEYS if key != "url"))
 
 
 def _pin_credential_destination(entry: dict, owner: dict | None) -> None:
@@ -774,14 +837,23 @@ def _pin_credential_destination(entry: dict, owner: dict | None) -> None:
 
     The type is read as written, before expansion. That is sound because ``config_from_document`` refuses a
     ``${NAME}`` reference in a notifier ``type``: a document that loads has the type here that the builder gets.
+    Owned credentials also pin ``url`` to the YAML value, or refuse an overlay ``url`` when the YAML omits it.
     """
-    if owner is None or entry.get("type") != owner.get("type") or "password" not in owner:
+    if owner is None or entry.get("type") != owner.get("type"):
         return
-    for key in CREDENTIAL_DESTINATION_KEYS.get(str(owner.get("type")), ()):
+    for key in CREDENTIAL_DESTINATION_KEYS.get(str(owner.get("type")), ()) if "password" in owner else ():
         if key in owner:
             entry[key] = owner[key]
         else:
             entry.pop(key, None)
+    if any(key in owner for key in _NOTIFIER_OWNED_CREDENTIALS):
+        if "url" in owner:
+            entry["url"] = owner["url"]
+        elif "url" in entry:
+            raise ConfigError(
+                f"settings: notifier {entry.get('id')!r} owns YAML credentials without a url; "
+                "the overlay may not supply its url"
+            )
 
 
 def _merge_sources(raw: object, overlay: dict) -> object:
@@ -1027,7 +1099,7 @@ def config_from_document(
         for key in ("sources", "notifiers")
     }
     document.update(enabled)
-    secret_names = tuple(sorted(set(_ENV_RE.findall(yaml.safe_dump(document)))))
+    secret_names = tuple(sorted({match.group(1) for match in _ENV_RE.finditer(yaml.safe_dump(document))}))
     resolved: list[str] = []
     document = _expand(document, env, resolved, lenient=lenient)
     document.pop("secret_names_source", None)
@@ -1045,6 +1117,10 @@ def config_from_document(
     _require(
         len(expanded_ids) == len(set(expanded_ids)),
         "two plugin ids expand to the same value; ids must stay unique after ${...} expansion",
+    )
+    _require(
+        ADOBE_SOURCE_ID not in declared_source_ids and all(entry["id"] != ADOBE_SOURCE_ID for entry in sources),
+        f"source id {ADOBE_SOURCE_ID!r} is reserved for built-in Adobe Commerce bulletins",
     )
     # Routing is validated here, after expansion and after the disabled entries were dropped, so a route names
     # a notifier that will actually be built. An absent or empty block keeps the pre-routing behaviour.
@@ -1099,8 +1175,7 @@ def config_from_document(
         f"unknown web keys {sorted(set(web) - {'host', 'port'})}",
     )
     web_host = str(web.get("host", "0.0.0.0"))
-    web_port = web.get("port", 8080)
-    _require(isinstance(web_port, int) and 1 <= web_port <= 65535, "web.port must be an integer in 1..65535")
+    web_port = _int_option(web.get("port", 8080), "web.port", 1, 65535)
     state_path = Path(document.get("state_path", "data/state.json"))
     _require(
         state_path.name != "kev.json",

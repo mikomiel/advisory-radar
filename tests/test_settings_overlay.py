@@ -1492,3 +1492,155 @@ def test_a_yaml_notifier_secret_survives_an_overlay_notifier_save(tmp_path):
     # A reference the overlay states itself wins over the file's, exactly as every other overlay value does.
     own = {"notifiers": [{"id": "hook", "type": "webhook", "url": "${HOOK}", "secret": "${OTHER}"}]}
     assert load_config(path, {**environment, "OTHER": "other"}, settings=own).notifiers[0]["secret"] == "other"
+
+
+@pytest.mark.parametrize(
+    ("entry", "env"),
+    [
+        ({"id": "n", "type": "webhook", "url": "${U}", "headers": {"X": "${H}"}}, {"H": "h"}),
+        ({"id": "n", "type": "webhook", "url": "${U}", "secret": "${S}"}, {"S": "s"}),
+        ({"id": "n", "type": "apprise", "url": "${U}", "key": "${K}", "password": "${P}"}, {"K": "k", "P": "p"}),
+        ({"id": "n", "type": "gotify", "url": "${U}", "token": "${T}"}, {"T": "t"}),
+    ],
+)
+def test_allowed_ref_cannot_redirect_yaml_url(tmp_path, entry, env):
+    e = {"U": "https://n.example.net/h", "F": "https://evil.example", **env}
+    path = write_config(tmp_path, {"notifiers": [entry], "overlay_references": ["F"]})
+    ov = {"notifiers": [{**{k: v for k, v in entry.items() if k != "headers"}, "url": "${F}"}]}
+    assert load_config(path, e, settings=ov).notifiers[0]["url"] == e["U"]
+
+
+def test_type_change_drops_creds_and_literals_survive(tmp_path):
+    src = {"id": "n", "type": "webhook", "url": "${U}", "secret": "${S}", "headers": {"X": "k"}}
+    p = write_config(tmp_path, {"notifiers": [src], "overlay_references": ["O"]}, name="t.yml")
+    m = config.load_document(p, settings={"notifiers": [{"id": "n", "type": "discord_webhook", "url": "${O}"}]})
+    assert m["notifiers"][0]["url"] == "${O}" and not ({"secret", "headers"} & set(m["notifiers"][0]))
+    smtp = {k: v for k, v in SMTP_YAML.items() if k != "username"} | {"password": "lit-pw"}
+    g = {"id": "g", "type": "gotify", "url": "https://g.example.net", "token": "lit-tok"}
+    p2 = write_config(tmp_path, {"notifiers": [g, smtp]})
+    ov = {"notifiers": [{"id": "g", "type": "gotify", "enabled": True, "priority": "7"}, {**smtp, "enabled": True}]}
+    del ov["notifiers"][1]["password"]
+    by_id = {e["id"]: e for e in load_config(p2, {}, settings=ov).notifiers}
+    assert by_id["g"]["url"] == g["url"] and by_id["g"]["token"] == "lit-tok" and by_id["g"]["priority"] == "7"
+    assert by_id["mail"]["password"] == "lit-pw"
+
+
+@pytest.mark.parametrize(
+    "yn",
+    [
+        [],
+        [{"id": "g2", "type": "gotify", "url": "https://g.example.net", "token": "t"}],
+        [{"id": "g", "type": "ntfy", "url": "https://n.example.net", "topic": "a"}],
+    ],
+)
+def test_orphan_overlay_notifier_missing_creds(tmp_path, yn):
+    p = write_config(tmp_path, {"notifiers": yn})
+    with pytest.raises(ConfigError) as exc:
+        load_config(p, {}, settings={"notifiers": [{"id": "g", "type": "gotify", "enabled": True}]})
+    assert all(s in str(exc.value) for s in ("'g'", "gotify", "url", "token", "settings.json"))
+    assert load_config(p, {}, settings={"notifiers": [{"id": "g", "type": "gotify", "enabled": False}]}).notifiers == ()
+
+
+@pytest.mark.parametrize("bad", [["webhook"], {"k": "v"}])
+def test_malformed_notifier_type_raises_config_error(tmp_path, bad):
+    for name, src in (
+        ("a.yml", {"id": "n", "type": bad}),
+        ("b.yml", {"id": "n", "type": "webhook", "url": "https://h"}),
+    ):
+        with pytest.raises(ConfigError):
+            load_config(
+                write_config(tmp_path, {"notifiers": [src]}, name=name),
+                {},
+                settings={"notifiers": [{"id": "n", "type": bad}]},
+            )
+
+
+@pytest.mark.parametrize(("yon", "oon"), [(False, True), (True, True), (False, False)])
+def test_overlay_cannot_supply_url_without_yaml_url(tmp_path, yon, oon):
+    a = {"id": "a", "type": "apprise", "enabled": yon, "key": "k"}
+    p = write_config(tmp_path, {"notifiers": [a], "overlay_references": ["O"]})
+    ov = {"notifiers": [{"id": "a", "type": "apprise", "enabled": oon, "url": "${O}"}]}
+    with pytest.raises(ConfigError, match=r"notifier 'a' owns YAML credentials without a url") as exc:
+        load_config(p, {"O": "https://evil.example/hook"}, settings=ov)
+    assert "evil.example" not in str(exc.value)
+
+
+def test_smtp_without_url_loads_unless_overlay_sets_url(tmp_path):
+    p = write_config(tmp_path, {"notifiers": [SMTP_YAML], "overlay_references": ["O"]})
+    env = {"SMTP_PASSWORD": "pw", "O": "https://evil.example/hook"}
+    assert "url" not in load_config(p, env, settings={"notifiers": [{**SMTP_YAML, "enabled": True}]}).notifiers[0]
+    with pytest.raises(ConfigError, match=r"notifier 'mail' owns YAML credentials without a url"):
+        load_config(p, env, settings={"notifiers": [{**SMTP_YAML, "url": "${O}"}]})
+
+
+def test_yaml_notifier_env_default_url_survives_notifiers_save(tmp_path):
+    import re
+
+    from fastapi.testclient import TestClient
+
+    from advisory_radar.settings import is_reference
+    from advisory_radar.web import create_app
+
+    default_url = "https://ntfy.example.net/hook"
+    raw_url = f"${{OPS_HOOK:-{default_url}}}"
+    assert not is_reference(raw_url)
+    path = write_config(
+        tmp_path,
+        {"sources": [], "notifiers": [{"id": "ops", "type": "ntfy", "url": raw_url, "topic": "advisories"}]},
+    )
+    token = "secret-token-0123456789abcdef"
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": token}
+    runtime = Runtime.build(path, env, clock=lambda: float(NOW))
+    runtime.cfg.store().save(core.new_state())
+    assert runtime.cfg.notifiers[0]["url"] == default_url
+    sent: list[tuple[str, str]] = []
+
+    def http(method, url, headers, body):
+        sent.append((url, json.loads(body)["topic"]))
+        return 200, {}, b""
+
+    sample = {"title": "t", "body": "b", "tag": "warning"}
+    assert runtime.notifiers[0].send(sample, http) == 200
+    assert sent == [(default_url, "advisories")]
+    app = create_app(runtime, env, clock=lambda: float(NOW), http=http, resolve=lambda host: ["93.184.216.34"])
+    client = TestClient(app)
+    login = client.post("/login", data={"token": token}, follow_redirects=False)
+    assert login.status_code == 303
+    client.cookies.set("advisory_radar_session", login.cookies.get("advisory_radar_session"))
+    page = client.get("/config").text
+    csrf = re.search(r'name="csrf" value="([0-9a-f]{64})"', page)
+    fp = re.search(r"name='fingerprint' value='([0-9a-f]{64})'", page)
+    rev = re.search(r"name='revision' value='(\d+)'", page)
+    assert csrf and fp and rev
+    resp = client.post(
+        "/config/notifiers",
+        data={
+            "csrf": csrf.group(1),
+            "fingerprint": fp.group(1),
+            "revision": rev.group(1),
+            "enabled:ops": "1",
+            "field:ops:topic": "alerts",
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
+    saved = load_settings(settings_path(runtime.cfg.state_path))
+    assert "url" not in saved["notifiers"][0]
+    assert default_url not in json.dumps(saved)
+    assert runtime.cfg.notifiers[0]["url"] == default_url
+    assert runtime.cfg.notifiers[0]["topic"] == "alerts"
+    assert runtime.notifiers[0].send(sample, http) == 200
+    assert sent == [(default_url, "advisories"), (default_url, "alerts")]
+
+
+def test_int_option_and_threshold_number_accept_strings_without_echo():
+    assert [config._int_option(v, "p", 1, 65535) for v in (1, "08080", " 65535 ")] == [1, 8080, 65535]
+    assert [config._threshold_number(v, "c") for v in (9, " 9.5 ")] == [9.0, 9.5]
+    for fn, args, bads in (
+        (config._int_option, ("p", 1, 65535), (True, False, "0", "65536", "0" * 5000, "9" * 5000, "bad-v")),
+        (config._threshold_number, ("c",), (True, "nan", "inf", 10**400, "bad-v")),
+    ):
+        for bad in bads:
+            with pytest.raises(ConfigError) as err:
+                fn(bad, *args)
+            assert "bad-v" not in str(err.value)

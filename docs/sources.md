@@ -299,7 +299,7 @@ and a status only ever applies to the vulnerability it sits under.
 **What fails, and how it shows.** A source never turns a failure into an empty window.
 
 - An index that cannot be read or trusted fails the pass and leaves the cursor where it was:
-  unreachable, any status but 200, over 16 MiB, not UTF-8, not two-column CSV, a path that is not a
+  unreachable, any status but 200 (or a solicited 304), over 16 MiB, not UTF-8, not two-column CSV, a path that is not a
   plain relative `.json` name below the directory, a time that is not an RFC 3339 date-time with a
   zone or lies more than 10 minutes ahead, a path listed twice, or no rows at all. The whole index
   is refused rather than read around, since a skipped row is a document that is never read.
@@ -339,8 +339,9 @@ before the next document, so one pass takes at most the limit plus one document.
 **Not done.** This source does not verify OpenPGP signatures or checksums, discover providers
 through provider metadata or ROLIE (configure the directory), keep the statements after the pass,
 or compare them with an inventory. It reads only the vulnerabilities that name a CVE, and does not
-interpret CPE or purl identifiers, flags or threats. It sends no conditional request, so each pass
-reads the whole index. An alert is raised once per CVE, so a revision that only changes the
+interpret CPE or purl identifiers, flags or threats. Once caught up with no retry pending, it sends
+`If-None-Match` when the server provides a strong ETag; otherwise (including `Last-Modified`-only or
+weak-ETag responses), each pass reads the whole index. An alert is raised once per CVE, so a revision that only changes the
 statements about a CVE already reported is read but does not report it again.
 
 ## Inbound webhook payloads

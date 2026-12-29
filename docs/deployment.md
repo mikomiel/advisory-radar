@@ -756,7 +756,8 @@ keeps the existing guard rail, because that URL was chosen by a remote page, not
 operator. While the overlay holds a
 `notifiers` list it replaces the YAML's membership and ordinary fields, so a notifier
 added to the YAML later is not used until that section is removed from the overlay; a
-notifier's `headers` are the exception, staying in the YAML and carried over by id. A
+notifier's `headers` and YAML credentials (`url`, `key`, `password`, `token`, `secret`)
+stay in the YAML, carried over by `(id, type)`. A
 `routes` block saved by the form replaces the YAML's rules as a whole; the form's rows are
 prefilled from the saved overlay, or from the merged YAML when the overlay holds none, and
 a form with every row empty leaves the YAML's rules in force.
@@ -778,10 +779,9 @@ sharing one `/data` volume serialise their writes: both cannot read revision 0 a
 revision 1, and a form rendered from an older revision is refused with `409` instead of
 replacing the newer document. A shared-volume multi-instance deployment is supported at
 that granularity — settings writes serialise, and each process applies a saved revision only
-when it reloads. The notifier form rewrites the whole list, so
-every existing notifier must already use `${NAME}`/`${NAME_FILE}` references for `url`,
-`key`, `password`, `secret` and `token`; a literal secret in the YAML is refused with an error
-naming that notifier, and has to be moved to the environment first. Pending and parked messages are not touched by a
+when it reloads. Saving the notifier form strips non-reference `url`, `key`, `password`,
+`secret` and `token` values (literal YAML secrets stay in the YAML via `(id, type)`
+carry-over); typing a literal secret in the form is still refused. Pending and parked messages are not touched by a
 reload. A reload re-reads the YAML and the overlay, so an edit to `config.yml` is picked
 up too; `web.host`, `web.port`, `state_path` and `storage` are refused rather than reported as
 applied, because they are bound when the process starts, and environment variables are
@@ -908,7 +908,7 @@ reading the raw body bytes, recomputing
 `hmac.new(secret.encode("utf-8"), timestamp.encode("ascii") + b"." + body, hashlib.sha256).hexdigest()`
 and comparing the two with `hmac.compare_digest`. With no secret, neither header is sent and
 the request is unchanged. The overlay stores the secret only as a reference, and a `secret`
-written in the YAML is carried over by id when the notifier form rewrites the list.
+written in the YAML is carried over by `(id, type)` when the notifier form rewrites the list.
 
 ### Lists, the advisory page and screenshots
 

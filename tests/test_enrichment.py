@@ -553,6 +553,56 @@ def test_intel_does_not_call_a_failed_epss_request_interrupted_while_time_is_lef
     assert not fact.complete and not fact.interrupted and deferred == set(), "a provider failure is not a budget cut"
 
 
+def test_intel_clamps_nvd_wait_when_monotonic_clock_moves_backwards():
+    now = 100.0
+    slept: list[float] = []
+    intel = core.Intel(lambda *_: (404, {}, b""), {}, lambda: 0.0, slept.append, monotonic=lambda: now)
+    now = 50.0  # elapsed < 0 must fall back to the full pace
+    assert intel._nvd("CVE-2026-4001") == (True, None, False)
+    assert slept == [core.NVD_PACE_SECONDS]
+
+
+def test_intel_skips_nvd_wait_after_pace_elapsed_during_prior_work():
+    now = 10.0
+    slept: list[float] = []
+    intel = core.Intel(lambda *_: (404, {}, b""), {}, lambda: 0.0, slept.append, monotonic=lambda: now)
+    now += core.NVD_PACE_SECONDS
+    assert intel._nvd("CVE-2026-4001") == (True, None, False)
+    assert slept == []
+
+
+def test_intel_updates_nvd_timestamp_after_http_error_and_exception():
+    now = 10.0
+    slept: list[float] = []
+    calls = 0
+
+    def http(method, url, headers, body):
+        nonlocal calls, now
+        calls += 1
+        if calls == 1:
+            now = 23.0
+            return 500, {}, b""
+        if calls == 2:
+            now = 30.0
+            raise RuntimeError("boom")
+        return 404, {}, b""
+
+    intel = core.Intel(http, {}, lambda: 0.0, slept.append, monotonic=lambda: now)
+
+    now = 20.0
+    assert intel._nvd("CVE-2026-4001") == (False, None, False)
+    assert intel._nvd_wait() == core.NVD_PACE_SECONDS
+
+    now = 25.0  # 2s after the failed 500 finished at t=23
+    with pytest.raises(RuntimeError, match="boom"):
+        intel._nvd("CVE-2026-4002")
+    assert intel._nvd_wait() == core.NVD_PACE_SECONDS
+
+    now = 31.0  # 1s after the exception finished at t=30
+    assert intel._nvd("CVE-2026-4003") == (True, None, False)
+    assert slept == [pytest.approx(core.NVD_PACE_SECONDS - 2.0), pytest.approx(core.NVD_PACE_SECONDS - 1.0)]
+
+
 def test_the_window_stretches_to_thirty_days_only_for_entries_with_outstanding_enrichment():
     def watched(age: int, **extra) -> dict:
         return {

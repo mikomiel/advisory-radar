@@ -248,3 +248,41 @@ def test_kev_load_fresh_and_fallback():
         # promote, while never authorizing a suppression ("not listed" is not verified this pass)
         kev3, known3 = load_kev(lambda *a: (0, {}, b""), cache, save=True)
         assert kev3 == kev and known3 is False
+
+
+class TestEnvDefaults:
+    def test_expand_default_unset_empty_set_and_empty_default(self, tmp_path):
+        from advisory_radar.config import _expand, config_from_document
+
+        resolved: list[str] = []
+        assert _expand("${SAMPLE:-fallback}", {}, resolved) == "fallback"
+        assert _expand("${SAMPLE:-fallback}", {"SAMPLE": ""}, resolved) == "fallback"
+        assert _expand("${SAMPLE:-}", {}, resolved) == ""
+        assert resolved == []
+        assert _expand("${SAMPLE:-fallback}", {"SAMPLE": "custom-value"}, resolved) == "custom-value"
+        assert resolved == ["custom-value"]
+
+        doc = {
+            "sources": [{"id": "feed", "type": "rss", "url": "https://${HOST:-feeds.example.net}/rss"}],
+            "notifiers": [{"id": "ops", "type": "ntfy", "url": "${HOOK:-https://ntfy.example.net/h}", "topic": "a"}],
+        }
+        cfg_path = tmp_path / "config.yml"
+        unset = config_from_document(doc, cfg_path, {})
+        assert unset.secret_names == ("HOOK", "HOST")
+        assert unset.secret_values == ()
+        assert unset.sources[0]["url"] == "https://feeds.example.net/rss"
+        assert unset.notifiers[0]["url"] == "https://ntfy.example.net/h"
+
+        present = config_from_document(doc, cfg_path, {"HOOK": "https://override.example.net/secret"})
+        assert present.secret_names == ("HOOK", "HOST")
+        assert present.secret_values == ("https://override.example.net/secret",)
+
+    def test_expand_default_refuses_nested_and_file_names(self):
+        import pytest
+
+        from advisory_radar.config import ConfigError, _expand
+
+        with pytest.raises(ConfigError, match="nested"):
+            _expand("${OUTER:-${INNER}}", {})
+        with pytest.raises(ConfigError, match="_FILE"):
+            _expand("${TOKEN_FILE:-fallback}", {})

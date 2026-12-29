@@ -1048,6 +1048,31 @@ def test_the_form_given_back_can_be_corrected_and_saved(tmp_path):
     assert page.overlay()["sources_added"][0]["token"] == "${NEW_TOKEN}"
 
 
+def test_saving_notifiers_with_yaml_literal_secrets_keeps_literals_out_of_overlay(tmp_path):
+    body = (
+        "sources: []\nnotifiers:\n"
+        "  - {id: g, type: gotify, url: https://gotify.example.net, token: lit-tok}\n"
+        "  - {id: n, type: ntfy, url: https://ntfy.example.net, topic: alerts}\n"
+        "  - {id: h, type: webhook, url: https://hook.example.net/in, secret: lit-sec}\n"
+    )
+    page = Page(tmp_path, body=body)
+    resp = page.post(
+        "/config/notifiers",
+        **{"enabled:g": "1", "field:g:priority": "4", "field:n:topic": "alerts", "enabled:h": "1"},
+    )
+    assert resp.status_code == 303, resp.text
+    raw = json.dumps(page.overlay())
+    for leaked in ("gotify.example.net", "lit-tok", "ntfy.example.net", "lit-sec"):
+        assert leaked not in raw
+    by_id = {e["id"]: e for e in page.runtime.cfg.notifiers}
+    assert by_id["g"]["token"] == "lit-tok" and by_id["g"]["priority"] == "4"
+    assert "n" not in by_id and by_id["h"]["secret"] == "lit-sec"
+    r1 = page.post("/config/notifiers", **{"enabled:n": "1", "field:n:topic": ""})
+    assert r1.status_code == 400 and "n (ntfy) needs topic." in r1.text
+    r2 = page.post("/config/notifiers", **{"enabled:h": "1", "field:h:secret": "new-lit"})
+    assert r2.status_code == 400 and "new-lit" not in r2.text
+
+
 def test_smtp_list_recipients_roundtrip_through_notifiers_form(tmp_path):
     from advisory_radar.notifiers import SmtpNotifier
 
@@ -1105,3 +1130,152 @@ overlay_references: [NEW_URL, NEW_PASSWORD, NEW_TOKEN, NEW_KEY, NEW_SECRET]
     cleared = page.post("/config/notifiers", **{**mail_fields, "field:mail:to": " , "})
     assert cleared.status_code == 400
     assert "needs to" in cleared.text
+
+
+def test_ntfy_basic_auth_row_rejects_clearing_username_and_keeps_valid_edits(tmp_path):
+    from advisory_radar.notifiers import NtfyNotifier
+
+    body = (
+        "sources: []\nnotifiers:\n"
+        "  - id: ops\n"
+        "    type: ntfy\n"
+        "    url: ${OPS_HOOK}\n"
+        "    topic: advisories\n"
+        "    username: radar\n"
+        "    password: ${NEW_PASSWORD}\n" + REFERENCES
+    )
+    page = Page(tmp_path, body=body)
+
+    # Clearing username on an enabled Basic-auth row is refused without touching the overlay or echoing the secret.
+    cleared = page.post(
+        "/config/notifiers", **{"enabled:ops": "1", "field:ops:topic": "alerts", "field:ops:username": ""}
+    )
+    assert cleared.status_code == 400
+    assert "ops (ntfy): username and password must both be set." in cleared.text
+    assert ENV["NEW_PASSWORD"] not in cleared.text
+    assert not page.overlay_file.exists()
+
+    # Clearing username on a disabled Basic-auth row is refused as well.
+    disabled_cleared = page.post("/config/notifiers", **{"field:ops:topic": "alerts", "field:ops:username": "  "})
+    assert disabled_cleared.status_code == 400
+    assert "ops (ntfy): username and password must both be set." in disabled_cleared.text
+    assert ENV["NEW_PASSWORD"] not in disabled_cleared.text
+    assert not page.overlay_file.exists()
+
+    # Editing topic/priority while keeping username preserves Basic auth.
+    saved = page.post(
+        "/config/notifiers",
+        **{"enabled:ops": "1", "field:ops:topic": "alerts", "field:ops:priority": "4", "field:ops:username": "radar"},
+    )
+    assert saved.status_code == 303, saved.text
+    entry = page.overlay()["notifiers"][0]
+    assert entry["topic"] == "alerts"
+    assert entry["priority"] == "4"
+    assert entry["username"] == "radar"
+    assert entry["password"] == "${NEW_PASSWORD}"
+    live = next(n for n in page.runtime.notifiers if isinstance(n, NtfyNotifier))
+    assert live.username == "radar"
+    assert live.password == ENV["NEW_PASSWORD"]
+
+
+def test_ntfy_username_without_password_and_bearer_edits(tmp_path):
+    from advisory_radar.notifiers import NtfyNotifier
+
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    plain = Page(plain_dir, body=ONE)
+    refused = plain.post(
+        "/config/notifiers",
+        **{"enabled:ops": "1", "field:ops:topic": "advisories", "field:ops:username": "radar"},
+    )
+    assert refused.status_code == 400
+    assert "ops (ntfy): username and password must both be set." in refused.text
+    assert not plain.overlay_file.exists()
+
+    bearer_body = (
+        "sources: []\nnotifiers:\n"
+        "  - id: ops\n"
+        "    type: ntfy\n"
+        "    url: ${OPS_HOOK}\n"
+        "    topic: advisories\n"
+        "    token: ${NEW_TOKEN}\n" + REFERENCES
+    )
+    bearer_dir = tmp_path / "bearer"
+    bearer_dir.mkdir()
+    bearer = Page(bearer_dir, body=bearer_body)
+    saved = bearer.post(
+        "/config/notifiers",
+        **{"enabled:ops": "1", "field:ops:topic": "alerts", "field:ops:priority": "4", "field:ops:username": ""},
+    )
+    assert saved.status_code == 303, saved.text
+    before = bearer.overlay()
+    assert before["notifiers"][0]["topic"] == "alerts"
+    assert before["notifiers"][0]["token"] == "${NEW_TOKEN}"
+    live = next(n for n in bearer.runtime.notifiers if isinstance(n, NtfyNotifier))
+    assert live.token == ENV["NEW_TOKEN"]
+
+    mixed = bearer.post(
+        "/config/notifiers",
+        **{"enabled:ops": "1", "field:ops:topic": "changed", "field:ops:username": "radar"},
+    )
+    assert mixed.status_code == 400
+    assert "ops (ntfy): configure either token or username/password, not both." in mixed.text
+    assert ENV["NEW_TOKEN"] not in mixed.text
+    assert bearer.overlay() == before
+
+
+@pytest.mark.parametrize(
+    ("source_id", "var", "url", "value"),
+    [
+        ("feed-${FEED_TOKEN}", "FEED_TOKEN", "https://${FEED_TOKEN:-user@example.com}@feeds.example.net/feed", "tok"),
+        ("feed-${PASS}", "PASS", "https://user:${PASS:-a/b}@feeds.example.net/feed", "pw"),
+        ("feed-${HOST}", "HOST", "https://${HOST:-a?b}.example.net/feed", "h"),
+        ("feed-${HOST}", "HOST", "https://${HOST:-a#b}.example.net/feed", "h"),
+        ("feed-${HOST}", "HOST", "https://${HOST:-user@example.com}.example.net/feed", "h"),
+        ("feed-${PASS}", "PASS", "https://user@host:${PASS}@feeds.example.net/feed", "pw"),
+        ("feed-${TOKEN}", "TOKEN", "https://${HOST:-feeds.example.net/a}${TOKEN}", "tok"),
+        ("feed-${TOKEN}", "TOKEN", "${FEED_URL:-https://feeds.example.net}${TOKEN}", "tok"),
+        ("feed-${HOST}", "HOST", "https://${USER:-a/b}@${HOST}.example.net/feed", "h"),
+    ],
+)
+def test_url_secret_names_rejects_default_delimiters_in_id(tmp_path, source_id, var, url, value):
+    from advisory_radar.config import ConfigError, config_from_document
+
+    doc = {"sources": [{"id": source_id, "type": "rss", "url": url}], "notifiers": []}
+    with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
+        config_from_document(doc, tmp_path / "config.yml", {var: value})
+
+
+def test_url_secret_names_allows_host_only_default_in_id(tmp_path):
+    from advisory_radar.config import config_from_document
+
+    doc = {
+        "sources": [{"id": "tenant-${TENANT}", "type": "rss", "url": "https://${TENANT:-acme}.example.net/feed"}],
+        "notifiers": [],
+    }
+    cfg = config_from_document(doc, tmp_path / "config.yml", {"TENANT": "north"})
+    assert cfg.sources[0]["id"] == "tenant-north"
+    assert cfg.sources[0]["url"] == "https://north.example.net/feed"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("${FEED_URL:-https://feeds.example.net}${TOKEN}", {"FEED_URL", "TOKEN"}),
+        ("${SCHEME:-https}://feeds.example.net/${TOK}", {"SCHEME", "TOK"}),
+        ("https://${HOST:-feeds.example.net%2F}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${HOST:-feeds.example.net/a}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${HOST:-feeds.example.net?t=}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${HOST:-feeds.example.net#}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${USER:-a@b}:${PASS}.example.net/feed", {"USER", "PASS"}),
+        ("https://${USER:-a/b}@${HOST}.example.net/feed", {"USER", "HOST"}),
+        ("https://${USER:-a?b}@${HOST}.example.net/feed", {"USER", "HOST"}),
+        ("https://${USER:-a#b}@${HOST}.example.net/feed", {"USER", "HOST"}),
+        ("https://${USER:-alice}@${TENANT:-acme}.example.net/feed", {"USER"}),
+        ("https://${USER}:${PASS}@${TENANT:-acme}.example.net/feed", {"USER", "PASS"}),
+    ],
+)
+def test_url_secret_names_fails_closed_for_authority_delimiters_in_defaults(url, expected):
+    from advisory_radar.config import _url_secret_names
+
+    assert _url_secret_names(url) == expected
