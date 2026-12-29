@@ -148,7 +148,6 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one():
                 "README.md",
                 "CHANGELOG.md",
                 "CODE_OF_CONDUCT.md",
-                "CONTRIBUTING.md",
                 "SECURITY.md",
                 "docs/*.md",
                 "docs/screenshots/*.png",

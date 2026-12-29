@@ -96,14 +96,14 @@ Kubernetes.
 - [Features](docs/features.md) — the full capability list and the problem it
   solves.
 - [Screenshots](docs/screenshots.md) — the UI gallery.
-- [Review and merge](docs/review-and-merge.md) — the automation and its limits.
+- [Review and merge](docs/maintenance/review-and-merge.md) — the automation and its limits.
 
 ## Contributing
 
 Bug reports and pull requests are welcome. `main` requires exact-head CI and
 review; the contributor workflow, the sensitive paths and the merge rules are in
 [CONTRIBUTING.md](CONTRIBUTING.md) and
-[docs/review-and-merge.md](docs/review-and-merge.md).
+[docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md).
 
 ## Development
 

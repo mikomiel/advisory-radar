@@ -74,6 +74,8 @@ def run(*paths: str, declared: int | None = None, payload: str | None = None) ->
         # the agent instruction files at the root are the rules a coding agent follows in this repository
         "AGENTS.md",
         "CLAUDE.md",
+        "CONTRIBUTING.md",
+        "docs/maintenance/review-and-merge.md",
         "tests/conftest.py",
         "tests/test_guard_sensitive_paths.py",
         "tests/test_merge_guard_workflows.py",
@@ -224,6 +226,8 @@ def test_the_policy_is_the_documented_one():
         r"^\.release-please-manifest\.json$",
         r"^AGENTS\.md$",
         r"^CLAUDE\.md$",
+        r"^CONTRIBUTING\.md$",
+        r"^docs/maintenance/",
         r"^tests/",
         r"^scripts/",
         CHECK_CONFIGURATION,
@@ -260,7 +264,7 @@ def test_the_policy_is_the_documented_one():
         NESTED_RUFF_CONFIGURATION: (["ruff.toml", ".ruff.toml", "pyproject.toml"], ["below the root"]),
         GITLEAKS_IGNORE: ([".gitleaksignore"], ["in any directory"]),
     }
-    docs = (Path(__file__).resolve().parents[1] / "docs" / "review-and-merge.md").read_text()
+    docs = (Path(__file__).resolve().parents[1] / "docs" / "maintenance" / "review-and-merge.md").read_text()
     paragraph = docs.split("**A person merges anything that widens", 1)[1].split("\n\n", 1)[0]
     for pattern in guard.SENSITIVE_PATTERNS:
         names, phrases = grouped.get(pattern) or ([pattern.strip("^$").replace("\\", "")], [])

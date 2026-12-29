@@ -2,7 +2,7 @@
 # release-please creates the tag and a draft release when a maintainer merges its release pull request - that
 # merge is the per-release consent. The shared release actions of mikomiel/merge-guard own the steps and their
 # checks: `verify` refuses a tag that is not a release of main, `image` tags only an attested image that anyone
-# can pull, and `finalize` publishes the draft last. docs/review-and-merge.md "Release tags" has the rules.
+# can pull, and `finalize` publishes the draft last. docs/maintenance/review-and-merge.md "Release tags" has the rules.
 name: release
 
 on:

@@ -1,6 +1,6 @@
 # Review and merge automation
 
-This page owns the detailed merge policy. [CONTRIBUTING.md](../CONTRIBUTING.md)
+This page owns the detailed merge policy. [CONTRIBUTING.md](../../CONTRIBUTING.md)
 is the contributor-facing summary; the README links here instead of repeating
 the policy.
 
@@ -34,11 +34,11 @@ as a status:
   the pull request is one of the two exempt shapes described below (a dependency update, or
   the release pull request release-please generates), `failure` when a reviewer's
   verdict is "changes requested", and `pending` otherwise. The logic lives in
-  [`scripts/review_gate_plan.py`](../scripts/review_gate_plan.py), which also aggregates
+  [`scripts/review_gate_plan.py`](../../scripts/review_gate_plan.py), which also aggregates
   several pull requests sharing one head — a status is keyed by commit, so the worst
   verdict must win.
-- The rule has one owner: [`scripts/review_state.py`](../scripts/review_state.py), tested by
-  [`tests/test_review_state.py`](../tests/test_review_state.py) and used by both the gate and
+- The rule has one owner: [`scripts/review_state.py`](../../scripts/review_state.py), tested by
+  [`tests/test_review_state.py`](../../tests/test_review_state.py) and used by both the gate and
   the merge workflow, so the two cannot disagree. A review counts when it comes from the
   configured reviewer App, or from someone with repository access
   (`OWNER`/`MEMBER`/`COLLABORATOR`) — the second route is how a maintainer approves a
@@ -131,8 +131,8 @@ as a status:
   status a `failure`, and `.github/workflows/automerge.yml` still never takes the pull
   request: it changes
   `pyproject.toml`, a sensitive path, so a person merges it. The shape is recognised in
-  [`scripts/review_gate_plan.py`](../scripts/review_gate_plan.py), pinned by
-  [`tests/test_review_gate_plan.py`](../tests/test_review_gate_plan.py), and it mirrors
+  [`scripts/review_gate_plan.py`](../../scripts/review_gate_plan.py), pinned by
+  [`tests/test_review_gate_plan.py`](../../tests/test_review_gate_plan.py), and it mirrors
   `release-please-config.json` and the token owner: a drift fails closed, and the release
   pull request then needs the normal review.
 - What a green `review` proves, exactly: that this commit was approved **when last
@@ -156,15 +156,17 @@ Two-person review still needs a second human account or a team with another memb
 `.github/CODEOWNERS`; that is a separate step, and the gate does not pretend to replace it.
 
 **A person merges anything that widens what the automation can reach.** The list lives in
-[`scripts/guard_sensitive_paths.py`](../scripts/guard_sensitive_paths.py) — `.github/`
+[`scripts/guard_sensitive_paths.py`](../../scripts/guard_sensitive_paths.py) — `.github/`
 (including the workflows and this automation), `Dockerfile`, `docker-compose.yml`,
 `deploy/`, `pyproject.toml`, `uv.lock` (the lock decides what CI installs under
 `uv sync --frozen`), `.python-version`, `.dockerignore`, `.gitleaks.toml`, a `.gitleaksignore`
 in any directory (gitleaks drops every finding that one lists, so adding it hides a secret from
 the scan),
 `release-please-config.json` and `.release-please-manifest.json` (the tag format, what a
-release contains, and the version it starts from), `AGENTS.md` and `CLAUDE.md` at the
-repository root (the rules a coding agent follows in this repository), `tests/` (except the
+release contains, and the version it starts from), `AGENTS.md`, `CLAUDE.md` and
+`CONTRIBUTING.md` at the repository root (the rules a coding agent and contributors follow in
+this repository), `docs/maintenance/` (the review, merge and release maintenance policy),
+`tests/` (except the
 explicit ordinary unit test files listed in `ORDINARY_TEST_PATHS` and `.github/merge-guard.toml`;
 `tests/conftest.py`, all guard/CI/workflow/container/release test files, and unlisted new test files stay
 human-only) and
@@ -180,20 +182,20 @@ CI and in the image build) and
 `sitecustomize.py`, and a `ruff.toml`, `.ruff.toml` or `pyproject.toml` below the root (ruff
 applies the closest configuration file to each file, so a nested one silences its own
 subtree) — and
-[`tests/test_guard_sensitive_paths.py`](../tests/test_guard_sensitive_paths.py) pins it. A
+[`tests/test_guard_sensitive_paths.py`](../../tests/test_guard_sensitive_paths.py) pins it. A
 pull request touching one of those paths is never auto-merged: the workflow skips it and a
 human merges it. The guard therefore means "a person merges these", not "a second person
 approved them".
 
 `.github/workflows/automerge.yml` does the merging itself, and its one step runs
-[`scripts/automerge_loop.py`](../scripts/automerge_loop.py): an approved pull request whose
+[`scripts/automerge_loop.py`](../../scripts/automerge_loop.py): an approved pull request whose
 checks are green is squash-merged (with `--match-head-commit`, so a head that moved is
 refused) when `ci` finishes, when `review-gate` finishes, or on a 30-minute sweep. The loop is a
 standard-library Python script that calls `gh`, the approval rule, the guard and the branch cleanup,
 so a test can run it against a stub `gh`; the workflow holds no merge logic of its own. It also
 deletes the head branch: the *automatically delete head branches* setting did not delete the
 branch an automerge left behind (#36, #43), so
-[`scripts/delete_merged_branch.py`](../scripts/delete_merged_branch.py) removes the merged ref — only for a
+[`scripts/delete_merged_branch.py`](../../scripts/delete_merged_branch.py) removes the merged ref — only for a
 same-repository head, and only while the branch still points at the commit that was merged; a branch that
 moved, or a fork's branch, is left in place and the run warns.
 
@@ -206,9 +208,9 @@ head and base before the merge ends the run with an `::error::` line and a non-z
 passes for an empty queue. The comparison that the guard reads fails closed the other way: a comparison
 that cannot be read leaves the pull request for a person, and the loop goes on. A merge that GitHub
 refuses is likewise only a skip: the loop goes on to the next candidate and the output stays as it was.
-[`tests/test_automerge_loop.py`](../tests/test_automerge_loop.py) runs the real script against a
+[`tests/test_automerge_loop.py`](../../tests/test_automerge_loop.py) runs the real script against a
 stub `gh` and pins that order, and
-[`tests/test_workflow_pins.py`](../tests/test_workflow_pins.py) pins the release gate and that the
+[`tests/test_workflow_pins.py`](../../tests/test_workflow_pins.py) pins the release gate and that the
 workflow step is only the call to the script.
 
 The workflow only runs from the default branch — `workflow_run` and `schedule`,
@@ -325,6 +327,6 @@ excludes still keep `.venv` and `.git` out. A local run without the flag skips t
 it can pass where CI fails.
 
 Every job carries a `timeout-minutes`, so a hung step cannot hold a runner for the default six hours.
-[`tests/test_ci_hardening.py`](../tests/test_ci_hardening.py) pins that, the ruff flag, the exact
+[`tests/test_ci_hardening.py`](../../tests/test_ci_hardening.py) pins that, the ruff flag, the exact
 `hatchling` pin, the `setup-uv` version in the same line as the Dockerfile's builder, and Dependabot's
 coverage of `uv`, `github-actions`, `docker` and `docker-compose`.

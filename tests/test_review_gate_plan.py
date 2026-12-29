@@ -527,7 +527,7 @@ def test_the_documentation_states_the_conditions_of_the_dependency_exemption_and
     signed by GitHub, whatever the merged branch held. Every identity condition passes for such a commit, so the
     exemption trusts people with write access and says so.
     """
-    docs = (ROOT / "docs" / "review-and-merge.md").read_text()
+    docs = (ROOT / "docs" / "maintenance" / "review-and-merge.md").read_text()
     bullet = docs.split("**Dependency updates are exempt from the App review.**", 1)[1].split("\n- ", 1)[0]
     for fact in ("`dependabot/`", "not a fork's", "squash merge", "people with write access are trusted"):
         assert fact in bullet, f"the dependency exemption is documented without {fact!r}"
@@ -550,19 +550,23 @@ def test_dependabot_names_its_branches_with_the_prefix_that_the_exemption_asks_f
 def test_the_contributor_guide_describes_the_exemptions_and_the_latest_tag_as_they_are():
     """CONTRIBUTING.md repeats two facts that other files own, and each had drifted from its owner.
 
-    The Dependabot exemption is no longer "touches only manifests" (docs/review-and-merge.md and the planner own
-    its conditions), and ``latest`` moves only for the highest stable tag that is a release of main, one that passes
-    the ancestry and version checks of the release itself (the shared release actions that release.yml uses own that
-    rule; the guide points at the page that describes it).
+    When ``MERGE_GUARD_ACTIVE`` is ``true``, no pull request is exempt from review (not Dependabot updates and not the
+    generated release pull request; ``docs/maintenance/review-and-merge.md`` owns the full policy including the legacy
+    pre-switch automation), and ``latest`` moves only for the highest stable tag that is a release of main, one that
+    passes the ancestry and version checks of the release itself (the shared release actions that release.yml uses own
+    that rule; the guide points at the page that describes it).
     """
     guide = " ".join((ROOT / "CONTRIBUTING.md").read_text().split())
     assert "touches only manifests" not in guide, "the Dependabot exemption is described as manifests only"
     assert "exempt Dependabot manifest change" not in guide
-    assert "`dependabot/` branch of this repository" in guide
+    assert "two shapes that need no review" not in guide
+    assert "no pull request is exempt from review" in guide
     rule = "only when the tag is the highest stable `vX.Y.Z` tag that is a release of `main`"
     assert rule in guide, "the guide leaves out that `latest` needs a tag that is a release of main"
-    assert "(docs/review-and-merge.md#release-tags)" in guide, "the guide does not point at the `latest` rule"
-    docs = (ROOT / "docs" / "review-and-merge.md").read_text()
+    assert "(docs/maintenance/review-and-merge.md#release-tags)" in guide, (
+        "the guide does not point at the `latest` rule"
+    )
+    docs = (ROOT / "docs" / "maintenance" / "review-and-merge.md").read_text()
     assert "\n## Release tags\n" in docs, "the guide links to a section that review-and-merge.md no longer has"
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     assert "/actions/release-image@" in release, "release.yml no longer applies the rule that the guide describes"

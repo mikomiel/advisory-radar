@@ -58,6 +58,9 @@ SENSITIVE_PATTERNS: tuple[str, ...] = (
     # Only the two files at the repository root are listed; a file of the same name elsewhere stays ordinary.
     r"^AGENTS\.md$",
     r"^CLAUDE\.md$",
+    # Contributor workflow rules and maintenance policy docs decide how reviews, merges and releases are described.
+    r"^CONTRIBUTING\.md$",
+    r"^docs/maintenance/",
     r"^tests/",
     # The workflows execute scripts/ on the default branch: this guard, and the approval rule the gate and
     # the merge both apply. Leaving them out of their own guard would let one approved pull request disable
