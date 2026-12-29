@@ -422,69 +422,80 @@ def _forbid_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_check_valid_config_prints_summary_with_timezone_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    import os
+
     _forbid_network(monkeypatch)
-    monkeypatch.setenv("TZ", "UTC")
+    previous_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
     if hasattr(time, "tzset"):
         time.tzset()
-    sources = (
-        "sources:\n"
-        "  - id: feed-on\n"
-        "    type: rss\n"
-        "    url: https://feeds.example.net/advisories.xml\n"
-        "  - id: feed-off\n"
-        "    type: rss\n"
-        "    url: https://feeds.example.net/disabled.xml\n"
-        "    enabled: false\n"
-    )
-    notifiers = (
-        "notifiers:\n"
-        "  - id: hook-on\n"
-        "    type: webhook\n"
-        "    url: ${HOOK_URL}\n"
-        "  - id: hook-off\n"
-        "    type: webhook\n"
-        "    url: ${UNUSED_HOOK_URL}\n"
-        "    enabled: false\n"
-    )
-    extra = "poll_interval: 30m\npass_budget: 5m\nquiet_hours: 22:00-07:00\n"
-    config = write_config(tmp_path, 8080, notifiers=notifiers, extra=extra).read_text(encoding="utf-8")
-    config = config.replace("sources: []\n", sources)
-    cfg_path = tmp_path / "config.yml"
-    cfg_path.write_text(config, encoding="utf-8")
-    settings.save_settings(settings.settings_path(tmp_path / "state.json"), {"digest": True}, now=1)
-    before = sorted(path.name for path in tmp_path.iterdir())
-    hook_secret = "https://hooks.example.net/check-secret-token"
-    env = {
-        "HOOK_URL": hook_secret,
-        "ADVISORY_RADAR_AUTH_TOKEN": "auth-token-0123456789abcdef",
-        "ADVISORY_RADAR_WEBHOOK_SECRET": "hook-token-0123456789abcdef",
-        "ADVISORY_RADAR_FORWARDED_ALLOW_IPS": "192.0.2.10,2001:db8::/32",
-    }
+    try:
+        sources = (
+            "sources:\n"
+            "  - id: feed-on\n"
+            "    type: rss\n"
+            "    url: https://feeds.example.net/advisories.xml\n"
+            "  - id: feed-off\n"
+            "    type: rss\n"
+            "    url: https://feeds.example.net/disabled.xml\n"
+            "    enabled: false\n"
+        )
+        notifiers = (
+            "notifiers:\n"
+            "  - id: hook-on\n"
+            "    type: webhook\n"
+            "    url: ${HOOK_URL}\n"
+            "  - id: hook-off\n"
+            "    type: webhook\n"
+            "    url: ${UNUSED_HOOK_URL}\n"
+            "    enabled: false\n"
+        )
+        extra = "poll_interval: 30m\npass_budget: 5m\nquiet_hours: 22:00-07:00\n"
+        config = write_config(tmp_path, 8080, notifiers=notifiers, extra=extra).read_text(encoding="utf-8")
+        config = config.replace("sources: []\n", sources)
+        cfg_path = tmp_path / "config.yml"
+        cfg_path.write_text(config, encoding="utf-8")
+        settings.save_settings(settings.settings_path(tmp_path / "state.json"), {"digest": True}, now=1)
+        before = sorted(path.name for path in tmp_path.iterdir())
+        hook_secret = "https://hooks.example.net/check-secret-token"
+        env = {
+            "HOOK_URL": hook_secret,
+            "ADVISORY_RADAR_AUTH_TOKEN": "auth-token-0123456789abcdef",
+            "ADVISORY_RADAR_WEBHOOK_SECRET": "hook-token-0123456789abcdef",
+            "ADVISORY_RADAR_FORWARDED_ALLOW_IPS": "192.0.2.10,2001:db8::/32",
+        }
 
-    def forbid_http(*args: object, **kwargs: object) -> tuple[int, dict[str, str], bytes]:
-        raise AssertionError("http transport must not be called during check")
+        def forbid_http(*args: object, **kwargs: object) -> tuple[int, dict[str, str], bytes]:
+            raise AssertionError("http transport must not be called during check")
 
-    logger = logging.getLogger("advisory_radar")
-    filters_before = list(logger.filters)
-    code = cli.main(["check", "--config", str(cfg_path)], env=env, http=forbid_http, clock=lambda: 1_700_000_000.0)
-    captured = capsys.readouterr()
+        logger = logging.getLogger("advisory_radar")
+        filters_before = list(logger.filters)
+        code = cli.main(["check", "--config", str(cfg_path)], env=env, http=forbid_http, clock=lambda: 1_700_000_000.0)
+        captured = capsys.readouterr()
 
-    assert code == 0
-    assert f"ok: config valid ({cfg_path})" in captured.out
-    assert "overlay revision: 1" in captured.out
-    assert "storage backend: json" in captured.out
-    assert "poll interval: 30m" in captured.out
-    assert "pass budget: 5m" in captured.out
-    assert "quiet hours: 22:00-07:00 (local timezone: " in captured.out
-    assert "UTC+00:00" in captured.out
-    assert "sources: 1/2 enabled" in captured.out
-    assert "notifiers: 1/2 enabled" in captured.out
-    assert "watchlist: default" in captured.out
-    for secret in (hook_secret, env["ADVISORY_RADAR_AUTH_TOKEN"], env["ADVISORY_RADAR_WEBHOOK_SECRET"]):
-        assert secret not in captured.out
-        assert secret not in captured.err
-    assert sorted(path.name for path in tmp_path.iterdir()) == before
-    assert list(logger.filters) == filters_before
+        assert code == 0
+        assert f"ok: config valid ({cfg_path})" in captured.out
+        assert "overlay revision: 1" in captured.out
+        assert "storage backend: json" in captured.out
+        assert "poll interval: 30m" in captured.out
+        assert "pass budget: 5m" in captured.out
+        assert "quiet hours: 22:00-07:00 (local timezone: " in captured.out
+        assert "UTC+00:00" in captured.out
+        assert "sources: 1/2 enabled" in captured.out
+        assert "notifiers: 1/2 enabled" in captured.out
+        assert "watchlist: default" in captured.out
+        for secret in (hook_secret, env["ADVISORY_RADAR_AUTH_TOKEN"], env["ADVISORY_RADAR_WEBHOOK_SECRET"]):
+            assert secret not in captured.out
+            assert secret not in captured.err
+        assert sorted(path.name for path in tmp_path.iterdir()) == before
+        assert list(logger.filters) == filters_before
+    finally:
+        if previous_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous_tz
+        if hasattr(time, "tzset"):
+            time.tzset()
 
 
 @pytest.mark.parametrize(
