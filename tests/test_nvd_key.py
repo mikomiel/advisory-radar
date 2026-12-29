@@ -9,35 +9,58 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from advisory_radar import core
 from advisory_radar.config import load_config
 
 
-def intel_with(headers: list[dict[str, str]], slept: list[float], *, key: str) -> core.Intel:
+def intel_with(
+    headers: list[dict[str, str]],
+    slept: list[float],
+    *,
+    key: str,
+    now: list[float] | None = None,
+) -> core.Intel:
     def http(method, url, header_map, body):
         headers.append(dict(header_map))
         return 404, {}, b""  # NVD has no record for this CVE: a complete answer, and it short-circuits parsing
 
-    return core.Intel(http, {}, lambda: 0.0, slept.append, nvd_key=key)
+    clock = (lambda: 0.0) if now is None else (lambda: now[0])
+    return core.Intel(http, {}, clock, slept.append, nvd_key=key, monotonic=clock)
 
 
 def test_a_key_is_sent_with_the_nvd_request_and_shortens_the_pace():
     headers: list[dict[str, str]] = []
     slept: list[float] = []
-    intel = intel_with(headers, slept, key="nvd-key")
+    now = [100.0]
+    intel = intel_with(headers, slept, key="nvd-key", now=now)
     assert intel._nvd("CVE-2026-1234") == (True, None, False)
     assert headers[0]["apiKey"] == "nvd-key"
     assert headers[0]["Accept"] == "application/json"
-    assert slept == [core.NVD_KEY_PACE_SECONDS]
+    assert slept == []
+    now[0] += 0.2
+    assert intel._nvd("CVE-2026-1235") == (True, None, False)
+    assert slept == [pytest.approx(core.NVD_KEY_PACE_SECONDS - 0.2)]
+    now[0] += core.NVD_KEY_PACE_SECONDS + 0.1
+    assert intel._nvd("CVE-2026-1236") == (True, None, False)
+    assert slept == [pytest.approx(core.NVD_KEY_PACE_SECONDS - 0.2)]
 
 
 def test_without_a_key_no_header_is_sent_and_the_anonymous_pace_applies():
     headers: list[dict[str, str]] = []
     slept: list[float] = []
-    intel = intel_with(headers, slept, key="")
+    now = [100.0]
+    intel = intel_with(headers, slept, key="", now=now)
     assert intel._nvd("CVE-2026-1234") == (True, None, False)
     assert "apiKey" not in headers[0]
-    assert slept == [core.NVD_PACE_SECONDS]
+    assert slept == []
+    now[0] += 2.0
+    assert intel._nvd("CVE-2026-1235") == (True, None, False)
+    assert slept == [pytest.approx(core.NVD_PACE_SECONDS - 2.0)]
+    now[0] += core.NVD_PACE_SECONDS
+    assert intel._nvd("CVE-2026-1236") == (True, None, False)
+    assert slept == [pytest.approx(core.NVD_PACE_SECONDS - 2.0)]
 
 
 def test_the_key_is_read_from_the_environment_and_redacted_like_any_credential(tmp_path: Path):

@@ -29,6 +29,7 @@ import json
 import logging
 import math
 import re
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -658,17 +659,20 @@ class Intel:
         *,
         nvd_key: str = "",
         remaining: Callable[[], float] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._http = http
         self._cache = cache
         self._clock = clock
         self._sleep = sleep
+        self._monotonic = monotonic
         #: The seconds the pass budget leaves for the current stage (``budget.BudgetedHttp.remaining``), or ``None``
         #: for no budget. A lookup the budget cannot cover is deferred rather than attempted, never failed.
         self._remaining = remaining
         #: A free NVD API key raises the limit from 5 to 50 requests per 30 s, so the pace follows the key.
         self._nvd_key = nvd_key
         self._nvd_pace = NVD_KEY_PACE_SECONDS if nvd_key else NVD_PACE_SECONDS
+        self._last_nvd: float | None = None
         self._nvd_left = MAX_NVD_CALLS
         #: Enrichment pages this pass may still fetch: tracker pages (``dsa_cves``), ChangeLogs (``php_cves``) and
         #: Node.js posts (``nodejs_page``).
@@ -718,13 +722,24 @@ class Intel:
         # An unreadable supported metric means the severity was not measured in full: fail closed.
         return (not malformed, cvss, ssvc, remote)
 
+    def _nvd_wait(self) -> float:
+        """Seconds remaining before the next NVD request stays within ``_nvd_pace``."""
+        if self._last_nvd is None:
+            return 0.0
+        return max(0.0, self._nvd_pace - (self._monotonic() - self._last_nvd))
+
     def _nvd(self, cve: str) -> tuple[bool, float | None, bool]:
-        self._sleep(self._nvd_pace)
-        # Without a key this sends no header at all: NVD then applies its anonymous limit, and the pace above
-        # already respects it.
-        status, document = (
-            self._get(NVD_URL + cve, {"apiKey": self._nvd_key}) if self._nvd_key else self._get(NVD_URL + cve)
-        )
+        wait = self._nvd_wait()
+        if wait > 0:
+            self._sleep(wait)
+        try:
+            # Without a key this sends no header at all: NVD then applies its anonymous limit, and the pace above
+            # already respects it.
+            status, document = (
+                self._get(NVD_URL + cve, {"apiKey": self._nvd_key}) if self._nvd_key else self._get(NVD_URL + cve)
+            )
+        finally:
+            self._last_nvd = self._monotonic()
         if status == 404:
             return True, None, False
         # A 200 must carry the NVD envelope for *this* CVE: an error body, {} or another CVE's record is a
@@ -839,9 +854,9 @@ class Intel:
                 continue
             complete, cvss, ssvc, remote = self._cve_org(cve)
             if complete and cvss is None:
-                # The pacing sleep is spent from the budget too, so a lookup whose sleep would end after it is
-                # deferred like one past the NVD cap.
-                if self._nvd_left > 0 and (nvd_limit is None or nvd_calls < nvd_limit) and self._fits(self._nvd_pace):
+                # Only the remaining pacing wait is spent from the budget, so the first NVD call waits 0 s and a
+                # subsequent call whose remaining wait would end after the budget is deferred.
+                if self._nvd_left > 0 and (nvd_limit is None or nvd_calls < nvd_limit) and self._fits(self._nvd_wait()):
                     self._nvd_left -= 1
                     nvd_calls += 1
                     complete, cvss, remote = self._nvd(cve)

@@ -707,3 +707,57 @@ def test_the_docs_describe_the_drain_the_window_and_the_gauges():
         assert phrase in configuration
     for name in ("advisory_radar_enrichment_cves", "advisory_radar_enrichment_oldest_age_seconds"):
         assert name in deployment
+
+
+def test_intel_nvd_monotonic_pacing_and_budget_wait():
+    clock = Clock(100.0)
+    slept: list[float] = []
+    nvd_status = 404
+
+    def http(method, url, headers, body):
+        if url.startswith(core.CVE_ORG_URL):
+            record = {"cveMetadata": {"cveId": url.rsplit("/", 1)[1], "state": "PUBLISHED"}, "containers": {"cna": {}}}
+            return 200, {}, json.dumps(record).encode()
+        if url.startswith(core.EPSS_URL):
+            rows = [{"cve": cve, "epss": "0.01", "percentile": "0.40"} for cve in url.split("cve=", 1)[1].split(",")]
+            return 200, {}, json.dumps({"data": rows}).encode()
+        return nvd_status, {}, b""
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock.advance(seconds)
+
+    intel = core.Intel(http, {}, clock, sleep, monotonic=clock)
+    assert intel._nvd("CVE-2026-4001") == (True, None, False)
+    assert slept == [], "first NVD request waits 0 s"
+
+    clock.advance(2.0)
+    nvd_status = 500
+    assert intel._nvd("CVE-2026-4002") == (False, None, False)
+    assert slept == [pytest.approx(core.NVD_PACE_SECONDS - 2.0)]
+
+    # A failed NVD request still records _last_nvd so the next request stays paced.
+    clock.advance(1.0)
+    nvd_status = 404
+    assert intel._nvd("CVE-2026-4003") == (True, None, False)
+    assert slept == [pytest.approx(core.NVD_PACE_SECONDS - 2.0), pytest.approx(core.NVD_PACE_SECONDS - 1.0)]
+
+    clock.advance(core.NVD_PACE_SECONDS)
+    assert intel._nvd("CVE-2026-4004") == (True, None, False)
+    assert len(slept) == 2, "no sleep once pace elapsed"
+
+    budget_slept: list[float] = []
+    budget_clock = Clock(200.0)
+    budget_intel = core.Intel(
+        http,
+        {},
+        budget_clock,
+        budget_slept.append,
+        remaining=lambda: 3.0,
+        monotonic=budget_clock,
+    )
+    deferred: set[str] = set()
+    facts = budget_intel.cves(["CVE-2026-4010", "CVE-2026-4011"], deferred=deferred)
+    assert facts["CVE-2026-4010"].complete
+    assert deferred == {"CVE-2026-4011"} and not facts["CVE-2026-4011"].complete
+    assert budget_slept == []
