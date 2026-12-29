@@ -502,9 +502,11 @@ container: `notifiers`, each source's `enabled` flag, watch `tag`, threshold blo
 `routes`/`default` block, the risk thresholds, the delivery `digest` switch and its `quiet_hours`
 window. The notifier form manages the whole list — that is how a channel is added, edited or
 disabled — and while the overlay holds a notifier list, that list
-replaces the YAML's membership and ordinary fields; a notifier's `headers` stay in the YAML
-and a `secret` may stay there too, both carried over by id — the overlay may not store a
-header mapping, and it stores a signing secret only as a reference. A notifier added to the
+replaces the YAML's membership and ordinary fields; a notifier's `headers` and YAML-owned
+credentials (`url`, `key`, `password`, `token`, `secret`) stay in the YAML, carried over by
+`(id, type)` — type changes never inherit another type's credentials, and literal YAML
+secrets are never copied when a row is saved. An enabled overlay notifier missing a required
+credential fails load naming it and `settings.json`. A notifier added to the
 YAML while the overlay holds a list is not used until that section is removed from the
 overlay. Sources work the other way round:
 the YAML owns the list and the overlay may only **add** to it, so a source added on
@@ -597,7 +599,9 @@ overlay_references: [DISCORD_WEBHOOK_URL, FEED_TOKEN]   # YAML-only; absent or e
   save is judged.
 - An `smtp` notifier that the YAML defines with a `password` keeps the YAML's `host`, `port`,
   `use_tls` and `implicit_tls` whatever the overlay says, and a key the YAML omits stays omitted.
-  One edit therefore cannot send the file's password to another mail host or without TLS. An
+  One edit therefore cannot send the file's password to another mail host or without TLS. Any
+  YAML notifier holding another credential (`headers`, `secret`, `password`, `token` or
+  `key`) also pins `url` to the YAML (or refuses an overlay `url` when omitted). An
   `smtp` notifier that only the overlay defines names its own server and can reference only
   listed variables.
 - That protection reads a notifier's `type` as written, so a notifier's `type` is always written
