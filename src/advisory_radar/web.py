@@ -3501,8 +3501,11 @@ def create_app(
             return inventory_page(request, status=400, notice=refusal)
         try:
             inventory.save(inventory.inventory_path(runtime.cfg.state_path), document)
-        except OSError:
-            LOG.exception("the inventory could not be stored")
+        except OSError as exc:
+            # RedactFilter removes exc_info, so the class and redacted reason go in the message itself.
+            text = log_safe(pipeline.redact(str(exc), secret_values(runtime.cfg)))
+            reason = f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+            LOG.error("the inventory could not be stored: %s", reason)
             failed = _notice("<strong>Not imported.</strong> The inventory could not be stored.", "critical")
             return inventory_page(request, status=500, notice=failed)
         return RedirectResponse("/inventory?imported=1", status_code=303)
