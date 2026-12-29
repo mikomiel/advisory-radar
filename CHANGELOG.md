@@ -11,6 +11,27 @@ release decision: the `vX.Y.Z` tag it creates is what builds and publishes
 section by hand -- [CONTRIBUTING.md](CONTRIBUTING.md#releases) owns the release
 boundary.
 
+## [0.8.0](https://github.com/mikomiel/advisory-radar/compare/v0.7.0...v0.8.0) (2026-12-29)
+
+
+### Added
+
+* **cli:** add offline check subcommand for config validation ([#216](https://github.com/mikomiel/advisory-radar/issues/216)) ([568bf49](https://github.com/mikomiel/advisory-radar/commit/568bf49ba8c5e041c0f0750232c8b2077575e6aa))
+* **http:** log safe transport failure categories and document SSL_CERT_FILE ([#212](https://github.com/mikomiel/advisory-radar/issues/212)) ([a3c602d](https://github.com/mikomiel/advisory-radar/commit/a3c602d2cb55e080e321cf723706a3c878206a2a))
+* **inventory:** add opt-in fail-closed merge drop mode ([#220](https://github.com/mikomiel/advisory-radar/issues/220)) ([a557cbe](https://github.com/mikomiel/advisory-radar/commit/a557cbee657a5631a422165e98dcaad2ec570618))
+* **metrics:** expose oldest sendable pending message age ([#217](https://github.com/mikomiel/advisory-radar/issues/217)) ([5a73d75](https://github.com/mikomiel/advisory-radar/commit/5a73d7578da2f76bae7dffbc9ff93ff19bbb819b))
+* **ntfy:** support Bearer/Basic auth, safe click URL, and non-duplicated body ([#213](https://github.com/mikomiel/advisory-radar/issues/213)) ([9538eec](https://github.com/mikomiel/advisory-radar/commit/9538eecd2ab9073141afdd4952c3d934a6d483bd))
+* skip idle-pass saves and store compact JSON in SQL backends ([#196](https://github.com/mikomiel/advisory-radar/issues/196)) ([2b2738b](https://github.com/mikomiel/advisory-radar/commit/2b2738b12bf6aaee0a983c3b576aa27beee1183d))
+* **versions:** add Packagist version comparison and name normalisation ([#219](https://github.com/mikomiel/advisory-radar/issues/219)) ([c3a425d](https://github.com/mikomiel/advisory-radar/commit/c3a425d7b11e4cf7af062dd0f698b0512bbb052e))
+
+
+### Fixed
+
+* harden Gotify token transport and SMTP recipient/header handling ([#194](https://github.com/mikomiel/advisory-radar/issues/194)) ([2e05bc9](https://github.com/mikomiel/advisory-radar/commit/2e05bc9371a536e8e68ee9b22bff6400eb0f7ccc))
+* **logging:** include exception reason and log level ([#215](https://github.com/mikomiel/advisory-radar/issues/215)) ([45dc11a](https://github.com/mikomiel/advisory-radar/commit/45dc11a830da958716914d976473106b25d460c3))
+* return HTTP 503 when the state store is unavailable ([#197](https://github.com/mikomiel/advisory-radar/issues/197)) ([5177f2d](https://github.com/mikomiel/advisory-radar/commit/5177f2deab81376bba18c6bb378d4fb5cd269516))
+* **watchlist:** check debian_source_packages before products for DSAs ([#208](https://github.com/mikomiel/advisory-radar/issues/208)) ([37aa604](https://github.com/mikomiel/advisory-radar/commit/37aa604bcdbd2ca91e5835345cabb6e682c3122b))
+
 ## [0.7.0](https://github.com/mikomiel/advisory-radar/compare/v0.6.0...v0.7.0) (2026-12-22)
 
 
