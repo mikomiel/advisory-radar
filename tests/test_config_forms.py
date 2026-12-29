@@ -1222,3 +1222,55 @@ def test_ntfy_username_without_password_and_bearer_edits(tmp_path):
     assert "ops (ntfy): configure either token or username/password, not both." in mixed.text
     assert ENV["NEW_TOKEN"] not in mixed.text
     assert bearer.overlay() == before
+
+
+@pytest.mark.parametrize(
+    ("source_id", "var", "url", "value"),
+    [
+        ("feed-${FEED_TOKEN}", "FEED_TOKEN", "https://${FEED_TOKEN:-user@example.com}@feeds.example.net/feed", "tok"),
+        ("feed-${PASS}", "PASS", "https://user:${PASS:-a/b}@feeds.example.net/feed", "pw"),
+        ("feed-${HOST}", "HOST", "https://${HOST:-a?b}.example.net/feed", "h"),
+        ("feed-${HOST}", "HOST", "https://${HOST:-a#b}.example.net/feed", "h"),
+        ("feed-${HOST}", "HOST", "https://${HOST:-user@example.com}.example.net/feed", "h"),
+        ("feed-${PASS}", "PASS", "https://user@host:${PASS}@feeds.example.net/feed", "pw"),
+        ("feed-${TOKEN}", "TOKEN", "https://${HOST:-feeds.example.net/a}${TOKEN}", "tok"),
+        ("feed-${TOKEN}", "TOKEN", "${FEED_URL:-https://feeds.example.net}${TOKEN}", "tok"),
+    ],
+)
+def test_url_secret_names_rejects_default_delimiters_in_id(tmp_path, source_id, var, url, value):
+    from advisory_radar.config import ConfigError, config_from_document
+
+    doc = {"sources": [{"id": source_id, "type": "rss", "url": url}], "notifiers": []}
+    with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
+        config_from_document(doc, tmp_path / "config.yml", {var: value})
+
+
+def test_url_secret_names_allows_host_only_default_in_id(tmp_path):
+    from advisory_radar.config import config_from_document
+
+    doc = {
+        "sources": [{"id": "tenant-${TENANT}", "type": "rss", "url": "https://${TENANT:-acme}.example.net/feed"}],
+        "notifiers": [],
+    }
+    cfg = config_from_document(doc, tmp_path / "config.yml", {"TENANT": "north"})
+    assert cfg.sources[0]["id"] == "tenant-north"
+    assert cfg.sources[0]["url"] == "https://north.example.net/feed"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("${FEED_URL:-https://feeds.example.net}${TOKEN}", {"FEED_URL", "TOKEN"}),
+        ("${SCHEME:-https}://feeds.example.net/${TOK}", {"SCHEME", "TOK"}),
+        ("https://${HOST:-feeds.example.net%2F}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${HOST:-feeds.example.net/a}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${HOST:-feeds.example.net?t=}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${HOST:-feeds.example.net#}${TOKEN}", {"HOST", "TOKEN"}),
+        ("https://${USER:-a@b}:${PASS}.example.net/feed", {"USER", "PASS"}),
+        ("https://${USER}:${PASS}@${TENANT:-acme}.example.net/feed", {"USER", "PASS"}),
+    ],
+)
+def test_url_secret_names_fails_closed_for_authority_delimiters_in_defaults(url, expected):
+    from advisory_radar.config import _url_secret_names
+
+    assert _url_secret_names(url) == expected
