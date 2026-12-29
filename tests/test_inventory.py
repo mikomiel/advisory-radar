@@ -1372,6 +1372,40 @@ def test_merge_retries_without_saving_when_a_new_file_arrives_mid_merge(tmp_path
     assert loaded.versions_of("npm", "lib-c") == ["1.0.0"]
 
 
+@pytest.mark.parametrize("failure", [FileNotFoundError("gone"), inventory.InventoryError("not regular")])
+def test_merge_retries_without_recording_seen_when_pass_two_read_fails(tmp_path, monkeypatch, caplog, failure):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    inventory.save(path, stored_document())
+    kept = path.read_bytes()
+    drop(directory, "a.json", cyclonedx(sbom_component("lib-a", "1.0.0")))
+    drop(directory, "b.json", cyclonedx(sbom_component("lib-b", "1.0.0")))
+    real_read = inventory._read
+    calls = 0
+
+    def flaky_read(target: Path) -> bytes:
+        nonlocal calls
+        calls += 1
+        if target.name == "b.json" and calls == 4:
+            raise failure
+        return real_read(target)
+
+    monkeypatch.setattr(inventory, "_read", flaky_read)
+    with caplog.at_level(logging.WARNING, logger="advisory_radar"):
+        inventory.pick_up(directory, state, path, NOW, mode="merge")
+    assert path.read_bytes() == kept
+    assert "inventory_drop" not in state
+    assert "b.json" in caplog.text and "next pass tries again" in caplog.text
+
+    monkeypatch.setattr(inventory, "_read", real_read)
+    inventory.pick_up(directory, state, path, NOW + 60, mode="merge")
+    loaded = inventory.load(path)
+    assert loaded is not None and state["inventory_drop"]["outcome"] == "imported"
+    assert loaded.name == "merged (2 files)"
+    assert loaded.versions_of("npm", "lib-a") == ["1.0.0"]
+    assert loaded.versions_of("npm", "lib-b") == ["1.0.0"]
+
+
 def test_merge_refuses_symlink_swapped_in_after_listing(tmp_path, monkeypatch):
     directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
     directory.mkdir()

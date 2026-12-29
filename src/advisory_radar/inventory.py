@@ -703,7 +703,11 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
     try:
         for name, expected_hash in file_digests:
             shown = display_name(name)
-            data = _read(directory / name)
+            try:
+                data = _read(directory / name)
+            except (InventoryError, OSError):
+                LOG.warning("inventory file %s could not be re-read; the next pass tries again", shown)
+                return
             if hashlib.sha256(data).hexdigest() != expected_hash:
                 LOG.warning("inventory file %s changed while being read; the next pass tries again", shown)
                 return
@@ -753,9 +757,8 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
             "components": list(components.values()),
             "findings": list(findings.values()),
         }
-    except (InventoryError, OSError) as exc:
-        error = str(exc) if isinstance(exc, InventoryError) else "the file could not be read"
-        _record_refusal(state, seen, shown, now, error)
+    except InventoryError as exc:
+        _record_refusal(state, seen, shown, now, str(exc))
         return
     initial = _entries_snapshot(entries)
     try:
