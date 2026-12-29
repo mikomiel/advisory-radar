@@ -2312,11 +2312,10 @@ def classify_new(
             verdict = replace(verdict, note=messages.text(language, "note.enrich_failed"))
         # The CVSS each watched CVE had when its message was queued: a later escalation by the remote rule needs it.
         scores = {cve: facts[cve].cvss for cve, _ in verdict.levels}
-        # What a route predicate may read, and only that: the EPSS each judged CVE was measured at, and whether
-        # any of them is in the KEV catalog. An unreadable catalog measured no membership, so it is recorded
-        # as ``None`` rather than as "not in KEV", which would let ``kev: false`` claim a fact nobody observed.
+        # Membership is positive evidence on its own (including cached hits when kev_known is False); only an
+        # unreadable catalog with no hit is recorded as ``None`` so ``kev: false`` cannot claim an unobserved negative.
         epss = {cve: facts[cve].epss for cve, _ in verdict.levels}
-        kev_membership = None if not kev_known else any(cve in kev for cve, _ in verdict.levels)
+        kev_membership = True if any(cve in kev for cve, _ in verdict.levels) else (False if kev_known else None)
         if verdict.tag == "suppressed":
             _suppressed(state, ids, verdict, item, scores, now, thresholds, source_id=source_id, language=language)
         else:
@@ -2609,7 +2608,7 @@ def reevaluate(
                 "levels": {},
                 "scores": {cve: current.cvss},
                 "epss": {cve: current.epss},
-                "kev": None if not kev_known else cve in kev,
+                "kev": True if cve in kev else (False if kev_known else None),
                 "source": entry["title"],
                 "link": entry["link"],
                 "thresholds": entry_thresholds.snapshot(),

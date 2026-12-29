@@ -599,6 +599,41 @@ def test_a_queued_message_carries_the_facts_a_predicate_reads():
     assert classified()["pending"][0]["kev"] is False
     # An unreadable catalogue measured no membership, so neither predicate may claim it.
     assert classified(kev_known=False)["pending"][0]["kev"] is None
+    # Positive cached KEV evidence stays True even when kev_known is False.
+    assert classified(frozenset({"CVE-2026-7777"}), kev_known=False)["pending"][0]["kev"] is True
+
+
+def test_escalation_keeps_cached_kev_hit_when_kev_known_is_false():
+    cve = "CVE-2026-7778"
+    state = core.new_state()
+    state["watch"][cve] = {
+        "level": "warning",
+        "since": 1000,
+        "last_eval": 1000,
+        "title": "Watched advisory",
+        "link": "https://feeds.example.net/item",
+        "kev_only": True,
+        "scores": {},
+        "source_id": "php-releases",
+        "thresholds": DEFAULT_THRESHOLDS.snapshot(),
+    }
+
+    class UnusedIntel:
+        def cves(self, cves, **kwargs):
+            raise AssertionError("kev_only entry must not call intel.cves")
+
+    core.reevaluate(
+        state,
+        UnusedIntel(),
+        frozenset({cve}),
+        False,
+        2000,
+        "feeds.example.net",
+        thresholds=DEFAULT_THRESHOLDS,
+    )
+    assert len(state["pending"]) == 1
+    assert state["pending"][0]["kind"] == "escalation"
+    assert state["pending"][0]["kev"] is True
 
 
 def test_delivery_routes_on_a_measured_score():
