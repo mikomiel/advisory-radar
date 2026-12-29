@@ -194,6 +194,17 @@ def expand_entry(entry: dict, env: Mapping[str, str], resolved: list[str] | None
     return expanded
 
 
+def enabled_flag(entry: Mapping[str, object], env: Mapping[str, str], *, fallback: bool = False) -> bool:
+    """Enabled state of a raw plugin entry after expanding ``enabled``; returns ``fallback`` on ``ConfigError``."""
+    if "enabled" not in entry:
+        return True
+    try:
+        raw = _expand(entry["enabled"], env) if isinstance(entry["enabled"], str) else entry["enabled"]
+        return _bool_option(raw, f"{entry.get('id', 'plugin')}: enabled")
+    except ConfigError:
+        return fallback
+
+
 #: The names the ``thresholds`` block may carry, in the order its documentation lists them.
 THRESHOLD_KEYS = ("critical_cvss", "critical_epss", "suppress_below_cvss")
 
@@ -772,15 +783,6 @@ def _merge_settings(document: dict, settings: dict) -> None:
                 for key, value in (carried_by_owner.get(owner_key) or {}).items():
                     entry.setdefault(key, value)
                 _pin_credential_destination(entry, owners.get(owner_key))
-                spec = NOTIFIER_SPECS.get(entry_type) if owner_key is not None else None
-                if spec is not None and entry.get("enabled", True) is not False:
-                    missing_secrets = [k for k in spec.required if k in spec.secret_keys and k not in entry]
-                    if missing_secrets:
-                        raise ConfigError(
-                            f"settings: notifier {entry_id!r} ({spec.kind}) is missing required credential "
-                            f"key(s) {', '.join(missing_secrets)} (YAML entry removed, renamed, or type changed; "
-                            "update or remove it in settings.json)"
-                        )
             merged.append(entry)
         document["notifiers"] = merged
     if "sources" in settings:
@@ -971,8 +973,7 @@ def _routing(document: dict, notifiers: list[dict], *, strict: bool = True) -> t
                 _require(0 < number <= high, f"{position} must be above 0 and at most {high:g}")
                 validated[key] = number
             elif key == "kev":
-                _require(isinstance(value, bool), f"{position} must be true or false")
-                validated[key] = value
+                validated[key] = _bool_option(value, position)
             else:
                 _require(isinstance(value, str) and bool(value), f"{position} must be a non-empty string")
                 if key == "tag":
@@ -1066,7 +1067,19 @@ def config_from_document(
         )
         extra = set(entry) - (_SOURCE_KEYS if entry in sources else _NOTIFIER_KEYS)
         _require(not extra, f"{entry['id']}: unknown keys {sorted(extra)}")
-        _require(isinstance(entry.get("enabled", True), bool), f"{entry['id']}: enabled must be a bool")
+        if "enabled" in entry:
+            r = entry["enabled"]
+            r = _expand(r, env, lenient=lenient) if isinstance(r, str) else r
+            unres = lenient and isinstance(r, str) and _ENV_RE.search(r)
+            entry["enabled"] = False if unres else _bool_option(r, f"{entry['id']}: enabled")
+        if not lenient and entry in notifiers and entry.get("enabled", True) is True:
+            spec = NOTIFIER_SPECS.get(entry["type"])
+            miss = [k for k in spec.required if k in spec.secret_keys and k not in entry] if spec else []
+            if miss:
+                raise ConfigError(
+                    f"notifier {entry['id']!r} ({spec.kind}) is missing required credential "
+                    f"key(s) {', '.join(miss)} (check config.yml or settings.json)"
+                )
     for entry in notifiers:
         # A notifier type is a name, never a reference. The type picks the keys that say where a credential is
         # sent (``CREDENTIAL_DESTINATION_KEYS``) and the overlay merge looks them up before ``_expand`` runs, so
