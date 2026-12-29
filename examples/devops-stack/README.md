@@ -4,12 +4,11 @@ Starter configuration for teams operating Linux hosts, OpenSSH, OpenSSL, systemd
 
 ## Use
 
-1. Copy the config to your config mount and the watchlist beside `state_path` (leaving `watchlist:` unset keeps it editable on `/watchlist`):
+1. Copy the config to your read-only config mount:
 
    ```bash
    mkdir -p config
    cp examples/devops-stack/config.yml config/config.yml
-   cp examples/devops-stack/watchlist.json /data/watchlist.json
    ```
 
 2. Set the required login token (and optional NVD API key) in `.env`:
@@ -23,18 +22,20 @@ Starter configuration for teams operating Linux hosts, OpenSSH, OpenSSL, systemd
    chmod 600 .env
    ```
 
-3. Start the stack and confirm it starts cleanly with no notifiers enabled:
+3. Start the stack, copy `watchlist.json` into the `advisory-radar-data` volume mounted at container `/data` (do not copy to host `/data`), and verify `check` reports `saved (13 product(s))` instead of `default`:
 
    ```bash
    docker compose up -d --wait
+   docker compose cp examples/devops-stack/watchlist.json advisory-radar:/data/watchlist.json
    docker compose exec advisory-radar advisory-radar check
    ```
 
+   If you bind-mount `./data:/data` instead (see `docker-compose.yml`, UID 10001), copy directly to `./data/watchlist.json` before starting. Leaving `watchlist:` unset keeps it editable on `/watchlist`.
+
 4. Enable alerts once you are ready:
-   - Add `DISCORD_WEBHOOK_URL` and/or `SMTP_PASSWORD` to `.env` (edit the SMTP host, `from`, `to`, and `username` placeholders in `config/config.yml`).
-   - Remove `enabled: false` from the notifiers you want to use.
-   - Uncomment the `routes:` and `default:` block to route KEV and critical advisories to Discord and remaining digests to email.
-   - Restart with `docker compose up -d`.
+   - **Single channel (`discord` or `mail` only):** add that notifier's variable (`DISCORD_WEBHOOK_URL`, or `SMTP_PASSWORD` plus the SMTP host, `from`, `to`, and `username` placeholders), remove `enabled: false` from that one entry in `config/config.yml`, and leave `routes:`/`default:` commented so all alerts go to it.
+   - **Both channels:** set both variables (and SMTP placeholders), remove `enabled: false` from **both** `discord` and `mail`, and uncomment the `routes:` and `default:` block to route KEV and critical advisories to Discord and remaining digests to email.
+   - Restart with `docker compose up -d` and rerun `docker compose exec advisory-radar advisory-radar check`.
 
 Notes:
 - `redhat-csaf` is high-volume; keep `poll_interval: 15m` if you keep it, or remove it if you only run Debian/Ubuntu.

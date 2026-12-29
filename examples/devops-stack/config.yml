@@ -1,5 +1,5 @@
 # Starter preset: DevOps / infrastructure stack.
-# Copy this file to config/config.yml and watchlist.json to /data/watchlist.json.
+# Copy this file to config/config.yml and watchlist.json into the container's /data volume (see README.md).
 # All notifiers ship disabled so the first start needs only ADVISORY_RADAR_AUTH_TOKEN.
 
 poll_interval: 15m
@@ -23,7 +23,8 @@ sources:
     type: csaf
     url: https://security.access.redhat.com/data/csaf/v2/advisories/
 
-# Uncomment after enabling the matching notifiers below (routes require enabled targets).
+# Uncomment ONLY after enabling BOTH discord and mail below (every route target must be enabled).
+# With only one notifier enabled, leave routes/default commented so all alerts go to it.
 # routes:
 #   - match: {kev: true}
 #     notifiers: [discord]

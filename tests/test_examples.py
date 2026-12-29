@@ -116,3 +116,16 @@ def test_preset_config_and_watchlist(preset, tmp_path):
     enabled_cfg = config_from_document(document, cfg_path, _dummy_env(cfg_path))
     assert [n["id"] for n in enabled_cfg.notifiers] == [n["id"] for n in document["notifiers"]]
     assert enabled_cfg.routes
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+@pytest.mark.parametrize("notifier_id", ["discord", "mail"])
+def test_preset_single_notifier_without_routes(preset, notifier_id):
+    cfg_path = EXAMPLES / preset / "config.yml"
+    document = load_document(cfg_path)
+    for notifier in document["notifiers"]:
+        notifier["enabled"] = notifier["id"] == notifier_id
+    enabled_cfg = config_from_document(document, cfg_path, _dummy_env(cfg_path))
+    assert [n["id"] for n in enabled_cfg.notifiers] == [notifier_id]
+    assert not enabled_cfg.routes
+    assert not enabled_cfg.default_notifiers
