@@ -1753,6 +1753,15 @@ FORM_BODY_LIMIT = 64 * 1024
 OPML_FEED_LIMIT = 100
 
 
+def _notifier_field_text(value: object) -> str:
+    """Render a plain notifier field for an HTML text input, joining list values with commas."""
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
+    if value is None:
+        return ""
+    return str(value)
+
+
 def notifier_form_keys(spec: NotifierSpec) -> tuple[str, ...]:
     """The keys the /config form edits as plain text for one notifier type, in the catalogue's order.
 
@@ -2757,6 +2766,37 @@ def create_app(
             )
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
 
+    def _state_unavailable(request: Request, exc: SourceError | StoreUnavailable):
+        detail = pipeline.redact(str(exc), secret_values(runtime.cfg))
+        LOG.warning("web %s: state unavailable: %s", request.url.path, log_safe(detail))
+        authenticated = auth.valid(request)
+        if request.url.path.startswith("/webhooks/"):
+            return JSONResponse({"error": "state store is unavailable"}, status_code=503, headers={"Retry-After": "30"})
+        if request.url.path.startswith("/api/"):
+            message = detail if authenticated else "state store is unavailable"
+            return JSONResponse({"error": "state store is unavailable", "detail": message}, status_code=503)
+        actions = sign_out_form(request) if authenticated else ""
+        notice = (
+            f"The state store is currently unavailable: {esc(detail)}"
+            if authenticated
+            else "The state store is currently unavailable."
+        )
+        return page(
+            "State unavailable",
+            _notice(notice, "critical"),
+            active=_section(request.url.path),
+            actions=actions,
+            status_code=503,
+        )
+
+    @app.exception_handler(SourceError)
+    async def source_error(request: Request, exc: SourceError):
+        return _state_unavailable(request, exc)
+
+    @app.exception_handler(StoreUnavailable)
+    async def store_unavailable_error(request: Request, exc: StoreUnavailable):
+        return _state_unavailable(request, exc)
+
     def csrf_token(request: Request) -> str:
         """The HMAC of this session's cookie: a token bound to the session, with no extra state to store."""
         session = request.cookies.get("advisory_radar_session") or ""
@@ -2923,9 +2963,10 @@ def create_app(
             # This page is the redirect from the pass request, and that pass failed because the state cannot be
             # read. Report the failure here rather than raising out of the redirect: the counts and last pass
             # would be guesses, so the page carries only this request's result and the read error.
+            detail = pipeline.redact(str(exc), secret_values(runtime.cfg))
             return page(
                 "Dashboard",
-                _run_notice(result) + _notice(f"The state document cannot be read: {esc(exc)}", "critical"),
+                _run_notice(result) + _notice(f"The state document cannot be read: {esc(detail)}", "critical"),
                 active="/",
                 actions=sign_out_form(request),
             )
@@ -3749,9 +3790,14 @@ def create_app(
             # again in the next. A key the type does not read is not the form's to change, so it stays as written.
             fields = " ".join(
                 f"<label>{key}<input type='text' name='field:{esc(identifier)}:{key}' "
-                f"value='{esc(entry.get(key, '') if draft is None else draft.get(f'field:{identifier}:{key}', ''))}' "
+                f"value='{esc(shown)}' "
                 f"aria-label='{esc(key)} for {esc(identifier)}'></label>"
                 for key in (notifier_form_keys(spec) if spec else ())
+                for shown in [
+                    _notifier_field_text(entry.get(key, ""))
+                    if draft is None
+                    else draft.get(f"field:{identifier}:{key}", "")
+                ]
             )
             # A credential position is shown only when it is a reference: echoing a literal value into the page
             # would publish the secret the field exists to keep out of the configuration file.
@@ -5071,7 +5117,13 @@ def create_app(
                 # Only a key the row rendered is the form's to set or clear; any other key stays as written.
                 for key in notifier_form_keys(spec):
                     value = first(form, f"field:{identifier}:{key}").strip()
-                    if value:
+                    if isinstance(entry.get(key), list):
+                        parts = [part.strip() for part in value.split(",") if part.strip()]
+                        if parts:
+                            updated[key] = parts
+                        else:
+                            updated.pop(key, None)
+                    elif value:
                         updated[key] = value
                     else:
                         updated.pop(key, None)
@@ -6219,10 +6271,12 @@ def create_app(
         csrf = csrf_field(request)
         wanted = (request.query_params.get("state") or "").strip()
         now = int(clock())
+        state_error = False
         try:
             stored_health = load_state().get("source_health")
-        except SourceError:
+        except (SourceError, StoreUnavailable):
             stored_health = None
+            state_error = True
         health = stored_health if isinstance(stored_health, dict) else {}
         added_ids = added_source_ids(saved_overlay()[0])
         rows = []
@@ -6295,8 +6349,12 @@ def create_app(
                 f"<td>{esc(', '.join(spec.optional) or '(none)')}</td>"
                 f"<td><pre>{esc(example)}</pre></td><td><code>{esc(spec.docs_anchor)}</code></td></tr>"
             )
+        state_notice = (
+            _notice("State store is unavailable; source health could not be loaded.", "warning") if state_error else ""
+        )
         body = (
-            "<div class='strip'><p class='muted small'>Every enabled source, when it last answered, and the error "
+            f"{state_notice}<div class='strip'><p class='muted small'>Every enabled source, when it last answered, "
+            "and the error "
             "it reported when it did not. A probe reads the source now and delivers nothing. A source is stale "
             "when its last success is older than two fetch intervals: nothing is polling it.</p>"
             "<div class='row-actions'><a class='btn' href='/config'>Add or edit a source</a>"

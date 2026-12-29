@@ -130,7 +130,8 @@ notifiers:
 ```
 
 ## gotify
-Posts to `<url>/message` with the application `token`. `priority` defaults to 5.
+Posts to `<url>/message` with the application `token` sent in the `X-Gotify-Key` header (never in the URL query
+string). `priority` defaults to 5.
 
 ```yaml
 notifiers:
@@ -142,7 +143,9 @@ notifiers:
 ```
 
 ## smtp
-Sends one mail through `smtplib`. `to` takes one address or a comma-separated list. `use_tls: true`, the default,
+Sends one mail through `smtplib`, setting `Date` and `Message-ID` headers and logging a redacted warning on
+delivery errors. `to` takes one address, a comma-separated string, or a YAML list of addresses; empty values and
+CR/LF characters in `from` or `to` are refused. `use_tls: true`, the default,
 upgrades the connection with STARTTLS (port 587 is the default); `implicit_tls: true` is TLS from the first byte,
 for port 465. The server certificate is always validated. `username` and `password` are optional, and a login is
 attempted only when `username` is set. Only `password` is a reference key: `host`, `port` and the TLS flags are

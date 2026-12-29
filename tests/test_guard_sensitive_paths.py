@@ -74,7 +74,26 @@ def run(*paths: str, declared: int | None = None, payload: str | None = None) ->
         # the agent instruction files at the root are the rules a coding agent follows in this repository
         "AGENTS.md",
         "CLAUDE.md",
-        "tests/test_core.py",
+        "tests/conftest.py",
+        "tests/test_guard_sensitive_paths.py",
+        "tests/test_merge_guard_workflows.py",
+        "tests/test_ci_hardening.py",
+        "tests/test_ci_secret_scan.py",
+        "tests/test_container_files.py",
+        "tests/test_workflow_pins.py",
+        "tests/test_automerge_loop.py",
+        "tests/test_delete_merged_branch.py",
+        "tests/test_e2e_workflow.py",
+        "tests/test_estate_guard.py",
+        "tests/test_review_gate_plan.py",
+        "tests/test_review_gate_workflow.py",
+        "tests/test_review_signal.py",
+        "tests/test_review_state.py",
+        "tests/test_regressions.py",
+        "tests/test_smoke.py",
+        "tests/test_storage.py",
+        "tests/test_ui.py",
+        "tests/test_unlisted.py",
         # the workflows execute scripts/ on the default branch: the guard and the approval rule are policy
         "scripts/guard_sensitive_paths.py",
         "scripts/review_state.py",
@@ -134,6 +153,8 @@ def test_these_paths_need_a_human_merge(path: str):
         "AGENTS.md.bak",
         "CLAUDE.md.bak",
         "src/advisory_radar/tests_helper.py",
+        "tests/test_core.py",
+        "tests/inventory_fixtures.py",
         "docs/tests/notes.md",  # only a top-level tests/ tree is the suite that decides what ci accepts
         # the check-configuration names are whole filenames, not substrings or suffixes
         "docs/ruff.toml.md",
@@ -247,3 +268,11 @@ def test_the_policy_is_the_documented_one():
             assert f"`{name}`" in paragraph, f"{pattern} is guarded but `{name}` is not documented"
         for phrase in phrases:
             assert paragraph.count(phrase) == 1, f"{pattern} is guarded but the paragraph does not say {phrase!r} once"
+
+
+def test_ordinary_test_paths_match_merge_guard_policy():
+    import tomllib
+
+    policy = tomllib.loads((Path(__file__).resolve().parents[1] / ".github" / "merge-guard.toml").read_text())
+    expected = {path for path in policy["paths"]["ordinary"] if path.startswith("tests/")}
+    assert expected == guard.ORDINARY_TEST_PATHS
