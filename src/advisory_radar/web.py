@@ -2913,20 +2913,27 @@ def create_app(
         store = runtime.cfg.store()
         store_key = repr(store)
         token_fn = getattr(store, "version_token", None)
-        with state_cache_lock:
-            token = token_fn() if callable(token_fn) else None
-            if token is not None and state_cache and state_cache[0][0] == store_key and state_cache[0][1] == token:
-                return state_cache[0][2]
+        token = token_fn() if callable(token_fn) else None
+        if token is None:
             loaded = store.load()
-            if loaded is None:
+            with state_cache_lock:
                 state_cache.clear()
-                return core.new_state()
-            token_after = token_fn() if callable(token_fn) else None
-            if token is not None and token_after == token:
+            return loaded if loaded is not None else core.new_state()
+        with state_cache_lock:
+            if state_cache and state_cache[0][0] == store_key and state_cache[0][1] == token:
+                return state_cache[0][2]
+        loaded = store.load()
+        if loaded is None:
+            with state_cache_lock:
+                state_cache.clear()
+            return core.new_state()
+        token_after = token_fn() if callable(token_fn) else None
+        with state_cache_lock:
+            if token_after == token:
                 state_cache[:] = [(store_key, token, loaded)]
-            else:
+            elif state_cache and state_cache[0][0] == store_key and state_cache[0][1] == token:
                 state_cache.clear()
-            return loaded
+        return loaded
 
     probe_lock = threading.Lock()
     probe_view: list[tuple[float, dict | None, Exception | None]] = []
