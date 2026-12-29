@@ -24,8 +24,11 @@ Two ways in, both through the same code:
   page is never cached.
 - **A file in a directory.** Set `inventory.dir` (see [configuration](configuration.md#inventory))
   and write the JSON there from a scheduled job. At the start of each pass the newest `*.json` file
-  is read; it is imported when its content differs from the file the last pass handled, so an
-  unchanged file does not undo a later upload.
+  is read (`inventory.mode: latest`, the default); it is imported when its content differs from the
+  file the last pass handled, so an unchanged file does not undo a later upload. With
+  `inventory.mode: merge`, all non-hidden `*.json` files in `inventory.dir` are merged into one
+  inventory instead, failing closed if any file is invalid, unreadable, a symlink, non-regular, or
+  pushes the directory or raw totals past their limits.
 
 advisory-radar never runs a scanner, never opens a repository or a container image, and needs no
 Docker socket. Run the scanner where the code or the image is (in CI, or from cron on the build
@@ -174,11 +177,22 @@ A file that trips a fault the reader did not foresee is refused like any other, 
 the message names only the kind of error, never the content of the file, the previous inventory
 stays, and neither the pass nor the upload page fails.
 
-At most 1000 entries of the drop directory are examined. Dotfiles, files that do not end in
-`.json`, directories and links are ignored, and the chosen file is opened without following a link.
-A file that is refused or too large is logged once (not on every pass), the previous inventory
-stays, and the pass is not failed. A file that parses but cannot be stored is tried again on the
-next pass. A dry run does not look at the directory.
+At most 1000 entries of the drop directory are examined. In `latest` mode (the default), dotfiles,
+files that do not end in `.json`, directories and links are ignored, and the chosen file is opened
+without following a link. In `merge` mode, dotfiles and entries not ending in `.json` are ignored,
+every non-hidden `*.json` entry must be a regular file (symlinks and non-regular entries are
+refused), more than 1000 directory entries is refused, and raw totals across all merged files are
+each bounded by 20,000 for components/packages (skipped entries included), findings, and
+call-analysis groups (counted incrementally before deduplication; reading stops as soon as a limit
+is exceeded). A merged document keeps `complete` true only when every input file is complete (an
+SBOM); mixing in a scan sets `complete` to false, and `skipped` counts are summed across files. If
+any file in `merge` mode is corrupt, unreadable, a symlink, non-regular, or pushes a limit over its
+bound, the entire merge is refused and no partial inventory is written. If directory membership or
+file metadata changes while a merge is running, nothing is written and `inventory_drop` is left
+unchanged so the next pass retries with the complete directory. A file or merge that is refused or
+too large is logged once (not on every pass), the previous inventory stays, and the pass is not
+failed. A file or merge that parses but cannot be stored is tried again on the next pass. A dry
+run does not look at the directory.
 
 ## Where it is stored
 
