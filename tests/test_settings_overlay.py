@@ -1571,3 +1571,63 @@ def test_smtp_without_url_loads_unless_overlay_sets_url(tmp_path):
     assert "url" not in load_config(p, env, settings={"notifiers": [{**SMTP_YAML, "enabled": True}]}).notifiers[0]
     with pytest.raises(ConfigError, match=r"notifier 'mail' owns YAML credentials without a url"):
         load_config(p, env, settings={"notifiers": [{**SMTP_YAML, "url": "${O}"}]})
+
+
+def test_yaml_notifier_env_default_url_survives_notifiers_save(tmp_path):
+    import re
+
+    from fastapi.testclient import TestClient
+
+    from advisory_radar.settings import is_reference
+    from advisory_radar.web import create_app
+
+    default_url = "https://ntfy.example.net/hook"
+    raw_url = f"${{OPS_HOOK:-{default_url}}}"
+    assert not is_reference(raw_url)
+    path = write_config(
+        tmp_path,
+        {"sources": [], "notifiers": [{"id": "ops", "type": "ntfy", "url": raw_url, "topic": "advisories"}]},
+    )
+    token = "secret-token-0123456789abcdef"
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": token}
+    runtime = Runtime.build(path, env, clock=lambda: float(NOW))
+    runtime.cfg.store().save(core.new_state())
+    assert runtime.cfg.notifiers[0]["url"] == default_url
+    sent: list[tuple[str, str]] = []
+
+    def http(method, url, headers, body):
+        sent.append((url, json.loads(body)["topic"]))
+        return 200, {}, b""
+
+    sample = {"title": "t", "body": "b", "tag": "warning"}
+    assert runtime.notifiers[0].send(sample, http) == 200
+    assert sent == [(default_url, "advisories")]
+    app = create_app(runtime, env, clock=lambda: float(NOW), http=http, resolve=lambda host: ["93.184.216.34"])
+    client = TestClient(app)
+    login = client.post("/login", data={"token": token}, follow_redirects=False)
+    assert login.status_code == 303
+    client.cookies.set("advisory_radar_session", login.cookies.get("advisory_radar_session"))
+    page = client.get("/config").text
+    csrf = re.search(r'name="csrf" value="([0-9a-f]{64})"', page)
+    fp = re.search(r"name='fingerprint' value='([0-9a-f]{64})'", page)
+    rev = re.search(r"name='revision' value='(\d+)'", page)
+    assert csrf and fp and rev
+    resp = client.post(
+        "/config/notifiers",
+        data={
+            "csrf": csrf.group(1),
+            "fingerprint": fp.group(1),
+            "revision": rev.group(1),
+            "enabled:ops": "1",
+            "field:ops:topic": "alerts",
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
+    saved = load_settings(settings_path(runtime.cfg.state_path))
+    assert "url" not in saved["notifiers"][0]
+    assert default_url not in json.dumps(saved)
+    assert runtime.cfg.notifiers[0]["url"] == default_url
+    assert runtime.cfg.notifiers[0]["topic"] == "alerts"
+    assert runtime.notifiers[0].send(sample, http) == 200
+    assert sent == [(default_url, "advisories"), (default_url, "alerts")]

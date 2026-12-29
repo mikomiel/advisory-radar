@@ -1,7 +1,8 @@
 """Configuration: one YAML file plus environment expansion, validated into dataclasses.
 
 Secrets are never written to the config file: a string ``${NAME}`` is replaced
-from the process environment, and a ``${NAME_FILE}`` reference reads the secret from
+from the process environment, ``${NAME:-default}`` falls back to ``default`` when
+``NAME`` is unset or empty, and a ``${NAME_FILE}`` reference reads the secret from
 the file the ``NAME_FILE`` environment variable names (Docker/Podman secrets
 pattern). Unknown keys are refused, so a typo fails at startup instead of silently
 doing nothing.
@@ -29,7 +30,7 @@ from .routing import MATCH_KEYS, SEVERITY_TAGS
 from .storage import Store, store_for
 from .watchlist import WATCHLIST_NAME
 
-_ENV_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?:_FILE)?\}")
+_ENV_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?::-([^}]*))?\}")
 #: Virtual ``source_id`` carried by built-in Adobe Commerce bulletins; permanently reserved for feed sources.
 ADOBE_SOURCE_ID = "adobe-commerce"
 
@@ -137,7 +138,19 @@ def _expand(value: object, env: dict[str, str], resolved: list[str] | None = Non
 
         def replace(match: re.Match[str]) -> str:
             name = match.group(1)
-            file_mode = match.group(0).endswith("_FILE}")
+            default = match.group(2)
+            if default is not None:
+                if "${" in default:
+                    raise ConfigError(f"${{{name}:-...}}: nested ${{...}} references are not supported")
+                if name.endswith("_FILE"):
+                    raise ConfigError(f"${{{name}:-...}}: _FILE references do not support defaults")
+                value_from_env = env.get(name, "")
+                if value_from_env != "":
+                    if resolved is not None:
+                        resolved.append(value_from_env)
+                    return value_from_env
+                return default
+            file_mode = name.endswith("_FILE")
             if file_mode:
                 # ``name`` already ends in ``_FILE`` (the group is greedy), so the reference is named as written.
                 try:
@@ -435,7 +448,7 @@ def _reference_names(value: object) -> set[str]:
     inside one, so a shape the scanner skipped would still supply the value an id borrows.
     """
     if isinstance(value, str):
-        return {_base_name(name) for name in _ENV_RE.findall(value)}
+        return {_base_name(match.group(1)) for match in _ENV_RE.finditer(value)}
     if isinstance(value, list):
         return set().union(*(_reference_names(item) for item in value)) if value else set()
     if isinstance(value, dict):
@@ -552,14 +565,20 @@ def _url_secret_names(value: object) -> set[str]:
     _, separator, rest = value.partition("://")
     if not separator or not rest:
         return _reference_names(value)
-    # The authority ends at the first of the three separators that can follow it: a URL may carry its query
-    # straight after the host, with no path at all (``https://feeds.example.net?token=…``).
-    ends = [index for index in (rest.find("/"), rest.find("?"), rest.find("#")) if index >= 0]
+    # Mask ${...} spans before splitting so delimiters inside a default cannot shift the authority or userinfo cut.
+    masked = _ENV_RE.sub(lambda m: "x" * (m.end() - m.start()), rest)
+    ends = [index for index in (masked.find("/"), masked.find("?"), masked.find("#")) if index >= 0]
     cut = min(ends) if ends else len(rest)
+    masked_authority = masked[:cut]
     authority, tail = rest[:cut], rest[cut:]
     names = _reference_names(tail)
-    if "@" in authority:
-        names |= _reference_names(authority.split("@", 1)[0])
+    at = masked_authority.rfind("@")
+    if at >= 0:
+        names |= _reference_names(authority[:at])
+    for match in _ENV_RE.finditer(authority):
+        default = match.group(2)
+        if default and any(ch in default for ch in "@/?#"):
+            names.add(match.group(1))
     return names
 
 
@@ -1052,7 +1071,7 @@ def config_from_document(
         for key in ("sources", "notifiers")
     }
     document.update(enabled)
-    secret_names = tuple(sorted(set(_ENV_RE.findall(yaml.safe_dump(document)))))
+    secret_names = tuple(sorted({match.group(1) for match in _ENV_RE.finditer(yaml.safe_dump(document))}))
     resolved: list[str] = []
     document = _expand(document, env, resolved, lenient=lenient)
     document.pop("secret_names_source", None)
