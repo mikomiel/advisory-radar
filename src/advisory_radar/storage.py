@@ -120,12 +120,18 @@ def _store_unavailable(path: Path, exc: BaseException) -> StoreUnavailable:
     return StoreUnavailable(f"the state store at {path} is unavailable: {exc}")
 
 
-def _stat_token(path: Path) -> tuple[int, int, int, int, int, int, int, int] | None:
+_StatToken = tuple[int, int, int, int, int, int, int, int]
+
+
+def _stat_fields(st: os.stat_result) -> _StatToken:
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
+def _stat_token(path: Path) -> _StatToken | None:
     try:
-        st = os.stat(path)
+        return _stat_fields(os.stat(path))
     except OSError:
         return None
-    return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
 
 
 class Store(Protocol):
@@ -157,7 +163,7 @@ class JsonStore:
         # A path identifies the store and carries no credential; a message can quote it.
         return f"JsonStore({str(self._path)!r})"
 
-    def version_token(self) -> tuple[int, int, int, int] | None:
+    def version_token(self) -> _StatToken | None:
         return _stat_token(self._path)
 
     def load(self) -> dict | None:
@@ -269,7 +275,7 @@ class SqliteStore:
     def __repr__(self) -> str:
         return f"SqliteStore({str(self._path)!r})"
 
-    def version_token(self) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int] | None] | None:
+    def version_token(self) -> tuple[_StatToken, _StatToken | None] | None:
         main = _stat_token(self._path)
         if main is None:
             return None
@@ -280,7 +286,7 @@ class SqliteStore:
             return (main, None)
         except OSError:
             return None
-        return (main, (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size))
+        return (main, _stat_fields(st))
 
     def load(self) -> dict | None:
         connection = None

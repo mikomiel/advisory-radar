@@ -449,7 +449,7 @@ def test_a_filesystem_failure_reading_the_store_is_a_store_error(tmp_path, monke
     """
     path = tmp_path / "state.db"
     storage.SqliteStore(path).save(DOCUMENT)
-    os.chmod(path, 0o644)
+    os.chmod(path, 0o400)
     opened: list[sqlite3.Connection] = []
     real_connect = sqlite3.connect
 
@@ -1037,7 +1037,7 @@ def test_json_store_version_token_tracks_file_stat(tmp_path, monkeypatch):
     first = store.version_token()
     assert first == (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     assert store.version_token() == first
-    os.chmod(path, 0o640)
+    os.chmod(path, 0o400)
     chmod_token = store.version_token()
     assert chmod_token is not None and chmod_token != first
     store.save({**DOCUMENT, "pending": []})
@@ -1074,6 +1074,11 @@ def test_sqlite_store_version_token_tracks_wal_without_connecting(tmp_path, monk
         after = store.version_token()
         assert after is not None and after != before
         assert after[1] is not None
+        wal_path = path.with_name(path.name + "-wal")
+        os.chmod(wal_path, 0o400)
+        wal_chmod = store.version_token()
+        assert wal_chmod is not None and wal_chmod != after
+        os.chmod(wal_path, 0o600)
     finally:
         reader.close()
 
