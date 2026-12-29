@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: mikomiel/merge-guard/actions/release-verify@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
+      - uses: mikomiel/merge-guard/actions/release-verify@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
 
   image:
     needs: verify
@@ -36,7 +36,7 @@ jobs:
       id-token: write      # sign the provenance attestation
       attestations: write  # publish it to the repository
     steps:
-      - uses: mikomiel/merge-guard/actions/release-image@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
+      - uses: mikomiel/merge-guard/actions/release-image@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
         with:
           image: ghcr.io/mikomiel/advisory-radar
 
@@ -47,6 +47,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-finalize@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
+      - uses: mikomiel/merge-guard/actions/release-finalize@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
         with:
           files: "false"
