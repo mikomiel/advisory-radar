@@ -23,6 +23,8 @@ from .config import (
     MIN_SECRET_LENGTH,
     Config,
     ConfigError,
+    _expand,
+    _int_option,
     env_secret,
     forwarded_allow_ips,
     load_config,
@@ -138,19 +140,14 @@ def _list_sources() -> int:
     return 0
 
 
-def _web_port(config_path: Path) -> int:
-    """The port the web UI binds, read from the YAML file and nothing else.
+def _web_port(config_path: Path, env: Mapping[str, str] | None = None) -> int:
+    """The port the web UI binds, expanding ``${NAME}``, ``${NAME:-default}``, and ``${NAME_FILE}`` on ``web.port``.
 
-    The probe needs this one number, so it takes nothing more from the configuration: no ``${NAME}`` is expanded,
-    no ``*_FILE`` file is opened, the settings overlay is not merged and no other key is validated. The service
-    does all of that when it starts, and a probe that repeated it would report a running service as unhealthy for
-    a setting the probe never uses. Two facts keep this complete: the overlay cannot carry ``web`` (``web.host``
-    and ``web.port`` are bound when the process starts), and a port written as a ``${NAME}`` expands to a string,
-    which the validator refuses, so there is none to expand. The rule for the value is ``config_from_document``'s;
-    ``tests/test_healthcheck.py`` holds the two together.
-
+    No overlay is merged and no other key is validated. Shares :func:`_int_option` with ``config_from_document``.
     Raises ``ConfigError``, with a message of one line, when the file cannot be read or holds no usable port.
     """
+    import os
+
     try:
         document = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
@@ -162,12 +159,12 @@ def _web_port(config_path: Path) -> int:
     if not isinstance(web, dict):
         raise ConfigError("web must be a mapping")
     port = web.get("port", DEFAULT_WEB_PORT)
-    if not (isinstance(port, int) and 1 <= port <= 65535):
-        raise ConfigError("web.port must be an integer in 1..65535")
-    return int(port)
+    if isinstance(port, str):
+        port = _expand(port, os.environ if env is None else env)
+    return _int_option(port, "web.port", 1, 65535)
 
 
-def _healthcheck(config_path: Path) -> int:
+def _healthcheck(config_path: Path, env: Mapping[str, str] | None = None) -> int:
     """The container probe: ask this instance's own web UI for ``/healthz`` on the loopback address.
 
     The image, the compose file and the quadlet all run this one command, so the probe has no shell, quoting or
@@ -179,7 +176,7 @@ def _healthcheck(config_path: Path) -> int:
     the health output.
     """
     try:
-        port = _web_port(config_path)
+        port = _web_port(config_path, env)
     except ConfigError as exc:
         LOG.error("healthcheck: config: %s", exc)
         return 1
@@ -474,10 +471,9 @@ def main(
     if args.command == "sources" and args.sources_command == "list":
         return _list_sources()
     if args.command == "healthcheck":
-        # A probe needs the web port and nothing else: no source or notifier is built, no environment variable or
-        # secret file is read, no state is read and no lock is taken, so it can neither disturb a running pass nor
-        # be blocked by one.
-        return _healthcheck(args.config)
+        # A probe needs the web port only: no source or notifier is built, only web.port's env/file reference is
+        # read, no state is read and no lock is taken, so it can neither disturb a running pass nor be blocked.
+        return _healthcheck(args.config, environment)
     if args.command == "migrate":
         try:
             cfg = load_config(args.config, environment, lenient=True)

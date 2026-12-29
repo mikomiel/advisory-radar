@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
 
 LOG = logging.getLogger("advisory_radar")
@@ -303,6 +304,53 @@ def _read_within(response, limit: int, deadline: float) -> bytes:
     return b"".join(chunks)
 
 
+class _GzipError(Exception):
+    """A response claiming ``Content-Encoding: gzip`` was corrupt or truncated."""
+
+
+def _is_gzip(headers: Mapping[str, str]) -> bool:
+    tokens = [token.strip().lower() for token in header(headers, "Content-Encoding").split(",") if token.strip()]
+    return tokens == ["gzip"]
+
+
+def _read_gzip_within(response, limit: int, deadline: float) -> bytes:
+    """Read and stream-decompress a gzip body, capping decompressed output at ``limit`` bytes."""
+    chunks: list[bytes] = []
+    remaining = limit
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    saw_bytes = False
+    while remaining > 0:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("the response body did not finish before the deadline")
+        chunk = response.read1(_READ_CHUNK)
+        if not chunk:
+            break
+        saw_bytes = True
+        pending = chunk
+        while pending and remaining > 0:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("the response body did not finish before the deadline")
+            if decompressor.eof:
+                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                piece = decompressor.decompress(pending, remaining)
+            except zlib.error:
+                raise _GzipError("corrupt gzip response") from None
+            if piece:
+                chunks.append(piece)
+                remaining -= len(piece)
+            pending = decompressor.unused_data if decompressor.eof else decompressor.unconsumed_tail
+    if remaining > 0 and saw_bytes and not decompressor.eof:
+        raise _GzipError("corrupt gzip response")
+    return b"".join(chunks)
+
+
+def _read_body(response, headers: Mapping[str, str], limit: int, deadline: float) -> bytes:
+    if _is_gzip(headers):
+        return _read_gzip_within(response, limit, deadline)
+    return _read_within(response, limit, deadline)
+
+
 def _safe_origin(url: str) -> str:
     """Return ``scheme://host[:port]`` without userinfo, path, query or fragment."""
     try:
@@ -331,6 +379,8 @@ def _transport_failure_reason(exc: BaseException) -> str:
         return "timed out"
     if isinstance(cause, ConnectionRefusedError):
         return "connection refused"
+    if isinstance(cause, _GzipError):
+        return "corrupt gzip response"
     if isinstance(cause, http.client.HTTPException):
         return "malformed HTTP response"
     return "network error"
@@ -361,29 +411,31 @@ def urllib_http(
     try:
         # Built inside the guard: a malformed URL raises a ValueError whose text carries the URL, and a URL
         # can carry a token.
-        request = _Request(
-            url, data=body, headers={"User-Agent": USER_AGENT, **headers}, method=method, deadline=deadline
-        )
+        request_headers = {"User-Agent": USER_AGENT, **headers}
+        if not any(key.lower() == "accept-encoding" for key in headers):
+            request_headers["Accept-Encoding"] = "gzip"
+        request = _Request(url, data=body, headers=request_headers, method=method, deadline=deadline)
         with _OPENER.open(request, timeout=timeout) as response:
             status, response_headers = response.status, dict(response.headers)
             try:
-                payload = _read_within(response, MAX_RESPONSE_BYTES + 1, deadline)
-            except (OSError, http.client.HTTPException):
-                # A body that outlasts the deadline, or ends in a reset, is a network error like any other
-                # (``TimeoutError`` is an ``OSError``) for a GET: no partial body is returned, because a truncated
-                # document is not the document. Any other method is read for its status alone, and the receiver
-                # has answered: dropping its 200 would make the caller send the same message again.
+                payload = _read_body(response, response_headers, MAX_RESPONSE_BYTES + 1, deadline)
+            except (OSError, http.client.HTTPException, _GzipError):
+                # A body that outlasts the deadline, ends in a reset, or carries corrupt gzip is a network error
+                # like any other (``TimeoutError`` is an ``OSError``) for a GET: no partial body is returned,
+                # because a truncated document is not the document. Any other method is read for its status alone,
+                # and the receiver has answered: dropping its 200 would make the caller send the same message again.
                 if method.upper() == "GET":
                     raise
                 payload = b""
             return status, response_headers, payload
     except urllib.error.HTTPError as exc:
+        response_headers = dict(exc.headers or {})
         try:
-            payload = _read_within(exc, MAX_RESPONSE_BYTES + 1, deadline)
-        except (OSError, http.client.HTTPException):
+            payload = _read_body(exc, response_headers, MAX_RESPONSE_BYTES + 1, deadline)
+        except (OSError, http.client.HTTPException, _GzipError):
             payload = b""  # the refusal's status is still the answer; only its body was lost
-        return exc.code, dict(exc.headers or {}), payload
-    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+        return exc.code, response_headers, payload
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException, _GzipError) as exc:
         # The exception text and URL path/query/userinfo may carry a token: log only the origin and a fixed label.
         LOG.warning("http: %s %s failed: %s", log_safe(method), _safe_origin(url), _transport_failure_reason(exc))
         return 0, {}, b""

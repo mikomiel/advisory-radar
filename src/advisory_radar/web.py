@@ -22,7 +22,9 @@ import re
 import threading
 import time
 import urllib.parse
+import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import Message
@@ -41,6 +43,7 @@ from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS, NotifierSpec, SourceSpec
 from .config import (
     DEFAULT_THRESHOLDS,
     MIN_SECRET_LENGTH,
+    NOTIFIER_SECRET_KEYS,
     THRESHOLD_KEYS,
     Config,
     ConfigError,
@@ -50,7 +53,7 @@ from .config import (
     load_document,
     secret_values,
 )
-from .http import Http, json_text, log_safe, private_destination, resolve_host, urllib_http
+from .http import Http, RedactFilter, json_text, log_safe, private_destination, resolve_host, urllib_http
 from .notifiers import delivery_test_entry
 from .plugins import Notifier
 from .runtime import Runtime
@@ -1787,9 +1790,8 @@ def notifier_form_keys(spec: NotifierSpec) -> tuple[str, ...]:
 
 #: The one credential-bearing key a configured notifier's row edits, as an environment reference: ``secret`` signs
 #: a generic webhook's requests, and a value that is not a whole ``${NAME}``/``${NAME_FILE}`` reference is refused
-#: when the overlay is saved. It is the only one because the overlay merge carries the YAML's ``secret`` over by
-#: id, so an empty field cannot strip a credential the file owns; ``url``, ``password``, ``token`` and ``key`` have
-#: no such carry-over, so they are collected only when a notifier is added, never re-submitted by a row.
+#: when the overlay is saved. The merge carries ``headers`` and YAML-owned credential keys (``url``, ``secret``,
+#: ``password``, ``token``, ``key``) over by ``(id, type)``; the others remain add-only.
 NOTIFIER_REFERENCE_KEYS = ("secret",)
 
 
@@ -2740,11 +2742,11 @@ def create_app(
     constructs the app from an already-loaded config. ``http`` is the transport a source probe uses; it is
     injectable so a test can answer without a network.
     """
-    if not isinstance(runtime, Runtime):
+    bare_config = not isinstance(runtime, Runtime)
+    if bare_config:
         # The environment is kept: a bare Config's document is already expanded, but a form value the operator
         # types into it still has to resolve against the same environment the configuration did.
         runtime = Runtime.from_config(runtime, environment=dict(env))
-    app = FastAPI(title="advisory-radar", docs_url=None, redoc_url=None)
     # Both process secrets are resolved here, once: a ``_FILE`` form is read at startup, and the login compare and
     # the webhook intake close over these values instead of re-reading the environment on every request. A
     # rotation therefore takes a restart, as it already did for the cookie the token signs.
@@ -2757,6 +2759,29 @@ def create_app(
             "(or ADVISORY_RADAR_AUTH_TOKEN_FILE, naming a file that holds it)"
         )
     webhook_secret = env_secret(env, "ADVISORY_RADAR_WEBHOOK_SECRET", minimum=MIN_SECRET_LENGTH)
+    process_secrets = [value for value in (token, webhook_secret) if value]
+    created_redactor: RedactFilter | None = None
+    if runtime._redactor is None:
+        created_redactor = pipeline.attach_redaction(process_secrets)
+        runtime._redactor = created_redactor
+    else:
+        runtime._redactor.add(process_secrets)
+    if bare_config and created_redactor is not None:
+
+        @asynccontextmanager
+        async def _lifespan(_app: FastAPI):
+            if created_redactor not in pipeline.LOG.filters:
+                pipeline.LOG.addFilter(created_redactor)
+            try:
+                yield
+            finally:
+                pipeline.LOG.removeFilter(created_redactor)
+
+        app = FastAPI(title="advisory-radar", docs_url=None, redoc_url=None, lifespan=_lifespan)
+        weakref.finalize(app, pipeline.LOG.removeFilter, created_redactor)
+        app.state.detach_redaction = lambda: pipeline.LOG.removeFilter(created_redactor)
+    else:
+        app = FastAPI(title="advisory-radar", docs_url=None, redoc_url=None)
     auth = Auth(token)
 
     def webhook_source_ids() -> set[str]:
@@ -4050,6 +4075,8 @@ def create_app(
             for entry in entries or []:
                 if isinstance(entry, dict) and isinstance(entry.get("id"), str):
                     ids.add(effective_id(entry))
+        # Built-in Adobe Commerce bulletins permanently own ADOBE_SOURCE_ID; queued ones keep it across reloads.
+        ids.add(core.ADOBE_SOURCE_ID)
         return ids
 
     def new_source_from_form(form: dict[str, list[str]]) -> tuple[dict | None, str]:
@@ -5151,6 +5178,9 @@ def create_app(
             # headers stay in the YAML (the overlay may not store a mapping that can carry a credential) and
             # are carried over by id when the overlay is merged.
             updated.pop("headers", None)
+            for key in NOTIFIER_SECRET_KEYS:
+                if key in updated and not (isinstance(updated[key], str) and is_reference(updated[key])):
+                    updated.pop(key, None)
             updated["enabled"] = f"enabled:{identifier}" in form
             spec = notifier_spec(entry)
             if spec is not None:
@@ -5175,9 +5205,28 @@ def create_app(
                         # An empty field stores no key: the merge carries a YAML secret over by id, so this form
                         # cannot strip a credential the file owns, exactly as it cannot delete a YAML header.
                         updated.pop(key, None)
-                missing = [key for key in spec.required if key not in updated] if updated["enabled"] else []
+                missing = [k for k in spec.required if k not in updated and not (k in spec.secret_keys and k in entry)]
+                missing = missing if updated["enabled"] else []
                 if missing:
                     return refuse_notifier(request, form, f"{identifier} ({spec.kind}) needs {', '.join(missing)}.")
+                if spec.kind == "ntfy":
+                    has_token, has_username, has_password = (
+                        updated.get(key) is not None
+                        and (bool(updated[key].strip()) if isinstance(updated[key], str) else True)
+                        for key in ("token", "username", "password")
+                    )
+                    if has_token and (has_username or has_password):
+                        return refuse_notifier(
+                            request,
+                            form,
+                            f"{identifier} (ntfy): configure either token or username/password, not both.",
+                        )
+                    if has_username != has_password:
+                        return refuse_notifier(
+                            request,
+                            form,
+                            f"{identifier} (ntfy): username and password must both be set.",
+                        )
             entries.append(updated)
         new, problem = new_notifier_from_form(form)
         if problem:
@@ -5369,9 +5418,10 @@ def create_app(
         defaults = defaults if isinstance(defaults, list) else []
         added_ids = added_source_ids(dict(saved_document["settings"]))
         # Compared as the loader will see them: routing matches expanded values, and so does the warning.
+        # Built-in Adobe Commerce bulletins permanently own ADOBE_SOURCE_ID, so routes stay recognised across reloads.
         configured_source_ids = {
             effective_id(entry) for entry in sources if isinstance(entry, dict) and isinstance(entry.get("id"), str)
-        }
+        } | {core.ADOBE_SOURCE_ID}
         route_warnings = []
         for index, route in enumerate(routes, start=1):
             match = route.get("match") if isinstance(route, dict) else None
@@ -5620,7 +5670,8 @@ def create_app(
             "references are set when the notifier is added, so to point one elsewhere add a new notifier and "
             "disable the old one, or edit the YAML. An smtp notifier whose password the YAML holds keeps its "
             "host, port and TLS flags from the YAML too, so a saved edit cannot send that password "
-            "elsewhere.</p>"
+            "elsewhere. Any notifier whose YAML entry holds a credential alongside its <code>url</code> keeps "
+            "that <code>url</code> from the YAML, and literal YAML secrets stay in the YAML.</p>"
             f"{notifier_catalogue_table()}"
             f'<form method="post" action="/config/notifiers">{csrf}{form_state}'
             f"{notifier_form_entries(notifiers, running, draft_notifiers)}"
@@ -6628,11 +6679,13 @@ def create_app(
             webhook_item_from_payload,
         )
 
-        if not webhook_secret or source_id not in webhook_source_ids():
+        if not webhook_secret:
             return JSONResponse({"error": "webhook ingestion is not configured"}, status_code=404)
         provided = request.headers.get("authorization", "")
         if not hmac.compare_digest(provided.encode(), f"Bearer {webhook_secret}".encode()):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if source_id not in webhook_source_ids():
+            return JSONResponse({"error": "webhook ingestion is not configured"}, status_code=404)
         try:
             body = await _body(request, WEBHOOK_BODY_LIMIT)
         except BodyTooLarge:

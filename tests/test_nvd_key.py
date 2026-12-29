@@ -7,18 +7,28 @@ would be rejected), and the anonymous pace still applies so an installation with
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+
+import pytest
 
 from advisory_radar import core
 from advisory_radar.config import load_config
 
 
-def intel_with(headers: list[dict[str, str]], slept: list[float], *, key: str) -> core.Intel:
+def intel_with(
+    headers: list[dict[str, str]],
+    slept: list[float],
+    *,
+    key: str,
+    monotonic: Callable[[], float] | None = None,
+) -> core.Intel:
     def http(method, url, header_map, body):
         headers.append(dict(header_map))
         return 404, {}, b""  # NVD has no record for this CVE: a complete answer, and it short-circuits parsing
 
-    return core.Intel(http, {}, lambda: 0.0, slept.append, nvd_key=key)
+    clock = (lambda: 0.0) if monotonic is None else monotonic
+    return core.Intel(http, {}, lambda: 0.0, slept.append, nvd_key=key, monotonic=clock)
 
 
 def test_a_key_is_sent_with_the_nvd_request_and_shortens_the_pace():
@@ -38,6 +48,28 @@ def test_without_a_key_no_header_is_sent_and_the_anonymous_pace_applies():
     assert intel._nvd("CVE-2026-1234") == (True, None, False)
     assert "apiKey" not in headers[0]
     assert slept == [core.NVD_PACE_SECONDS]
+
+
+@pytest.mark.parametrize(
+    ("key", "pace"),
+    [("nvd-key", core.NVD_KEY_PACE_SECONDS), ("", core.NVD_PACE_SECONDS)],
+    ids=["with_key", "without_key"],
+)
+def test_nvd_wait_subtracts_elapsed_monotonic_time(key: str, pace: float):
+    headers: list[dict[str, str]] = []
+    slept: list[float] = []
+    now = 10.0
+    intel = intel_with(headers, slept, key=key, monotonic=lambda: now)
+
+    now += pace / 2
+    assert intel._nvd("CVE-2026-1234") == (True, None, False)
+    assert slept == [pytest.approx(pace / 2)]
+
+    slept.clear()
+    now += pace + 0.1
+    assert intel._nvd("CVE-2026-1235") == (True, None, False)
+    assert slept == []
+    assert ("apiKey" in headers[0]) is bool(key)
 
 
 def test_the_key_is_read_from_the_environment_and_redacted_like_any_credential(tmp_path: Path):

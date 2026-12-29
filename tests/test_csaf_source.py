@@ -473,7 +473,7 @@ def test_a_cursor_stored_before_fractions_were_kept_still_loads():
     read(make_source(), provider, state)
     digest = state["csaf"]["vendor"]["dir"]
     stored = {"csaf": {"vendor": {"dir": digest, "release": CLOCK - 200, "at": [path_of(2)]}}}
-    assert state == stored
+    assert state == {"csaf": {"vendor": {**stored["csaf"]["vendor"], "caught_up": True}}}
     provider.publish(3, 100)
     window = read(make_source(), provider, json.loads(json.dumps(stored)))
     assert provider.documents_read() == [path_of(3)], "what the old cursor passed is not read again"
@@ -939,3 +939,190 @@ def test_an_old_advisory_the_provider_writes_again_is_history_and_a_revision_of_
     (entry,) = notifier.sent[1:]
     assert "CVE-2026-3333" in f"{entry['title']}\n{entry['body']}"
     assert state_of(tmp_path)["seen"]["CVE-2026-3333"]["outcome"] == "delivered"
+
+
+# --------------------------------------------------------------------------
+# Conditional GET for changes.csv
+
+
+class ConditionalProvider(Provider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.etag = '"v1"'
+        self.last_modified = "Thu, 01 Jan 2026 00:00:00 GMT"
+        self.index_headers: list[dict[str, str]] = []
+        self.force_304 = False
+
+    def __call__(self, method, url, headers, payload):
+        if url == self.base + "changes.csv":
+            self.index_headers.append(dict(headers))
+            if self.force_304:
+                return 304, {}, b"not-csv"
+            if (self.etag and headers.get("If-None-Match") == self.etag) or (
+                self.last_modified and headers.get("If-Modified-Since") == self.last_modified
+            ):
+                return 304, {}, b"not-csv"
+            status, response_headers, body_bytes = super().__call__(method, url, headers, payload)
+            if status == 200:
+                if self.etag:
+                    response_headers["ETag"] = self.etag
+                if self.last_modified:
+                    response_headers["Last-Modified"] = self.last_modified
+            return status, response_headers, body_bytes
+        return super().__call__(method, url, headers, payload)
+
+
+def test_changes_csv_conditional_get_persists_strong_etag_and_skips_parse_on_304(monkeypatch):
+    provider, source, state = ConditionalProvider(), make_source(), {}
+    provider.publish(1, 300)
+    provider.publish(2, 200)
+    break_title(provider, 2)
+    monkeypatch.setattr(csaf, "MAX_ATTEMPTS", 1)
+
+    first = read(source, provider, state)
+    assert guids(first) == [guid_of(1)]
+    record = state["csaf"]["vendor"]
+    assert record["caught_up"] is True
+    assert record["etag"] == '"v1"'
+    assert "last_modified" not in record
+    assert "If-None-Match" not in provider.index_headers[-1]
+    assert "If-Modified-Since" not in provider.index_headers[-1]
+
+    def fail_parse(*args, **kwargs):
+        raise AssertionError("csaf.parse_index must not be called on 304")
+
+    monkeypatch.setattr(csaf, "parse_index", fail_parse)
+    second = read(source, provider, state)
+    assert provider.index_headers[-1]["If-None-Match"] == '"v1"'
+    assert "If-Modified-Since" not in provider.index_headers[-1]
+    assert provider.documents_read() == []
+    assert second.items == ()
+    assert second.problems == first.problems
+    assert state["csaf"]["vendor"] == record
+
+    monkeypatch.undo()
+    provider.etag = ""
+    third = read(source, provider, state)
+    assert third.items == ()
+    assert "etag" not in state["csaf"]["vendor"]
+    assert "last_modified" not in state["csaf"]["vendor"]
+    assert state["csaf"]["vendor"]["caught_up"] is True
+
+
+@pytest.mark.parametrize("bad_etag", ["", 'W/"v1"', 'w/"v1"', "   "])
+def test_changes_csv_ignores_weak_or_missing_etag_and_last_modified(bad_etag):
+    provider, source, state = ConditionalProvider(), make_source(), {}
+    provider.publish(1, 300)
+    provider.etag = bad_etag
+    read(source, provider, state)
+    assert "etag" not in state["csaf"]["vendor"]
+    assert "last_modified" not in state["csaf"]["vendor"]
+
+    # Legacy stored last_modified or weak etag sends no conditional headers and is dropped on commit.
+    state["csaf"]["vendor"]["last_modified"] = provider.last_modified
+    if bad_etag:
+        state["csaf"]["vendor"]["etag"] = bad_etag
+    read(source, provider, state)
+    assert "If-None-Match" not in provider.index_headers[-1]
+    assert "If-Modified-Since" not in provider.index_headers[-1]
+    assert "etag" not in state["csaf"]["vendor"]
+    assert "last_modified" not in state["csaf"]["vendor"]
+
+    # A 200 carrying only Last-Modified or a weak ETag clears a previously stored strong ETag.
+    provider.etag = '"strong"'
+    read(source, provider, state)
+    assert state["csaf"]["vendor"]["etag"] == '"strong"'
+    provider.etag = bad_etag
+    read(source, provider, state)
+    assert provider.index_headers[-1]["If-None-Match"] == '"strong"'
+    assert "If-Modified-Since" not in provider.index_headers[-1]
+    assert "etag" not in state["csaf"]["vendor"]
+    assert "last_modified" not in state["csaf"]["vendor"]
+
+
+def test_changes_csv_omits_conditional_headers_while_catching_up_or_retrying(monkeypatch):
+    monkeypatch.setattr(csaf, "MAX_DOCUMENTS", 1)
+    provider, source, state = ConditionalProvider(), make_source(), {}
+    provider.publish(1, 300)
+    provider.publish(2, 200)
+
+    read(source, provider, state)
+    assert provider.documents_read() == [path_of(1)]
+    assert state["csaf"]["vendor"]["caught_up"] is False
+    assert state["csaf"]["vendor"]["etag"] == '"v1"'
+
+    read(source, provider, state)
+    assert "If-None-Match" not in provider.index_headers[-1]
+    assert "If-Modified-Since" not in provider.index_headers[-1]
+    assert provider.documents_read() == [path_of(2)]
+    assert state["csaf"]["vendor"]["caught_up"] is True
+
+    read(source, provider, state)
+    assert provider.index_headers[-1]["If-None-Match"] == '"v1"'
+    assert "If-Modified-Since" not in provider.index_headers[-1]
+
+    provider.etag = '"v2"'
+    provider.publish(3, 100)
+    break_title(provider, 3)
+    read(source, provider, state)
+    assert state["csaf"]["vendor"]["caught_up"] is False
+    assert "retry" in state["csaf"]["vendor"]
+
+    read(source, provider, state)
+    assert "If-None-Match" not in provider.index_headers[-1]
+    assert "If-Modified-Since" not in provider.index_headers[-1]
+
+    # Even if caught_up is tampered to True alongside retry, conditional headers stay omitted.
+    state["csaf"]["vendor"]["caught_up"] = True
+    read(source, provider, state)
+    assert "If-None-Match" not in provider.index_headers[-1]
+    assert "If-Modified-Since" not in provider.index_headers[-1]
+
+
+def test_unsolicited_304_without_conditional_headers_fails():
+    provider, source = ConditionalProvider(), make_source()
+    provider.force_304 = True
+    state: dict = {}
+    with pytest.raises(csaf.CsafError, match="HTTP 304"):
+        source.fetch(provider, state)
+    source.commit(state)
+    assert state == {}
+
+    # Caught up with cursor, but no stored strong ETag -> no conditional headers sent -> 304 is an error.
+    provider.force_304 = False
+    provider.etag = ""
+    provider.publish(1, 300)
+    read(source, provider, state)
+    assert state["csaf"]["vendor"]["caught_up"] is True
+    before = json.loads(json.dumps(state))
+    provider.force_304 = True
+    with pytest.raises(csaf.CsafError, match="HTTP 304"):
+        source.fetch(provider, state)
+    source.commit(state)
+    assert state == before
+
+    # Legacy state without caught_up -> no conditional headers sent -> 304 is an error.
+    provider.force_304 = False
+    provider.etag = '"v1"'
+    read(source, provider, state)
+    del state["csaf"]["vendor"]["caught_up"]
+    provider.force_304 = True
+    with pytest.raises(csaf.CsafError, match="HTTP 304"):
+        source.fetch(provider, state)
+    assert "If-None-Match" not in provider.index_headers[-1]
+
+
+def test_changes_csv_given_up_problem_expires_during_304(monkeypatch):
+    now = [float(CLOCK)]
+    provider, state = ConditionalProvider(), {}
+    source = CsafSource("vendor", BASE, clock=lambda: now[0])
+    provider.publish(1, 300)
+    break_title(provider, 1)
+    monkeypatch.setattr(csaf, "MAX_ATTEMPTS", 1)
+    assert "given up" in read(source, provider, state).problems[0]
+
+    now[0] += csaf.PROBLEM_RETENTION - 1
+    assert "given up" in read(source, provider, state).problems[0]
+    now[0] += 2
+    assert read(source, provider, state).problems == ()
+    assert "given_up" not in state["csaf"]["vendor"]

@@ -148,11 +148,15 @@ def test_webhook_intake_and_source_roundtrip(tmp_path):
     environment = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, "ADVISORY_RADAR_WEBHOOK_SECRET": WEBHOOK_SECRET}
     app = create_app(Runtime.build(cfg_path, environment), environment)
     client = TestClient(app)
-    # an unconfigured source id is refused outright, before any authentication is considered
-    assert client.post("/webhooks/other", json={"title": "x"}).status_code == 404
+    # Auth runs before checking whether source_id is configured; missing secret stays disabled (404).
+    assert client.post("/webhooks/other", json={"title": "x"}).status_code == 401
+    hdr = {"Authorization": f"Bearer {WEBHOOK_SECRET}"}
+    assert client.post("/webhooks/other", json={"title": "x"}, headers=hdr).status_code == 404
     # a configured source without the bearer secret is unauthorized, and writes nothing
     assert client.post("/webhooks/wh", json={"title": "x"}).status_code == 401
     assert not (tmp_path / "state.json").exists()
+    off = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN}
+    assert TestClient(create_app(Runtime.build(cfg_path, off), off)).post("/webhooks/other", json={}).status_code == 404
     response = client.post(
         "/webhooks/wh",
         json={"title": "Vendor advisory CVE-2026-7777", "text": "fixes CVE-2026-7777", "url": "https://v.example/a"},
