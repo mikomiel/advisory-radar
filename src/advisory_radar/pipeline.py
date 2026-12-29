@@ -697,6 +697,15 @@ def _run_pass(
 
     if watching is not None:
         applicability.record_facts(state, intel.affected, now)
+        for entry in state["pending"]:
+            if isinstance(entry, dict):
+                entry["inventory"] = applicability.evidence_for(
+                    state, watching, entry.get("ids") or (), now, cfg.inventory_max_age_days
+                ).status
+    else:
+        for entry in state["pending"]:
+            if isinstance(entry, dict):
+                entry.pop("inventory", None)
     if state["pending"] and notifiers:
         store.save(state)  # pending is durable before the first POST
     queued, parked_before = len(state["pending"]), len(state["parked"])

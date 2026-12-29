@@ -26,7 +26,7 @@ from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS
 from .delivery import QuietHours, parse_quiet_hours
 from .inventory import INVENTORY_NAME
 from .messages import DEFAULT_LANGUAGE, LANGUAGES
-from .routing import MATCH_KEYS, SEVERITY_TAGS
+from .routing import INVENTORY_STATUSES, MATCH_KEYS, SEVERITY_TAGS
 from .storage import Store, store_for
 from .watchlist import WATCHLIST_NAME
 
@@ -974,6 +974,16 @@ def _routing(document: dict, notifiers: list[dict], *, strict: bool = True) -> t
                 validated[key] = number
             elif key == "kev":
                 validated[key] = _bool_option(value, position)
+            elif key == "inventory":
+                valid = isinstance(value, list) and bool(value) and all(isinstance(item, str) for item in value)
+                _require(valid, f"{position} must be a non-empty list of statuses")
+                # Name the position, never the value: a ${...} reference inside the list is already expanded.
+                bad = [index for index, item in enumerate(value, start=1) if item not in INVENTORY_STATUSES]
+                if bad:
+                    raise ConfigError(
+                        f"{position}: value at position {bad[0]} must be one of {sorted(INVENTORY_STATUSES)}"
+                    )
+                validated[key] = list(dict.fromkeys(value))
             else:
                 _require(isinstance(value, str) and bool(value), f"{position} must be a non-empty string")
                 if key == "tag":

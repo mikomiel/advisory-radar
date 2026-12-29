@@ -22,6 +22,13 @@ def test_a_message_tag_is_one_of_the_levels_the_router_accepts():
     assert set(core.LEVEL_LABEL) == routing.SEVERITY_TAGS
 
 
+def test_inventory_statuses_match_applicability():
+    """routing keeps no import of applicability; pin the mirrored status set here."""
+    from advisory_radar import applicability
+
+    assert frozenset(applicability.STATUSES) == routing.INVENTORY_STATUSES
+
+
 class TestSelect:
     """The matcher is a pure function: no state, plugins or HTTP."""
 
@@ -152,6 +159,35 @@ class TestSelect:
         # satisfies neither predicate: the rule describes a fact the message does not have.
         for entry in ({"kev": None}, {}):
             assert routing.select(entry, routes, (), ENABLED) == (ENABLED, "all"), entry
+
+    def test_inventory_matches_verdicts_and_falls_through_when_absent_or_malformed(self):
+        routes = [
+            {"match": {"inventory": ["applies"]}, "notifiers": ["phone"]},
+            {"match": {"inventory": ["not_affected", "unknown"]}, "notifiers": ["matrix"]},
+        ]
+        assert routing.select({"inventory": "applies"}, routes, (), ENABLED) == (["phone"], "route 1")
+        assert routing.select({"inventory": "not_affected"}, routes, (), ENABLED) == (["matrix"], "route 2")
+        assert routing.select({"inventory": "unknown"}, routes, (), ENABLED) == (["matrix"], "route 2")
+        # Absent, None, non-string, or unknown values fall through instead of matching or raising.
+        for entry in ({}, {"inventory": None}, {"inventory": ["applies"]}, {"inventory": 7}, {"inventory": "other"}):
+            assert routing.select(entry, routes, ("discord",), ENABLED) == (["discord"], "default"), entry
+        # A bare string or empty list in a hand-built route never matches (no character iteration).
+        for match in ({"inventory": "applies"}, {"inventory": []}, {"inventory": [1]}):
+            routes_bad = [{"match": match, "notifiers": ["phone"]}]
+            assert routing.select({"inventory": "applies"}, routes_bad, (), ENABLED) == (ENABLED, "all")
+        # AND composition with other matchers.
+        entry = {"tag": "critical", "products": ["magento"], "kev": True, "inventory": "applies"}
+        combo_match = {"tag": "critical", "product": "magento", "kev": True, "inventory": ["applies"]}
+        combo = [{"match": combo_match, "notifiers": ["phone"]}]
+        assert routing.select(entry, combo, ("discord",), ENABLED) == (["phone"], "route 1")
+        assert routing.select({**entry, "inventory": "unknown"}, combo, ("discord",), ENABLED) == (
+            ["discord"],
+            "default",
+        )
+        assert routing.select({**entry, "tag": "warning"}, combo, ("discord",), ENABLED) == (
+            ["discord"],
+            "default",
+        )
 
     def test_a_predicate_combines_with_the_string_keys(self):
         entry = {"tag": "critical", "scores": {"CVE-2026-1": 9.8}, "epss": {"CVE-2026-1": 0.4}, "kev": True}
@@ -301,12 +337,36 @@ def test_an_absent_or_empty_block_changes_nothing(tmp_path):
 def test_a_predicate_block_loads_with_typed_values(tmp_path):
     cfg = load_config(
         write_config(
-            tmp_path, "routes:\n  - match: {min_cvss: 9, epss_gte: 0.5, kev: false}\n    notifiers: [discord]\n"
+            tmp_path,
+            "routes:\n"
+            "  - match: {min_cvss: 9, epss_gte: 0.5, kev: false, inventory: [unknown, applies, unknown]}\n"
+            "    notifiers: [discord]\n",
         ),
         {},
     )
-    assert cfg.routes[0]["match"] == {"min_cvss": 9.0, "epss_gte": 0.5, "kev": False}
+    assert cfg.routes[0]["match"] == {
+        "min_cvss": 9.0,
+        "epss_gte": 0.5,
+        "kev": False,
+        "inventory": ["unknown", "applies"],
+    }
     assert isinstance(cfg.routes[0]["match"]["min_cvss"], float), "a whole number is stored as the number it is"
+
+
+def test_inventory_match_expands_env_and_never_echoes_secret_on_error(tmp_path):
+    cfg = load_config(
+        write_config(tmp_path, 'routes:\n  - match: {inventory: ["${INV_STATUS}"]}\n    notifiers: [discord]\n'),
+        {"INV_STATUS": "applies"},
+    )
+    assert cfg.routes[0]["match"] == {"inventory": ["applies"]}
+    secret = "SUPERSECRET-INV-VALUE"
+    with pytest.raises(ConfigError) as caught:
+        load_config(
+            write_config(tmp_path, 'routes:\n  - match: {inventory: ["${INV_STATUS}"]}\n    notifiers: [discord]\n'),
+            {"INV_STATUS": secret},
+        )
+    assert secret not in str(caught.value)
+    assert "position 1" in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -343,6 +403,22 @@ def test_a_predicate_block_loads_with_typed_values(tmp_path):
         (
             "routes:\n  - match: {kev: 1}\n    notifiers: [discord]\n",
             "routes[1]: match.kev must be true or false",
+        ),
+        (
+            "routes:\n  - match: {inventory: applies}\n    notifiers: [discord]\n",
+            "routes[1]: match.inventory must be a non-empty list of statuses",
+        ),
+        (
+            "routes:\n  - match: {inventory: []}\n    notifiers: [discord]\n",
+            "routes[1]: match.inventory must be a non-empty list of statuses",
+        ),
+        (
+            "routes:\n  - match: {inventory: [1]}\n    notifiers: [discord]\n",
+            "routes[1]: match.inventory must be a non-empty list of statuses",
+        ),
+        (
+            "routes:\n  - match: {inventory: [bogus]}\n    notifiers: [discord]\n",
+            "routes[1]: match.inventory: value at position 1 must be one of ['applies', 'not_affected', 'unknown']",
         ),
     ],
 )

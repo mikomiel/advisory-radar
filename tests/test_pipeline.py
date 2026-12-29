@@ -2090,3 +2090,129 @@ def test_commit_changes_trigger_per_source_save(tmp_path, monkeypatch, bucket):
     )
     assert code == 0
     assert changed.saves == 2
+
+
+def test_pass_stamps_routes_and_clears_inventory_verdicts(tmp_path):
+    from advisory_radar import applicability, inventory
+    from inventory_fixtures import PACKAGE, cyclonedx, osv_facts, sbom_component
+
+    make_policy(tmp_path)
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text(
+        "sources:\n  - id: s0\n    type: rss\n    url: https://feeds.example.net/0\n"
+        "notifiers:\n"
+        "  - id: urgent\n    type: webhook\n    url: https://hooks.example.com/u\n"
+        "  - id: quiet\n    type: webhook\n    url: https://hooks.example.com/q\n"
+        "  - id: fallback\n    type: webhook\n    url: https://hooks.example.com/f\n"
+        "routes:\n"
+        "  - match: {inventory: [applies]}\n    notifiers: [urgent]\n"
+        "  - match: {inventory: [not_affected]}\n    notifiers: [quiet]\n"
+        "default: [fallback]\n"
+        f"state_path: {tmp_path}/state.json\n"
+        f"watchlist: {tmp_path}/watchlist.json\n"
+    )
+    cfg = load_config(cfg_path, {})
+
+    def _notifier(nid: str, status: int = 200) -> FakeNotifier:
+        notifier = FakeNotifier(status)
+        notifier.id = nid
+        return notifier
+
+    def _pending(identifier: str, **extra: object) -> dict:
+        return {
+            "kind": "new",
+            "tag": "warning",
+            "title": f"Advisory {identifier}",
+            "body": "Body",
+            "ids": [identifier],
+            "cves": [identifier] if identifier.startswith("CVE-") else [],
+            "levels": {},
+            "source": "s0",
+            "link": "",
+            **extra,
+        }
+
+    def _affected(fixed: str) -> list[dict]:
+        return [
+            {
+                "package": {"ecosystem": "npm", "name": PACKAGE},
+                "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": fixed}]}],
+            }
+        ]
+
+    # 1. With inventory: stamps applies / not_affected / unknown and routes each entry accordingly.
+    inv_doc = inventory.parse(cyclonedx(sbom_component(PACKAGE, "2.3.0")), name="bom.json", now=NOW, origin="upload")
+    inv_path = inventory.inventory_path(cfg.state_path)
+    inventory.save(inv_path, inv_doc)
+    state = core.new_state()
+    state["seeded"] = {"s0": True}
+    state["windows"] = {"s0": []}
+    applicability.record_facts(
+        state,
+        {
+            "GHSA-aaaa-bbbb-cccc": osv_facts(_affected("2.3.1")),
+            "GHSA-dddd-eeee-ffff": osv_facts(_affected("2.2.0")),
+        },
+        NOW,
+    )
+    state["pending"] = [
+        _pending("GHSA-aaaa-bbbb-cccc"),
+        _pending("GHSA-dddd-eeee-ffff"),
+        _pending("CVE-2026-9999"),
+    ]
+    save_state(cfg.state_path, state)
+    urgent, quiet, fallback = _notifier("urgent"), _notifier("quiet"), _notifier("fallback")
+    code = pipeline.run_pass(
+        cfg,
+        [_StaticSource("s0")],
+        [urgent, quiet, fallback],
+        http=lambda *a: (200, {}, b'{"vulnerabilities": []}'),
+        clock=lambda: float(NOW),
+        sleep=lambda s: None,
+    )
+    assert code == 0
+    assert [e["ids"][0] for e in urgent.sent] == ["GHSA-aaaa-bbbb-cccc"]
+    assert urgent.sent[0]["inventory"] == "applies"
+    assert [e["ids"][0] for e in quiet.sent] == ["GHSA-dddd-eeee-ffff"]
+    assert quiet.sent[0]["inventory"] == "not_affected"
+    assert [e["ids"][0] for e in fallback.sent] == ["CVE-2026-9999"]
+    assert fallback.sent[0]["inventory"] == "unknown"
+
+    # 2. Without inventory: no "inventory" key is written, and routing falls through to default.
+    inv_path.unlink()
+    state2 = core.new_state()
+    state2["seeded"] = {"s0": True}
+    state2["windows"] = {"s0": []}
+    state2["pending"] = [_pending("CVE-2026-8888")]
+    save_state(cfg.state_path, state2)
+    urgent2, quiet2, fallback2 = _notifier("urgent", 500), _notifier("quiet", 500), _notifier("fallback", 500)
+    pipeline.run_pass(
+        cfg,
+        [_StaticSource("s0")],
+        [urgent2, quiet2, fallback2],
+        http=lambda *a: (200, {}, b'{"vulnerabilities": []}'),
+        clock=lambda: float(NOW),
+        sleep=lambda s: None,
+    )
+    assert urgent2.sent == [] and quiet2.sent == [] and len(fallback2.sent) == 1
+    assert "inventory" not in fallback2.sent[0]
+    assert "inventory" not in json.loads(cfg.state_path.read_text())["pending"][0]
+
+    # 3. After inventory removal: stale "inventory" on a queued entry is popped before routing and saving.
+    state3 = core.new_state()
+    state3["seeded"] = {"s0": True}
+    state3["windows"] = {"s0": []}
+    state3["pending"] = [_pending("CVE-2026-7777", inventory="applies")]
+    save_state(cfg.state_path, state3)
+    urgent3, quiet3, fallback3 = _notifier("urgent", 500), _notifier("quiet", 500), _notifier("fallback", 500)
+    pipeline.run_pass(
+        cfg,
+        [_StaticSource("s0")],
+        [urgent3, quiet3, fallback3],
+        http=lambda *a: (200, {}, b'{"vulnerabilities": []}'),
+        clock=lambda: float(NOW),
+        sleep=lambda s: None,
+    )
+    assert urgent3.sent == [] and quiet3.sent == [] and len(fallback3.sent) == 1
+    assert "inventory" not in fallback3.sent[0]
+    assert "inventory" not in json.loads(cfg.state_path.read_text())["pending"][0]
