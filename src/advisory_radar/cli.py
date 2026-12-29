@@ -1,8 +1,9 @@
-"""Command line: run | once | dry-run | test-notify | release-parked | drop-parked | sources | healthcheck."""
+"""Command line: run | once | dry-run | test-notify | release-parked | drop-parked | sources | healthcheck | check."""
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import http.client
 import logging
 import signal
@@ -16,13 +17,22 @@ from pathlib import Path
 
 import yaml
 
-from . import core, messages, pipeline
+from . import core, notifiers, pipeline, watchlist
 from .catalogue import SOURCE_SPECS
-from .config import Config, ConfigError, forwarded_allow_ips, load_config, secret_values
+from .config import (
+    MIN_SECRET_LENGTH,
+    Config,
+    ConfigError,
+    env_secret,
+    forwarded_allow_ips,
+    load_config,
+    secret_values,
+)
+from .delivery import QuietHours
 from .http import Http, log_safe, urllib_http
 from .runtime import Runtime, read_config
 from .state import LockBusy, SourceError
-from .storage import StoreUnavailable, store_for
+from .storage import JsonStore, PostgreSqlStore, SqliteStore, StoreUnavailable, store_for
 
 LOG = logging.getLogger("advisory_radar")
 DEFAULT_CONFIG = Path("config/config.yml")
@@ -82,6 +92,13 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "healthcheck",
         help="probe /healthz on this instance's own web port and exit 0 when it answers 200 (container probe)",
+    )
+    check = sub.add_parser(
+        "check",
+        help="validate config, overlay, watchlist, and environment secrets offline (no network, no state writes)",
+    )
+    check.add_argument(
+        "--config", type=Path, default=argparse.SUPPRESS, help="YAML config path (default: the global --config)"
     )
     return parser
 
@@ -182,6 +199,84 @@ def _healthcheck(config_path: Path) -> int:
         LOG.error("healthcheck: %s answered %d", url, status)
         return 1
     print(f"ok: {url} answered 200")
+    return 0
+
+
+def _storage_backend(cfg: Config) -> str:
+    """The storage backend type name without any URL, path, host, or credential."""
+    store = cfg.store()
+    if isinstance(store, JsonStore):
+        return "json"
+    if isinstance(store, SqliteStore):
+        return "sqlite"
+    if isinstance(store, PostgreSqlStore):
+        return "postgresql"
+    return type(store).__name__.lower()
+
+
+def _format_duration(seconds: int) -> str:
+    if seconds % 3600 == 0:
+        return f"{seconds // 3600}h"
+    if seconds % 60 == 0:
+        return f"{seconds // 60}m"
+    return f"{seconds}s"
+
+
+def _format_quiet_hours(window: QuietHours | None) -> str:
+    if window is None:
+        return "disabled"
+    start_hour, start_minute = divmod(window.start, 60)
+    end_hour, end_minute = divmod(window.end, 60)
+    return f"{start_hour:02d}:{start_minute:02d}-{end_hour:02d}:{end_minute:02d}"
+
+
+def _local_timezone_label(now: float) -> str:
+    """The process's local timezone name and UTC offset at ``now``, so operators can verify ``TZ`` for quiet hours."""
+    moment = datetime.datetime.fromtimestamp(now).astimezone()
+    name = moment.tzname() or "local"
+    offset = moment.utcoffset()
+    if offset is None:
+        return name
+    sign = "+" if offset >= datetime.timedelta(0) else "-"
+    hours, minutes = divmod(int(abs(offset).total_seconds()) // 60, 60)
+    return f"{name}, UTC{sign}{hours:02d}:{minutes:02d}"
+
+
+def _check_watchlist(cfg: Config) -> str:
+    """Validate the configured watchlist, or a watchlist beside ``state_path`` if one exists."""
+    if cfg.watchlist_path is not None:
+        policy = watchlist.load_policy(watchlist.active_path(cfg.watchlist_path, cfg.state_path))
+        return f"configured ({len(policy.products)} product(s))"
+    beside, exists = watchlist.resolve_document(cfg.state_path.with_name(watchlist.WATCHLIST_NAME))
+    if exists:
+        policy = watchlist.load_policy(beside)
+        return f"saved ({len(policy.products)} product(s))"
+    return "default"
+
+
+def _check(config_path: Path, runtime: Runtime, environment: Mapping[str, str], *, clock: Callable[[], float]) -> int:
+    """Validate watchlist, proxy allowlist, and optional environment secrets offline, then print a summary."""
+    cfg = runtime.cfg
+    try:
+        watchlist_status = _check_watchlist(cfg)
+        forwarded_allow_ips(environment)
+        env_secret(environment, "ADVISORY_RADAR_AUTH_TOKEN", minimum=MIN_SECRET_LENGTH)
+        env_secret(environment, "ADVISORY_RADAR_WEBHOOK_SECRET", minimum=MIN_SECRET_LENGTH)
+    except (ConfigError, SourceError) as exc:
+        reason = log_safe(pipeline.redact(str(exc), secret_values(cfg)))
+        LOG.error("check: %s", reason)
+        return 1
+    total_sources = len(runtime.document.get("sources") or [])
+    total_notifiers = len(runtime.document.get("notifiers") or [])
+    print(f"ok: config valid ({config_path})")
+    print(f"overlay revision: {int(runtime.overlay['revision'])}")
+    print(f"storage backend: {_storage_backend(cfg)}")
+    print(f"poll interval: {_format_duration(cfg.poll_interval_seconds)}")
+    print(f"pass budget: {_format_duration(cfg.pass_budget_seconds)}")
+    print(f"quiet hours: {_format_quiet_hours(cfg.quiet_hours)} (local timezone: {_local_timezone_label(clock())})")
+    print(f"sources: {len(runtime.sources)}/{total_sources} enabled")
+    print(f"notifiers: {len(runtime.notifiers)}/{total_notifiers} enabled")
+    print(f"watchlist: {watchlist_status}")
     return 0
 
 
@@ -432,19 +527,10 @@ def main(
         LOG.error("config: %s", exc)
         return 1
     try:
+        if args.command == "check":
+            return _check(args.config, runtime, environment, clock=clock)
         if args.command == "test-notify":
-            language = runtime.cfg.language
-            entry = {
-                "kind": "test",
-                "tag": "warning",
-                "title": messages.level_title(language, "warning", messages.text(language, "test.title")),
-                "body": "\n" + messages.text(language, "test.body"),
-                "ids": ["TEST"],
-                "cves": [],
-                "levels": {},
-                "source": "advisory-radar",
-                "link": "",
-            }
+            entry = notifiers.delivery_test_entry(runtime.cfg.language)
             statuses = [notifier.send(entry, http) for notifier in runtime.notifiers]
             LOG.info(
                 "test-notify: %s", ", ".join(f"{n.id}={s}" for n, s in zip(runtime.notifiers, statuses, strict=True))
