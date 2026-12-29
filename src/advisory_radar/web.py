@@ -41,13 +41,16 @@ from itsdangerous import BadSignature, URLSafeSerializer
 from . import __version__, applicability, core, delivery, enrichment, feeds, inventory, pipeline, watchlist
 from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS, NotifierSpec, SourceSpec
 from .config import (
+    _ENV_RE,
     DEFAULT_THRESHOLDS,
     MIN_SECRET_LENGTH,
     NOTIFIER_SECRET_KEYS,
     THRESHOLD_KEYS,
     Config,
     ConfigError,
+    _bool_option,
     config_from_document,
+    enabled_flag,
     env_secret,
     expand_entry,
     load_document,
@@ -3848,7 +3851,7 @@ def create_app(
                 continue
             identifier = entry["id"]
             spec = notifier_spec(entry)
-            enabled = entry.get("enabled", True) is not False if draft is None else f"enabled:{identifier}" in draft
+            enabled = enabled_flag(entry, runtime.environment) if draft is None else f"enabled:{identifier}" in draft
             checked = " checked" if enabled else ""
             # Only the keys the type reads are rendered, but every one of them, not only those the entry already
             # carries: a defaulted value must be settable, and a value cleared in one save must be settable
@@ -4009,7 +4012,10 @@ def create_app(
         if found is None:
             return False
         try:
-            return expand_entry(entry, runtime.environment) == found[1]
+            expanded = expand_entry(entry, runtime.environment)
+            if "enabled" in expanded:
+                expanded["enabled"] = _bool_option(expanded["enabled"], f"{entry.get('id', 'plugin')}: enabled")
+            return expanded == found[1]
         except ConfigError:
             return False
 
@@ -4038,7 +4044,7 @@ def create_app(
         """
         candidates = saved_source_entries(overlay)
         if effective:
-            candidates = [entry for entry in candidates if entry.get("enabled", True) is not False]
+            candidates = [entry for entry in candidates if enabled_flag(entry, runtime.environment)]
             return next((entry for entry in candidates if effective_id(entry) == identifier), None)
         return next((entry for entry in candidates if entry["id"] == identifier), None)
 
@@ -4161,7 +4167,7 @@ def create_app(
         identifier = entry["id"]
         spec = source_spec(entry)
         if draft is None:
-            enabled = entry.get("enabled", True) is not False
+            enabled = enabled_flag(entry, runtime.environment)
             tag, interval, removing = str(entry.get("tag") or ""), str(entry.get("interval") or ""), False
         else:
             enabled = f"enabled:{identifier}" in draft
@@ -4486,7 +4492,7 @@ def create_app(
         choices = []
         for entry in entries:
             if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                choices.append((entry["id"], entry.get("enabled", True) is not False))
+                choices.append((entry["id"], enabled_flag(entry, runtime.environment)))
         return choices
 
     def route_form_entries(routes: list, defaults: list, choices: list[tuple[str, bool]]) -> str:
@@ -4519,14 +4525,20 @@ def create_app(
                 f"{esc(identifier)}{'' if enabled else ' (disabled)'}</option>"
                 for identifier, enabled in choices
             ) + "".join(f"<option value='{esc(value)}' selected>{esc(value)} (reference)</option>" for value in extra)
-            # A predicate's value is a number or a boolean, which a ${...} reference can never expand to, so unlike
-            # the four string keys there is no reference to preserve here; the number renders as ``str`` so it
-            # parses back to the same value when the browser resubmits it.
             kev = match.get("kev")
+            if isinstance(kev, str) and _ENV_RE.search(kev):
+                kv, ke = kev, f"<option value='{esc(kev)}' selected>{esc(kev)} (reference)</option>"
+            elif "kev" in match:
+                try:
+                    kv, ke = str(_bool_option(kev, "kev")).lower(), ""
+                except ConfigError:
+                    kv, ke = str(kev), f"<option value='{esc(kev)}' selected>{esc(kev)}</option>"
+            else:
+                kv, ke = "", ""
             kev_options = (
                 f"<option value=''{' selected' if 'kev' not in match else ''}>any</option>"
-                f"<option value='true'{' selected' if kev is True else ''}>in KEV</option>"
-                f"<option value='false'{' selected' if kev is False else ''}>not in KEV</option>"
+                f"<option value='true'{' selected' if kv == 'true' else ''}>in KEV</option>"
+                f"<option value='false'{' selected' if kv == 'false' else ''}>not in KEV</option>{ke}"
             )
             rows.append(
                 f"<tr><td><input type='text' name='route:{index}:source' "
@@ -5068,7 +5080,7 @@ def create_app(
             notice = _notice(f"No configured notifier has id {safe_text(identifier)}.", "critical")
             return None, notifier_test_page(request, notice, status_code=404)
         cfg, running = running_notifiers()
-        found = None if entry.get("enabled", True) is False else running.get(effective_id(entry))
+        found = None if not enabled_flag(entry, runtime.environment) else running.get(effective_id(entry))
         if found is None:
             notice = _notice(
                 f"{safe_text(identifier)} is not running: it is disabled, or it was saved after the last reload. "
@@ -5487,7 +5499,7 @@ def create_app(
 
         source_threshold_rows = "".join(
             f"<tr><td><b>{esc(entry['id'])}</b>"
-            f"{" <span class='muted'>(disabled)</span>" if entry.get('enabled', True) is False else ''}</td>"
+            f"{" <span class='muted'>(disabled)</span>" if not enabled_flag(entry, runtime.environment) else ''}</td>"
             + "".join(
                 f"<td><input type='text' size='5' name='source_threshold:{esc(entry['id'])}:{key}' "
                 f"value='{source_threshold_text(entry, key)}' placeholder='{threshold_text(key)}' "

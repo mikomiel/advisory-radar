@@ -1644,3 +1644,24 @@ def test_int_option_and_threshold_number_accept_strings_without_echo():
             with pytest.raises(ConfigError) as err:
                 fn(bad, *args)
             assert "bad-v" not in str(err.value)
+
+
+def test_disabled_env_plugins_and_creds(tmp_path):
+    p = write_config(
+        tmp_path,
+        {
+            "sources": [{"id": "s", "type": "rss", "enabled": "${ES:-false}", "url": "${MS}"}],
+            "notifiers": [{"id": "n", "type": "log", "enabled": "${EN:-false}", "url": "${MN}"}],
+            "overlay_references": ["EN"],
+        },
+    )
+    c = load_config(p, {})
+    assert (c.sources, c.notifiers, c.secret_names, c.declared_source_ids) == ((), (), (), frozenset({"s"}))
+    u = {"sources": [{"id": "u", "type": "rss", "enabled": "${U}", "url": "${M}"}]}
+    assert config.config_from_document(u, p, {}, lenient=True).sources == ()
+    for en in ("${EN:-false}", "false"):
+        assert not load_config(p, {}, settings={"notifiers": [{"id": "g", "type": "gotify", "enabled": en}]}).notifiers
+    miss = {"notifiers": [{"id": "g", "type": "gotify", "enabled": "${EN:-true}"}]}
+    with pytest.raises(ConfigError, match="settings.json"):
+        load_config(p, {}, settings=miss)
+    assert [n["id"] for n in load_config(p, {}, settings=miss, lenient=True).notifiers] == ["g"]
