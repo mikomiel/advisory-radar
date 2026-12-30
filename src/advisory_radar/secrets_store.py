@@ -102,11 +102,13 @@ def clean_value(kind: str, key: str, value: object) -> str:
         try:
             parts = urllib.parse.urlsplit(text)
             host = parts.hostname or ""
-            valid = parts.scheme == "https" and " " not in text and parts.port != 0  # ``port`` raises on a bad one
+            valid = parts.scheme == "https" and parts.port != 0  # ``port`` raises on a bad one
+            # The HTTP client would look up ``user:password@host`` as a name, and readers disagree about a backslash.
+            valid = valid and "@" not in parts.netloc and not set(text) & {" ", "\\"}
         except ValueError:
             valid = False
         if not valid:
-            raise ConfigError(f"{kind} {key}: the value must be an https URL")
+            raise ConfigError(f"{kind} {key}: the value must be an https URL without a user name in it")
         # Other spellings of an address (digits of another script, percent-encoding) reach the resolver as one.
         if not host.isascii() or "%" in host:
             raise ConfigError(f"{kind} {key}: write the host in ASCII letters, digits, dots and hyphens")
@@ -139,6 +141,12 @@ def _destination(entry: Mapping[str, object]) -> dict:
             with contextlib.suppress(ValueError):  # a ``${NAME}`` reference is compared as written
                 found[key] = _bool(value, key)
     return found
+
+
+def destination_changed(before: Mapping[str, object], after: Mapping[str, object], record: Mapping | None) -> bool:
+    """Whether an edit gives a notifier a new destination; going back to the one its values are stored for is none."""
+    moved = _destination(after)
+    return moved != _destination(before) and (record is None or record["dest"] != moved)
 
 
 def _valid_record(identifier: str, record: object) -> bool:

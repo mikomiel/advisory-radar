@@ -20,14 +20,16 @@ with you. Credit in the release notes is given unless you prefer otherwise.
 
 ## Stored notifier secrets
 
-The program can keep notifier credentials in `secrets.json` on its data volume. Only the service's own user can
-read the file (mode `0600`), and it is not encrypted.
+The program can keep notifier credentials that an operator types on `/config` in `secrets.json` on its data
+volume. Only the service's own user can read the file (mode `0600`), and it is not encrypted. The page accepts a
+credential only over HTTPS or on localhost.
 
 - **Protected:** a stored value is not shown on a page, returned by `/api/state`, written to `settings.json` or
   the state document, or logged. It is bound to the destination it was entered for, so a stolen web session or
   an edited `settings.json` cannot send it to another server.
 - **Not protected against:** root, the service's own user and code running as either; a leaked backup or copy of
-  the data volume; a stolen session that removes a notifier or adds one of its own; a compromised provider.
+  the data volume; a stolen session that replaces a credential, removes a notifier or adds one of its own; a
+  compromised provider.
 
 `${NAME_FILE}` keeps a credential off the data volume. `ADVISORY_RADAR_WEB_SECRETS=0` turns the store off. See
 [docs/deployment.md](docs/deployment.md#stored-notifier-secrets).

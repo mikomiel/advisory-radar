@@ -188,6 +188,8 @@ def test_outer_whitespace_is_dropped_and_inner_spaces_stay():
         "https://127.0.0.1%2e/hook",
         "https://\u2460\u2461\u2466.0.0.1/hook",
         "https://hooks.example.com:abc/hook",
+        "https://user:placeholder@hooks.example.com/hook",
+        "https://hooks.example.com\\@other.example.com/hook",
         "https://hooks.example.com:99999/hook",
         "https://localhost/hook",
         "https://[::1]/hook",
@@ -687,8 +689,10 @@ def test_an_unchanged_smtp_row_saved_from_the_page_keeps_its_secret(tmp_path):
     fields = {f"field:mail:{key}": str(smtp[key]) for key in ("host", "port", "use_tls", "username", "from", "to")}
     assert page.post("/config/notifiers", **{"enabled:mail": "1"}, **fields).status_code == 303
     assert page.runtime.cfg.missing_secrets == {}
-    assert page.post("/config/notifiers", **{"enabled:mail": "1"}, **{**fields, "field:mail:port": "465"})
-    assert "destination changed" in page.runtime.cfg.missing_secrets["mail"]
+    before = page.overlay_file.read_bytes()
+    refused = page.post("/config/notifiers", **{"enabled:mail": "1"}, **{**fields, "field:mail:port": "465"})
+    assert refused.status_code == 400 and "enter password again" in refused.text
+    assert page.overlay_file.read_bytes() == before and page.runtime.cfg.missing_secrets == {}
 
 
 def spellings(*values: str) -> set[str]:
