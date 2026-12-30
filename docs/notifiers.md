@@ -1,5 +1,5 @@
 # Notifiers
-Eight notifier types are built in, and the table below is the whole catalogue: a **required** key has no
+Ten notifier types are built in, and the table below is the whole catalogue: a **required** key has no
 default, an **optional** one may be left out. A **reference** key holds the name of an environment variable,
 written `${NAME}` or `${NAME_FILE}`, and never the secret itself: the settings page accepts nothing else for it,
 and it only names a variable the YAML lists under `overlay_references` (see `configuration.md`, "Which variables
@@ -14,6 +14,8 @@ file; the page says so before anything is submitted. The same catalogue is on th
 | `matrix_webhook` | A Matrix Hookshot or Element webhook; the bridge renders the Markdown. | `url` | `enabled` | `url` | - |
 | `ntfy` | An ntfy topic, published through the server's JSON API. | `url`, `topic` | `priority`, `token`, `username`, `password`, `enabled` | `url`, `token`, `password` | - |
 | `gotify` | A Gotify server, posted to `/message` with the application token. | `url`, `token` | `priority`, `enabled` | `url`, `token` | - |
+| `pushover` | Pushover's message API, with an application token and a user or group key. | `token`, `key` | `priority`, `enabled` | `token`, `key` | - |
+| `slack_webhook` | A Slack incoming webhook; the advisory text is sent as plain text. | `url` | `enabled` | `url` | - |
 | `smtp` | Email through an SMTP server, over STARTTLS (587) or implicit TLS (465). | `host`, `from`, `to` | `port`, `username`, `password`, `use_tls`, `implicit_tls`, `enabled` | `password` | - |
 | `log` | Writes each message to the application log and delivers nothing, for a shadow run. | - | `enabled` | - | - |
 
@@ -22,8 +24,8 @@ unique across sources and notifiers, and a notifier is built when it is enabled.
 any notifier key on any type and the builder ignores the keys it does not read, so the page shows only the keys
 of the type you chose.
 
-`ntfy`, `smtp` and `log` show text as it arrives, so they get the message with the Markdown removed, and so does
-the `gotify` title. A URL that came from feed text gets a zero-width space after its `:`, so a client does not
+`ntfy`, `pushover`, `slack_webhook`, `smtp` and `log` show text as it arrives, so they get the message with the
+Markdown removed, and so does the `gotify` title. A URL that came from feed text gets a zero-width space after its `:`, so a client does not
 make it a link; the advisory link stays a normal URL. The other channels get the Markdown.
 
 ## Adding a notifier from the web UI
@@ -183,6 +185,41 @@ notifiers:
     url: ${GOTIFY_URL}
     token: ${GOTIFY_TOKEN}
     priority: 5
+```
+
+## pushover
+Posts JSON to `https://api.pushover.net/1/messages.json`. `token` is the application token and `key` is your user
+key or a group key; both are reference keys. `priority` is an integer from -2 to 1 and defaults to 0. Priority 2
+(emergency) is refused, because it needs receipt handling. `title` is cut to 250 characters and `message` to 1024,
+both as plain text, so a long message or digest loses its end and closes with `…`; a cut keeps the advisory link. A guarded advisory
+link (the same rule as ntfy's `click`) of at most 512 characters is also sent as `url`. An HTTP 200 whose JSON
+says another `status` than 1 does not count as delivered. The limits are those of the
+[Pushover API](https://pushover.net/api).
+
+A Pushover message that was parked after HTTP 429 means that the application's monthly limit is used up. Release
+it after the limit resets.
+
+```yaml
+notifiers:
+  - id: pushover
+    type: pushover
+    token: ${PUSHOVER_TOKEN}
+    key: ${PUSHOVER_USER_KEY}
+    priority: 0
+```
+
+## slack_webhook
+Posts to a Slack [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/).
+The webhook URL is itself the credential, so it is a reference, and it has to be `https`. The message is a header
+(title, cut to 150 characters), one `plain_text` section with the body (cut to 3000 characters) and, for a guarded
+advisory link only, a final section that holds nothing but that link. `plain_text` shows markup and mentions as
+typed; the notification fallback `text` carries the title with `&`, `<` and `>` escaped.
+
+```yaml
+notifiers:
+  - id: slack
+    type: slack_webhook
+    url: ${SLACK_WEBHOOK_URL}
 ```
 
 ## smtp

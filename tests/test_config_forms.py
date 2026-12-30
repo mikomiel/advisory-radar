@@ -167,6 +167,8 @@ NEW_FIELDS = {
     "matrix_webhook": {"new:reference"},
     "ntfy": {"new:reference", "new:topic", "new:priority", "new:token", "new:username", "new:password"},
     "gotify": {"new:reference", "new:token", "new:priority"},
+    "pushover": {"new:reference", "new:key", "new:priority"},
+    "slack_webhook": {"new:reference"},
     "smtp": {
         "new:reference",
         "new:host",
@@ -253,6 +255,8 @@ ADD = {
     "matrix_webhook": {"new:reference": "${NEW_URL}"},
     "ntfy": {"new:reference": "${NEW_URL}", "new:topic": "alerts", "new:priority": "4"},
     "gotify": {"new:reference": "${NEW_URL}", "new:token": "${NEW_TOKEN}", "new:priority": "6"},
+    "pushover": {"new:reference": "${NEW_TOKEN}", "new:key": "${NEW_KEY}", "new:priority": "-1"},
+    "slack_webhook": {"new:reference": "${NEW_URL}"},
     "smtp": {
         "new:reference": "${NEW_PASSWORD}",
         "new:host": "relay.example.net",
@@ -271,6 +275,8 @@ STORED = {
     "matrix_webhook": {"url": "${NEW_URL}"},
     "ntfy": {"url": "${NEW_URL}", "topic": "alerts", "priority": "4"},
     "gotify": {"url": "${NEW_URL}", "token": "${NEW_TOKEN}", "priority": "6"},
+    "pushover": {"token": "${NEW_TOKEN}", "key": "${NEW_KEY}", "priority": "-1"},
+    "slack_webhook": {"url": "${NEW_URL}"},
     "smtp": {
         "password": "${NEW_PASSWORD}",
         "host": "relay.example.net",
@@ -308,6 +314,8 @@ def test_every_type_can_be_added_with_the_fields_its_form_shows(tmp_path, kind):
         ("ntfy", {"new:topic": "alerts"}, "ntfy needs url"),
         ("smtp", {"new:host": "relay.example.net"}, "smtp needs from, to"),
         ("discord_webhook", {}, "discord_webhook needs url"),
+        ("pushover", {"new:reference": "${NEW_TOKEN}"}, "pushover needs key"),
+        ("slack_webhook", {}, "slack_webhook needs url"),
     ],
 )
 def test_a_missing_required_key_is_named_in_words_and_nothing_is_written(tmp_path, kind, given, message):
@@ -530,7 +538,8 @@ def test_env_enabled_forms(tmp_path, e, v, on):
 @pytest.mark.parametrize("kind", NOTIFIER_SPECS)
 def test_a_notifier_that_runs_as_saved_is_not_marked_and_is_bound_whatever_its_type(tmp_path, kind):
     example = NOTIFIER_SPECS[kind].example
-    env = {name: "dummy-value" for name in re.findall(r"\$\{([A-Z_][A-Z0-9_]*)\}", yaml.safe_dump(example))}
+    names = re.findall(r"\$\{([A-Z_][A-Z0-9_]*)\}", yaml.safe_dump(example))
+    env = {name: "https://dummy.example.net/value" for name in names}
     page = Page(tmp_path, body=yaml.safe_dump({"sources": [], "notifiers": [example]}), extra_env=env)
     assert "not live yet" not in notifier_rows(page.get().text)[example["id"]]
     # Asked and never confirmed: an smtp notifier does not go through the recording transport.

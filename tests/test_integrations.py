@@ -20,8 +20,11 @@ from advisory_radar.notifiers import (
     LogNotifier,
     MatrixWebhookNotifier,
     NtfyNotifier,
+    PushoverNotifier,
+    SlackWebhookNotifier,
     SmtpNotifier,
     WebhookNotifier,
+    build_notifier,
     delivery_test_entry,
     to_plain,
 )
@@ -1110,3 +1113,147 @@ def test_ntfy_cuts_by_bytes_and_keeps_the_advisory_link(filler):
     assert message.startswith(filler * 100)
     assert message.endswith(f"…\n{_ADVISORY}")
     assert "\ufffd" not in message
+
+
+def _pushover_http(calls: list, status: int = 200, answer: bytes = b'{"status":1}'):
+    def http(method, url, headers, body):
+        calls.append((method, url, headers, body))
+        return status, {}, answer
+
+    return http
+
+
+def _pushover_sent(entry: dict, **kwargs) -> dict:
+    calls: list = []
+    assert PushoverNotifier("p", "app-token", "user-key", **kwargs).send(entry, _pushover_http(calls)) == 200
+    assert calls[0][1] == "https://api.pushover.net/1/messages.json"
+    return json.loads(calls[0][3])
+
+
+def _slack_sent(entry: dict) -> dict:
+    return _sent_json(SlackWebhookNotifier("s", "https://hooks.example.com/services/x"), entry)
+
+
+def test_pushover_sends_the_golden_plain_payload():
+    assert _pushover_sent(_hostile_entry()) == {
+        "token": "app-token",
+        "user": "user-key",
+        "title": _PLAIN_TITLE,
+        "message": _PLAIN_BODY.lstrip("\n"),
+        "priority": 0,
+        "url": _ADVISORY,
+        "url_title": "Advisory",
+    }
+
+
+def test_slack_sends_vendor_text_only_as_plain_text():
+    def plain(text):
+        return {"type": "plain_text", "text": text, "emoji": False}
+
+    assert _slack_sent(_hostile_entry()) == {
+        "text": _PLAIN_TITLE.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"),
+        "mrkdwn": False,
+        "blocks": [
+            {"type": "header", "text": plain(_PLAIN_TITLE[:150])},
+            {"type": "section", "text": plain(_PLAIN_BODY.strip())},
+            {"type": "section", "text": {"type": "mrkdwn", "text": f"<{_ADVISORY}|Advisory>"}},
+        ],
+    }
+
+
+def test_pushover_and_slack_cut_by_characters_and_keep_the_link():
+    body = f"\n{'漏' * 4000}\n- <{_ADVISORY}>"
+    entry = {"title": "漏" * 300, "body": body, "tag": "warning", "link": _ADVISORY}
+    pushed = _pushover_sent(entry)
+    assert pushed["title"] == "漏" * 250
+    assert len(pushed["message"]) == 1024
+    assert pushed["message"].endswith(f"…\n{_ADVISORY}")
+    assert pushed["url"] == _ADVISORY
+    blocks = _slack_sent(entry)["blocks"]
+    assert blocks[0]["text"]["text"] == "漏" * 150
+    assert blocks[1]["text"]["text"] == "漏" * 3000
+    assert blocks[2]["text"]["text"] == f"<{_ADVISORY}|Advisory>"
+
+
+def test_slack_escapes_the_link_and_pushover_omits_an_oversized_url():
+    entry = {"title": "T", "body": "b", "tag": "warning", "link": "https://vendor.example.com/a?x=1&y=2"}
+    assert _slack_sent(entry)["blocks"][-1]["text"]["text"] == "<https://vendor.example.com/a?x=1&amp;y=2|Advisory>"
+    long_link = "https://vendor.example.com/" + "a" * 3000
+    assert "url" not in _pushover_sent({**entry, "link": long_link})
+    assert len(_slack_sent({**entry, "link": long_link})["blocks"]) == 2
+
+
+@pytest.mark.parametrize(
+    "link",
+    ["", "https://127.0.0.1/a", "https://intranet/a", "https://feed-mirror.example.com/a", "http://example.com/a"],
+)
+def test_pushover_and_slack_send_no_hidden_or_private_link(monkeypatch, link):
+    monkeypatch.setattr(core, "HIDDEN_SOURCE_HOSTS", frozenset({"feed-mirror.example.com"}))
+    entry = {"title": "T", "body": "\nbody", "tag": "warning", "link": link}
+    pushed = _pushover_sent(entry)
+    assert "url" not in pushed and "url_title" not in pushed
+    assert [block["type"] for block in _slack_sent(entry)["blocks"]] == ["header", "section"]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [delivery.digest_message([_hostile_entry()]), delivery_test_entry("en"), {**_hostile_entry(), "body": "\n"}],
+    ids=["digest", "test-message", "empty-body"],
+)
+def test_pushover_and_slack_send_digest_test_and_empty_messages(entry):
+    title = to_plain(entry["title"])
+    expected = to_plain(entry["body"]).strip() or title
+    assert _pushover_sent(entry)["message"] == expected
+    assert _slack_sent(entry)["blocks"][1]["text"]["text"] == expected
+
+
+@pytest.mark.parametrize("priority", [2, -3, 1.5, True, "high", ""])
+def test_pushover_refuses_a_priority_outside_its_limits(priority):
+    with pytest.raises(ValueError, match="-2 to 1.*receipt"):
+        build_notifier({"id": "p", "type": "pushover", "token": "t", "key": "k", "priority": priority}, {})
+
+
+def test_pushover_priority_and_required_keys():
+    assert _pushover_sent(_hostile_entry(), priority="-2")["priority"] == -2
+    for missing in ("token", "key"):
+        cfg = {"id": "p", "type": "pushover", "token": "t", "key": "k"}
+        del cfg[missing]
+        with pytest.raises(KeyError):
+            build_notifier(cfg, {})
+    with pytest.raises(KeyError):
+        build_notifier({"id": "s", "type": "slack_webhook"}, {})
+
+
+@pytest.mark.parametrize("url", ["http://hooks.example.com/services/secret-path", "hooks.example.com/secret-path"])
+def test_slack_refuses_a_url_that_is_not_https_without_printing_it(url):
+    with pytest.raises(ValueError, match="https") as caught:
+        SlackWebhookNotifier("s", url)
+    assert "secret-path" not in str(caught.value)
+
+
+@pytest.mark.parametrize("answer", [b"", b'{"stat', b"<html>"])
+def test_pushover_counts_a_200_whose_body_was_lost(answer):
+    """Anything else would send an alert again that the receiver may already have."""
+    assert PushoverNotifier("p", "t", "k").send(_hostile_entry(), _pushover_http([], answer=answer)) == 200
+
+
+def test_a_pushover_digest_that_is_cut_says_so():
+    calls = []
+    entry = {"title": "digest", "body": "\n" + "- WARNING: Example advisory\n" * 60, "tag": "warning", "link": ""}
+    PushoverNotifier("p", "t", "k").send(entry, _pushover_http(calls))
+    message = json.loads(calls[0][3])["message"]
+    assert len(message) == 1024 and message.endswith("…")
+
+
+@pytest.mark.parametrize("answer", [b'{"status":0}', b"{}"])
+def test_pushover_does_not_count_a_200_without_status_1(answer):
+    notifier = PushoverNotifier("p", "app-token", "user-key")
+    with pytest.raises(RuntimeError, match="status 1") as caught:
+        notifier.send(_hostile_entry(), _pushover_http([], answer=answer))
+    assert "app-token" not in str(caught.value) and "user-key" not in str(caught.value)
+
+
+def test_pushover_and_slack_return_a_refusal_status():
+    assert PushoverNotifier("p", "t", "k").send(_hostile_entry(), _pushover_http([], 429, b"")) == 429
+    slack = SlackWebhookNotifier("s", "https://hooks.example.com/services/x")
+    assert slack.send(_hostile_entry(), _pushover_http([], 404, b"no_service")) == 404
