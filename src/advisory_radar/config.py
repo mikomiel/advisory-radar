@@ -1133,6 +1133,11 @@ def config_from_document(
     sources = document.get("sources") or []
     notifiers = document.get("notifiers") or []
     expanded_ids = [entry["id"] for entry in (*sources, *notifiers)]
+    # JSON Feed page recovery is a documented boolean source option, normalized here so a YAML or form spelling
+    # is refused with the same message at load time and the builder receives a real bool.
+    for entry in sources:
+        if "follow_next_url" in entry:
+            entry["follow_next_url"] = _bool_option(entry["follow_next_url"], f"{entry['id']}: follow_next_url")
     # State keys join the source id and the item's guid with ":", so a colon in an id could collide with
     # another source's id+guid pair. The id is validated after expansion, when it is the value in use.
     _require(

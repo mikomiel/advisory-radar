@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from . import csaf, feeds, messages
 from .catalogue import SOURCE_SPECS
+from .config import _bool_option
 from .core import Item, _host, dsa_id, extract_ids, stored_text_keys
 from .http import Http, header, json_text, parse_json
 from .plugins import Source, SourceWindow
@@ -67,11 +68,23 @@ class RssSource:
 
     kind = "feed"
 
-    def __init__(self, source_id: str, url: str) -> None:
+    def __init__(self, source_id: str, url: str, *, follow_next_url: object = False) -> None:
         self.id = source_id
         self.url = url
+        #: Follow a JSON Feed's ``next_url`` within the same origin, bounded and until a trusted overlap.
+        self.follow_next_url = _bool_option(follow_next_url, f"{source_id}: follow_next_url")
         #: Validators from this window, stored only by ``commit`` once the pipeline captured the candidates.
         self._store: dict[str, str] | None = None
+
+    def _trusted_guids(self, state: dict) -> frozenset[str]:
+        windows = state.get("windows")
+        previous = windows.get(self.id) if isinstance(windows, dict) else None
+        if not isinstance(previous, list):
+            return frozenset()
+        prefix = f"{self.id}:"
+        return frozenset(
+            guid[len(prefix) :] if guid.startswith(prefix) else guid for guid in previous if isinstance(guid, str)
+        )
 
     def fetch(self, http: Http, state: dict) -> SourceWindow:
         stored = state.get("feeds", {}).get(self.id)
@@ -84,12 +97,22 @@ class RssSource:
                 validators["If-None-Match"] = stored["etag"]
             if isinstance(stored.get("last_modified"), str):
                 validators["If-Modified-Since"] = stored["last_modified"]
-        export, fresh = feeds.fetch_any(http, self.url, validators)
+        problems: tuple[str, ...] = ()
+        if self.follow_next_url:
+            export, fresh, problems = feeds.fetch_any_pages(
+                http,
+                self.url,
+                validators,
+                follow_next=True,
+                trusted_guids=self._trusted_guids(state),
+            )
+        else:
+            export, fresh = feeds.fetch_any(http, self.url, validators)
         # ``None`` is a 304: keep what is stored. ``{}`` is a 200 that issued no validator -- including a page
         # whose autodiscovery hop found the feed, because that validator describes the feed, not the page the
         # next poll requests. Both are held until ``commit``; see there for why the empty answer must clear.
         self._store = fresh
-        return SourceWindow(self.id, _items(export), export.truncated, _host(self.url))
+        return SourceWindow(self.id, _items(export), export.truncated, _host(self.url), problems)
 
     def commit(self, state: dict) -> None:
         """Advance the stored validators only once the pipeline has captured this window's candidates.
@@ -669,7 +692,7 @@ def webhook_item_from_payload(payload: object) -> dict | None:
 #: keys, example and docs anchor -- and is re-exported here for callers that
 #: already import this module.
 SOURCE_BUILDERS = {
-    "rss": lambda cfg, env: RssSource(cfg["id"], cfg["url"]),
+    "rss": lambda cfg, env: RssSource(cfg["id"], cfg["url"], follow_next_url=cfg.get("follow_next_url", False)),
     "freshrss": lambda cfg, env: FreshRssSource(cfg["id"], cfg["url"], cfg["token"], cfg.get("user", "admin")),
     "changedetection": lambda cfg, env: ChangedetectionSource(cfg["id"], cfg["url"], cfg["api_key"], cfg.get("tag")),
     "webhook": lambda cfg, env: WebhookSource(cfg["id"]),
