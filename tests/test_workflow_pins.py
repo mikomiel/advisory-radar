@@ -12,7 +12,6 @@ the jobs and the permissions each one holds.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
 from pathlib import Path
@@ -20,7 +19,6 @@ from pathlib import Path
 import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 # Anchored at the line: "statuses:" also contains "uses:", and a permission key is not an action reference.
 USES = re.compile(r"^[ \t]*(?:-[ \t]*)?uses:[ \t]*(\S+)", re.M)
 PINNED = re.compile(r"[^@\s]+@[0-9a-f]{40}")
@@ -41,13 +39,6 @@ def release() -> dict:
     return yaml.safe_load((WORKFLOWS / "release.yml").read_text())
 
 
-def merge_script():
-    spec = importlib.util.spec_from_file_location("automerge_loop", SCRIPTS / "automerge_loop.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def test_every_action_reference_is_a_pinned_commit():
     for name, text in workflow_texts():
         for match in USES.finditer(text):
@@ -65,20 +56,16 @@ def test_every_action_reference_is_a_pinned_commit():
 def test_the_release_workflow_is_called_only_when_the_merge_landed():
     """`workflow_run` fires on every completion of the sweep, merged or not.
 
-    The sweep completes on a schedule and after every gate or CI pass, so observing its completion
-    cost one release run per completion rather than per merge. The merge step now reports whether
-    it landed a pull request and the release workflow is called from that result.
+    The sweep completes on a schedule and after every gate pass, so observing its completion cost one
+    release run per completion rather than per merge. The merge job reports whether it landed a pull
+    request and the release workflow is called from that result.
     """
-    merge = yaml.safe_load((WORKFLOWS / "automerge.yml").read_text())
+    merge = yaml.safe_load((WORKFLOWS / "merge-guard-merge.yml").read_text())
     job = merge["jobs"]["merge"]
-    assert job["outputs"] == {"merged": "${{ steps.merge.outputs.merged }}"}
-    step = next(item for item in job["steps"] if item.get("id") == "merge")
-    # The script owns the outcome, and the order of its writes matters: a default before the queue is read, the true at
-    # the merge itself, so that a later candidate's failure cannot lose a landed merge, and neither can the branch
-    # cleanup or the comment. tests/test_automerge_loop.py runs the script and pins that order. The step is nothing
-    # but the call, so a second inline loop cannot grow back beside the tested one.
-    assert step["run"].strip() == "python3 scripts/automerge_loop.py"
-    assert (SCRIPTS / "automerge_loop.py").is_file()
+    assert job["outputs"] == {"merged": "${{ steps.gate.outputs.merged }}"}
+    step = next(item for item in job["steps"] if item.get("id") == "gate")
+    assert step["uses"].startswith("mikomiel/merge-guard@")
+    assert step["with"] == {"mode": "merge", "token": "${{ github.token }}"}
 
     release_job = merge["jobs"]["release"]
     assert release_job["needs"] == "merge"
@@ -94,19 +81,6 @@ def test_the_release_workflow_is_called_only_when_the_merge_landed():
     assert "workflow_call" in declared
     assert "workflow_dispatch" in declared
     assert "workflow_run" not in declared
-
-
-def test_the_merge_step_provides_every_setting_the_script_reads():
-    """The script ends the run when a setting is missing, so a renamed variable would turn every sweep red.
-
-    ``GH_TOKEN`` is not read by the script itself; ``gh`` and the branch cleanup it starts read it from the environment.
-    """
-    merge = yaml.safe_load((WORKFLOWS / "automerge.yml").read_text())
-    job = merge["jobs"]["merge"]
-    step = next(item for item in job["steps"] if item.get("id") == "merge")
-    provided = {**merge.get("env", {}), **job.get("env", {}), **step.get("env", {})}
-    needed = {"GH_TOKEN", *merge_script().SETTINGS.values()}
-    assert needed <= provided.keys(), f"the merge step does not provide {sorted(needed - provided.keys())}"
 
 
 def test_every_job_runs_on_a_pinned_os_release():
@@ -173,7 +147,7 @@ def test_the_merge_workflow_may_close_the_issues_its_body_names():
     someone notices -- measured on merge-guard, where human merges closed their issue one second
     after the merge and bot merges did not (mikomiel/merge-guard#62).
     """
-    merge = yaml.safe_load((WORKFLOWS / "automerge.yml").read_text())
+    merge = yaml.safe_load((WORKFLOWS / "merge-guard-merge.yml").read_text())
     # A job-level mapping replaces the workflow-level one rather than merging with it, so it is the
     # effective grant; asserting only the workflow mapping would miss an override on the merge job.
     effective = merge["jobs"]["merge"].get("permissions", merge["permissions"])

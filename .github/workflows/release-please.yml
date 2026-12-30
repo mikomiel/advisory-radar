@@ -5,14 +5,14 @@
 # Merging that pull request is the release decision; release-please then creates the `vX.Y.Z` tag and a DRAFT
 # GitHub Release, and that tag starts `release.yml`, which publishes the image and then, last, the draft.
 #
-# The release pull request always changes a sensitive path (`pyproject.toml` and the manifest), so
-# `scripts/guard_sensitive_paths.py` never lets `automerge` take it: a person merges it.
+# The release pull request always changes paths outside the ordinary allowlist (`pyproject.toml` and the
+# manifest), so a person merges it under the merge policy.
 #
-# The push trigger alone is not enough. Ordinary pull requests are merged by `automerge` with the default
-# `GITHUB_TOKEN`, and GitHub suppresses a workflow an event from that token would start. `automerge`
-# therefore calls this workflow when its own run landed a pull request, so a sweep that merges nothing
-# costs no release run. `workflow_run` is not a trigger here: it fires on every completion, merged or not.
-# `workflow_dispatch` is the manual reconciliation path, accepted only from the default branch so that a
+# The push trigger alone is not enough. Ordinary pull requests are merged by the merge-guard action with the
+# default `GITHUB_TOKEN`, and GitHub suppresses a workflow an event from that token would start.
+# `merge-guard merge` therefore calls this workflow when its run landed a pull request, so a run that merges
+# nothing costs no release run. `workflow_run` is not a trigger here: it fires on every completion, merged or
+# not. `workflow_dispatch` is the manual reconciliation path, accepted only from the default branch so that a
 # branch's copy of this privileged workflow never runs against the secret.
 #
 # The token is a fine-grained personal access token with Contents: write and Pull requests: write on this

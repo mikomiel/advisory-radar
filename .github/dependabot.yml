@@ -3,7 +3,7 @@ version: 2
 # this repository runs, and for the container files: the Dockerfile's base images
 # and the compose file. Each ecosystem opens at most five pull requests, grouped, so
 # the queue stays reviewable; every one of them is a `.github/` or packaging change
-# and therefore waits for a human merge under the automerge policy.
+# and therefore waits for a human merge under the merge policy.
 updates:
   - package-ecosystem: "uv"
     directory: "/"

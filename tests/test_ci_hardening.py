@@ -109,10 +109,9 @@ def test_ci_checks_that_the_compose_file_parses():
 def test_every_ruff_run_reads_the_files_that_an_ignore_file_lists():
     """ruff honours a .gitignore or .ignore in any directory, so one file could hide a subtree from the checks.
 
-    Nothing under ``tests/`` or ``.github/`` changes in such a pull request, so the sensitive-path guard cannot see
-    it, and a guard that listed every ``.gitignore`` would refuse ordinary work. The flag takes the files out of the
-    decision instead. Every ruff run of every workflow is held to it, so a ruff step added to another job (the
-    ``py314`` job has none today) is covered too.
+    A check that only inspected the files it can see would miss a subtree hidden by such a file; the flag takes
+    the ignore files out of the decision instead. Every ruff run of every workflow is held to it, so a ruff step
+    added to another job (the ``py314`` job has none today) is covered too.
     """
     runs = []
     for name, document in workflows().items():
