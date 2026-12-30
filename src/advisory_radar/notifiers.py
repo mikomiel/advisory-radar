@@ -86,12 +86,15 @@ class AppriseNotifier:
     def send(self, entry: dict, http: Http) -> int:
         credential = base64.b64encode(f"{self.key}:{self.password}".encode()).decode()
         url = f"{self.url}/notify/{urllib.parse.quote(self.key, safe='')}"
-        return _post_json(
+        status = _post_json(
             http,
             url,
             {"Authorization": f"Basic {credential}"},
             {"title": entry["title"], "body": entry["body"], "tag": entry["tag"], "format": "markdown"},
         )
+        if status == 204:
+            raise RuntimeError("Apprise reports no saved notification configuration (HTTP 204)")
+        return status
 
 
 class DiscordWebhookNotifier:

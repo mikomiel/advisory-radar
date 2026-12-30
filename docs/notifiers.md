@@ -71,6 +71,8 @@ notifier writes the message to the application log.
 ## apprise
 Posts `{title, body, tag, format}` to `<url>/notify/<key>` with HTTP Basic credentials `key:password`. `key`
 defaults to `alerts`. Every one of the three is a reference key, so the page takes each as a reference.
+An Apprise HTTP 204 means the key has no saved notification configuration on older gateways (e.g. v1.2.0).
+Nothing was sent: advisory-radar treats this response as a failed attempt and retries rather than marking it delivered.
 
 ```yaml
 notifiers:

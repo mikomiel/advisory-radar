@@ -662,6 +662,20 @@ def test_a_destination_that_refuses_is_reported_as_not_delivered(tmp_path):
     assert "Not delivered" in response.text and "500" in response.text
 
 
+def test_an_unconfigured_apprise_gateway_is_reported_as_not_delivered(tmp_path):
+    body = (
+        "sources: []\nnotifiers:\n  - id: ops\n    type: apprise\n    url: ${NEW_URL}\n"
+        "    password: ${NEW_PASSWORD}\n    key: ${NEW_KEY}\n"
+    )
+    page = Page(tmp_path, body=body, http=lambda *args: (204, {}, b""))
+    response = confirm(page, "ops")
+    assert response.status_code == 200
+    assert "Not delivered" in response.text and "HTTP 204" in response.text
+    assert "Accepted:" not in response.text
+    for secret in (ENV["NEW_URL"], ENV["NEW_KEY"], ENV["NEW_PASSWORD"]):
+        assert secret not in response.text
+
+
 def test_an_error_while_sending_is_reported_without_the_destination(tmp_path):
     def broken(method, url, headers, body):
         raise RuntimeError(f"cannot reach {url}")

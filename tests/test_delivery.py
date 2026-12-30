@@ -14,7 +14,7 @@ import pytest
 
 from advisory_radar import core, delivery
 from advisory_radar.config import DEFAULT_THRESHOLDS
-from advisory_radar.notifiers import build_notifier
+from advisory_radar.notifiers import AppriseNotifier, DiscordWebhookNotifier, build_notifier
 
 
 def entry(
@@ -585,6 +585,36 @@ def test_a_failed_digest_marks_one_attempt_per_covered_entry_and_retries_only_th
     # The third failed attempt parks every covered entry, and the pass then continues rather than stopping.
     assert core.deliver(state, [good, bad], no_http, NOW + 2, digest=True) is True
     assert state["pending"] == [] and len(state["parked"]) == 2
+
+
+@pytest.mark.parametrize("digest", [False, True])
+def test_apprise_no_content_retries_only_apprise(digest):
+    state = core.new_state()
+    state["pending"] = [queued("CVE-2026-1"), queued("CVE-2026-2")]
+    apprise = AppriseNotifier("apprise", "https://apprise.example.net", "alerts", "fixture-password")
+    discord = DiscordWebhookNotifier("discord", "https://discord.example.net/hook")
+    statuses = {"apprise": 204, "discord": 204}
+    sent = []
+
+    def http(method, url, headers, body):
+        channel = "apprise" if url.endswith("/notify/alerts") else "discord"
+        sent.append(channel)
+        return statuses[channel], {}, b""
+
+    # Use one entry for the ordinary path, two for a real digest.
+    if not digest:
+        state["pending"] = state["pending"][:1]
+    expected = {entry["ids"][0] for entry in state["pending"]}
+    assert core.deliver(state, [apprise, discord], http, NOW, digest=digest) is False
+    assert set(entry["ids"][0] for entry in state["pending"]) == expected
+    assert all(entry["attempts"] == 1 and entry["sent_to"] == ["discord"] for entry in state["pending"])
+    assert not state["seen"]
+    assert sent == ["apprise", "discord"]
+    statuses["apprise"] = 200
+    assert core.deliver(state, [apprise, discord], http, NOW + 1, digest=digest) is True
+    assert sent == ["apprise", "discord", "apprise"]
+    assert not state["pending"] and set(state["seen"]) == expected
+    assert all(record["outcome"] == "delivered" for record in state["seen"].values())
 
 
 def test_a_critical_escalation_is_selected_ahead_of_five_held_warnings():
