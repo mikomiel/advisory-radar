@@ -1262,6 +1262,74 @@ def test_url_secret_names_rejects_default_delimiters_in_id(tmp_path, source_id, 
         config_from_document(doc, tmp_path / "config.yml", {var: value})
 
 
+@pytest.mark.parametrize(
+    ("source_id", "var", "url", "value"),
+    [
+        ("feed-${PASS}", "PASS", "https://user:${PASS}%40feeds.example.net/feed", "synthetic-pass"),
+        ("feed-${PASS}", "PASS", "https://user%3A${PASS}%40feeds.example.net/feed", "synthetic-pass"),
+        ("feed-${TOKEN}", "TOKEN", "https://${TOKEN}%40feeds.example.net/feed", "synthetic-token"),
+        ("feed-${USER}", "USER", "https://${USER}%3Asecret%40feeds.example.net/feed", "synthetic-user"),
+    ],
+)
+def test_percent_encoded_userinfo_is_a_credential_position(tmp_path, source_id, var, url, value):
+    """An encoded ``%40`` delimiter puts the reference in userinfo, just as a raw ``@`` does."""
+    from advisory_radar.config import ConfigError, config_from_document
+
+    doc = {"sources": [{"id": source_id, "type": "rss", "url": url}], "notifiers": []}
+    with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
+        config_from_document(doc, tmp_path / "config.yml", {var: value})
+
+
+@pytest.mark.parametrize(
+    ("source_id", "env", "url"),
+    [
+        ("feed-${TOKEN}", {"TOKEN": "synthetic-token"}, "https://${TOKEN}@feeds.example.net/feed"),
+        ("feed-${PASS}", {"PASS": "synthetic-pass"}, "https://user:${PASS}@feeds.example.net/feed"),
+        (
+            "feed-${USER}",
+            {"USER": "synthetic-user", "PASS": "synthetic-pass"},
+            "https://${USER}:${PASS}@feeds.example.net/feed",
+        ),
+    ],
+)
+def test_raw_userinfo_is_a_credential_position(tmp_path, source_id, env, url):
+    from advisory_radar.config import ConfigError, config_from_document
+
+    doc = {"sources": [{"id": source_id, "type": "rss", "url": url}], "notifiers": []}
+    with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
+        config_from_document(doc, tmp_path / "config.yml", env)
+
+
+def test_percent_encoded_userinfo_still_allows_a_host_label_id(tmp_path):
+    """Decoding must move only the userinfo boundary: the host-label reference stays a name."""
+    from advisory_radar.config import config_from_document
+
+    doc = {
+        "sources": [
+            {
+                "id": "tenant-${TENANT}",
+                "type": "rss",
+                "url": "https://label%40${TENANT}.feeds.example.net/feed",
+            }
+        ],
+        "notifiers": [],
+    }
+    cfg = config_from_document(doc, tmp_path / "config.yml", {"TENANT": "north"})
+    assert cfg.sources[0]["id"] == "tenant-north"
+    mixed = {
+        "sources": [
+            {
+                "id": "tenant-${TENANT}",
+                "type": "rss",
+                "url": "https://${USER}%40${TENANT}.feeds.example.net/feed",
+            }
+        ],
+        "notifiers": [],
+    }
+    cfg = config_from_document(mixed, tmp_path / "config.yml", {"USER": "synthetic-user", "TENANT": "north"})
+    assert cfg.sources[0]["id"] == "tenant-north"
+
+
 def test_url_secret_names_allows_host_only_default_in_id(tmp_path):
     from advisory_radar.config import config_from_document
 
@@ -1272,6 +1340,22 @@ def test_url_secret_names_allows_host_only_default_in_id(tmp_path):
     cfg = config_from_document(doc, tmp_path / "config.yml", {"TENANT": "north"})
     assert cfg.sources[0]["id"] == "tenant-north"
     assert cfg.sources[0]["url"] == "https://north.example.net/feed"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://${USER}%40feeds.example.net/feed", {"USER"}),
+        ("https://${USER}:${PASS}%40feeds.example.net/feed", {"USER", "PASS"}),
+        ("https://user%3A${PASS}%40feeds.example.net/feed", {"PASS"}),
+        ("https://${USER}%40${TENANT}.example.net/feed", {"USER"}),
+        ("https://label%40${TENANT}.example.net/feed", set()),
+    ],
+)
+def test_url_secret_names_decodes_percent_encoded_userinfo(url, expected):
+    from advisory_radar.config import _url_secret_names
+
+    assert _url_secret_names(url) == expected
 
 
 @pytest.mark.parametrize(
