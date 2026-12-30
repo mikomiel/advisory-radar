@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 import re
 from pathlib import Path
@@ -31,8 +32,25 @@ def _catalog_is_usable(rows: list) -> bool:
     )
 
 
-def load_kev(http: Http, cache_path: Path, *, save: bool) -> tuple[frozenset[str], bool]:
-    """(CVE ids in the catalog, whether the catalog is known). A failed fetch falls back to the cached copy."""
+def _day_number(value: object) -> int | None:
+    """A ``YYYY-MM-DD`` calendar day as days since 1970-01-01, the unit of ``epoch // 86400``; None if it is none."""
+    try:
+        return (datetime.date.fromisoformat(value) - datetime.date(1970, 1, 1)).days if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def load_kev(
+    http: Http, cache_path: Path, *, save: bool, added: dict[str, int] | None = None
+) -> tuple[frozenset[str], bool]:
+    """(CVE ids in the catalog, whether the catalog is known). A failed fetch falls back to the cached copy.
+
+    ``added`` receives the day each CVE was added (``dateAdded``, as ``_day_number``), from the document or from the
+    cached copy. A CVE whose day is not known is absent from it, never guessed. The cache keeps the days under a key
+    of their own, which an earlier release ignores; a cache without that key is not revalidated but fetched whole.
+    """
+    if added is None:
+        added = {}
     try:
         cached = load_state_document(cache_path, KEV_CACHE_SCHEMA, "kev cache") or {}
     except (OSError, SourceError):
@@ -45,10 +63,14 @@ def load_kev(http: Http, cache_path: Path, *, save: bool) -> tuple[frozenset[str
     ):
         cached = {}  # a damaged or empty cache must not masquerade as a known empty catalog
     headers = {"Accept": "application/json"}
-    if cached.get("etag"):
-        headers["If-None-Match"] = cached["etag"]
-    if cached.get("last_modified"):
-        headers["If-Modified-Since"] = cached["last_modified"]
+    days = cached.get("added")
+    if isinstance(days, dict) and all(_day_number(day) is not None for day in days.values()):
+        added.update({cve: _day_number(day) for cve, day in days.items()})
+        if cached.get("etag"):
+            headers["If-None-Match"] = cached["etag"]
+        if cached.get("last_modified"):
+            headers["If-Modified-Since"] = cached["last_modified"]
+    # Otherwise no validator is sent: a 304 would keep the days unknown for as long as the catalog stays unchanged.
     status, response_headers, body = http("GET", KEV_URL, headers, None)
     if status == 304 and cached:
         return frozenset(cached.get("cves", [])), True
@@ -56,6 +78,19 @@ def load_kev(http: Http, cache_path: Path, *, save: bool) -> tuple[frozenset[str
     vulnerabilities = document.get("vulnerabilities") if isinstance(document, dict) else None
     if isinstance(vulnerabilities, list) and _catalog_is_usable(vulnerabilities):
         cves = sorted({row["cveID"].upper() for row in vulnerabilities})
+        dated = {
+            row["cveID"].upper(): row["dateAdded"]
+            for row in vulnerabilities
+            if _day_number(row.get("dateAdded")) is not None
+        }
+        if len(dated) < len(cves):
+            LOG.warning(
+                "kev: %d of %d entries carry no usable dateAdded; a late addition among them is not reported",
+                len(cves) - len(dated),
+                len(cves),
+            )
+        added.clear()
+        added.update({cve: _day_number(day) for cve, day in dated.items()})
         if save:
             try:
                 save_state(
@@ -66,6 +101,7 @@ def load_kev(http: Http, cache_path: Path, *, save: bool) -> tuple[frozenset[str
                         "last_modified": header(response_headers, "Last-Modified"),
                         "catalog_version": document.get("catalogVersion") if isinstance(document, dict) else None,
                         "cves": cves,
+                        "added": dated,
                     },
                 )
             except OSError as exc:

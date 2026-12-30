@@ -14,7 +14,9 @@ turns critical, and never re-sends what you already received.
   (optionally signed), SMTP, and `log` (writes each message to the application log and delivers
   nothing, for a shadow run); digests per routing group and local quiet hours for non-critical
   messages
-- Severity decision per CVE with re-evaluation window and one escalation per level; the
+- Severity decision per CVE with a 14-day re-evaluation window and one escalation per level. After the
+  window, a CVE on record that is added to CISA KEV is still reported, once
+  ([details](configuration.md#after-the-window-late-kev-additions)); the
   thresholds are configurable on `/config` globally or per source, and `/thresholds` previews
   what one advisory would be judged as and where its message would go
 - A dashboard of what needs attention — undelivered criticals, quiet-window holds, parked

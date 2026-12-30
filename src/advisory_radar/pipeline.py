@@ -351,8 +351,9 @@ def _run_pass(
     # One request at the head of the refresh stage: left alone, one that trickles in would take the whole stage on
     # every pass and leave nothing for the re-scores and the drain behind it. It gets a share of what the stage has
     # left; a download that outlasts it is a failed fetch like any other, and ``load_kev`` uses the cached copy.
+    kev_added: dict[str, int] = {}
     with upstream.at_most(KEV_SHARE):
-        kev, kev_known = load_kev(upstream, cfg.state_path.with_name(KEV_CACHE_NAME), save=not dry_run)
+        kev, kev_known = load_kev(upstream, cfg.state_path.with_name(KEV_CACHE_NAME), save=not dry_run, added=kev_added)
     intel = core.Intel(upstream, cache, clock, sleep, nvd_key=cfg.nvd_api_key, remaining=upstream.remaining)
     # Re-evaluate before classification: both share one NVD budget, and a busy news day must not starve a due
     # watch of the measurement that could escalate it. A watch created later this pass is evaluated next pass.
@@ -376,6 +377,15 @@ def _run_pass(
         **language_kwargs,
     )
     enrichment.served(state, work, outcomes)
+    # After the re-evaluation, so that what it queued for a listed CVE is in the queue and not queued twice.
+    core.sweep_kev(
+        state,
+        kev_added,
+        now,
+        thresholds=cfg.thresholds,
+        source_thresholds=cfg.source_thresholds,
+        **language_kwargs,
+    )
 
     fetched_ids: set[str] = set()
     answered: list[tuple[object, object]] = []
@@ -728,6 +738,7 @@ def _run_pass(
                 if watching is not None
                 else None
             ),
+            kev=kev,
             **language_kwargs,
         )
     newly_parked = len(state["parked"]) - parked_before

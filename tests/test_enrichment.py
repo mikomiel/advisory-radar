@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import email.utils
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -721,6 +722,327 @@ def test_an_entry_whose_lookups_keep_failing_is_dropped_at_thirty_days(tmp_path)
     clock.advance(2 * DAY)
     assert run(cfg, net, clock) == 0
     assert stored(tmp_path)["watch"] == {}, "past 30 days nothing is kept, whatever is outstanding"
+
+
+class Listed(Scored):
+    """``Scored`` with a chosen KEV catalogue (CVE -> days before NOW it was added) and a channel that can refuse."""
+
+    def __init__(self, clock: Clock, **listed: int) -> None:
+        super().__init__(clock)
+        self.listed: dict[str, int] = listed
+        self.refuse: set[str] = set()
+        self.kev_status = 200
+
+    def __call__(self, method, url, headers, body):
+        status, headers_, payload = super().__call__(method, url, headers, body)
+        if method == "POST" and json.loads(body)["ids"][0] in self.refuse:
+            self.posts.pop()
+            return 500, {}, b""
+        if url == core.KEV_URL:
+            rows = [
+                {"cveID": cve, "dateAdded": time.strftime("%Y-%m-%d", time.gmtime(NOW - age * DAY))}
+                for cve, age in {"CVE-2020-0001": 900, **self.listed}.items()
+            ]
+            return self.kev_status, {}, json.dumps({"vulnerabilities": rows}).encode()
+        return status, headers_, payload
+
+    def told(self) -> list[str]:
+        """The CVE of every escalation the channel accepted, in order."""
+        return [post["ids"][0] for post in self.posts if post["kind"] == "escalation"]
+
+
+LATE = "CVE-2099-1001"
+
+
+def on_record(age_days: int, outcome: str = "delivered", tag: str = "warning", cve: str = LATE, **event) -> dict:
+    """The ``seen`` and ``deliveries`` that one CVE first seen ``age_days`` ago left behind, in this release's form."""
+    at = NOW - age_days * DAY
+    if outcome not in ("delivered", "dropped"):
+        return {"seen": {cve: {"at": at, "outcome": outcome}}}
+    snapshot = {
+        "kind": "new",
+        "tag": tag,
+        "ids": [cve],
+        "cves": [cve],
+        "levels": {cve: tag},
+        "scores": {cve: 9.8},
+        "source": "Example Server advisory",
+        "source_id": "a",
+        "link": "https://vendor.example.com/first",
+        "at": at,
+        "queued_at": at,
+        "outcome": outcome,
+        "kev_cves": [],
+        **event,
+    }
+    kept = {key: value for key, value in snapshot.items() if value is not None}
+    return {"seen": {cve: {"at": at, "outcome": outcome, "delivery": "d1"}}, "deliveries": {"d1": kept}}
+
+
+@pytest.mark.parametrize(
+    ("outcome", "tag", "quoted"),
+    [
+        ("delivered", "warning", "sent as a warning (2026-04-04): Example Server advisory"),
+        ("delivered", "critical", "sent as critical (2026-04-04): Example Server advisory"),
+        ("dropped", "warning", "recorded (2026-04-04): Example Server advisory"),
+        ("backlog", "", f"recorded as older news and not sent (2026-04-04): {LATE}"),
+        ("suppressed", "", f"recorded as LOW and not sent (2026-04-04): {LATE}"),
+    ],
+)
+def test_a_kev_addition_long_after_the_watch_ended_is_reported_exactly_once(tmp_path, outcome, tag, quoted):
+    prepare(tmp_path, **on_record(200, outcome, tag))
+    clock = Clock()
+    net = Listed(clock, **{LATE: 0})
+    cfg = config(tmp_path, ids=("a",))
+    assert run(cfg, net, clock) == 0
+    assert net.told() == [LATE]
+    [post] = net.posts
+    assert post["tag"] == "critical" and "added to the CISA KEV catalog" in post["body"]
+    assert quoted in post["body"].replace("\\", "")  # without the Markdown escapes
+    for _ in range(3):
+        clock.advance(DAY)
+        assert run(cfg, net, clock) == 0
+    assert net.told() == [LATE], "told once, and never again"
+
+
+@pytest.mark.parametrize(
+    ("record", "added"),
+    [
+        (on_record(200, "filtered"), 0),
+        (on_record(3, "backlog"), 10),  # a new installation: the addition is older than the first sight
+        (on_record(200), 31),
+        (on_record(0, "delivered", "critical", kev_cves=[LATE]), 0),  # listed when its first message was classified
+        ({}, 0),  # never seen here
+    ],
+)
+def test_a_kev_addition_that_is_not_news_here_sends_nothing(tmp_path, record, added):
+    prepare(tmp_path, **record)
+    clock = Clock()
+    net = Listed(clock, **{LATE: added})
+    assert run(config(tmp_path, ids=("a",)), net, clock) == 0
+    assert net.posts == []
+
+
+def test_a_cve_listed_when_it_is_classified_gets_no_second_message(tmp_path):
+    prepare(tmp_path, seeded={"a": True})
+    clock = Clock()
+    net = Listed(clock, **{LATE: 0})
+    net.feeds["https://a.example.com/feed"] = advisory("fresh", [LATE, "CVE-2099-1002"])
+    cfg = config(tmp_path, ids=("a",))
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert [(post["kind"], post["tag"]) for post in net.posts] == [("new", "critical")]
+    [event] = stored(tmp_path)["deliveries"].values()
+    assert event["kev_cves"] == [LATE], "the event names the listed CVE only"
+
+
+@pytest.mark.parametrize("level", ["warning", "critical"])
+def test_the_re_evaluation_and_the_sweep_never_both_report_one_addition(tmp_path, level):
+    """Inside the 14 days: due for its daily re-score, both would find the addition in the same pass."""
+    prepare(tmp_path, watch={LATE: aged(3, level=level, judged=level, cvss=7.5)}, **on_record(3, "delivered", level))
+    clock = Clock()
+    net = Listed(clock, **{LATE: 0})
+    cfg = config(tmp_path, ids=("a",))
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert net.told() == [LATE]
+    assert stored(tmp_path)["watch"][LATE]["level"] == "critical"
+
+
+def test_an_addition_while_the_first_message_waits_in_quiet_hours_is_told_once_afterwards(tmp_path):
+    prepare(tmp_path, seeded={"a": True})
+    hour = time.localtime(NOW).tm_hour
+    clock = Clock()
+    net = Listed(clock)
+    net.feeds["https://a.example.com/feed"] = advisory("held", [LATE])
+    quiet = f"{hour:02}:00-{(hour + 9) % 24:02}:00"
+    cfg = config(tmp_path, ids=("a",), quiet_hours=quiet)
+    assert run(cfg, net, clock) == 0
+    assert net.posts == [] and len(stored(tmp_path)["pending"]) == 1
+    net.listed[LATE] = 0
+    clock.advance(9 * 3600)  # the window is over, and in UTC it is the day after the addition
+    for _ in range(4):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert [(post["kind"], post["tag"]) for post in net.posts] == [("new", "warning"), ("escalation", "critical")]
+
+
+def test_quiet_hours_do_not_hold_a_late_kev_addition(tmp_path):
+    prepare(tmp_path, **on_record(200))
+    hour = time.localtime(NOW).tm_hour
+    clock = Clock()
+    net = Listed(clock, **{LATE: 0})
+    assert run(config(tmp_path, ids=("a",), quiet_hours=f"{hour:02}:00-{(hour + 2) % 24:02}:00"), net, clock) == 0
+    assert net.told() == [LATE]
+
+
+def test_a_late_addition_is_told_only_by_a_delivery(tmp_path):
+    """Refused, it stays queued once; parked, it waits for the operator; dropped, it is owed again a day later."""
+    prepare(tmp_path, **on_record(200))
+    clock = Clock()
+    net = Listed(clock, **{LATE: 0})
+    net.refuse.add(LATE)
+    cfg = config(tmp_path, ids=("a",))
+    for _ in range(5):
+        run(cfg, net, clock)
+        state = stored(tmp_path)
+        assert len(state["pending"]) + len(state["parked"]) == 1, "one message, however many passes"
+    assert len(state["parked"]) == 1
+    assert core.manage_parked(cfg.store(), False, int(clock.now)) == 0
+    net.refuse.clear()
+    assert run(cfg, net, clock) == 0
+    assert net.told() == [], "the operator's drop is not undone by the next pass"
+    clock.advance(DAY)
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert net.told() == [LATE]
+
+
+@pytest.mark.parametrize(("accepted", "told"), [((), [LATE]), (("ops",), [])])
+def test_a_dropped_escalation_is_owed_again_only_when_no_channel_accepted_it(tmp_path, accepted, told):
+    state = core.new_state()
+    state["seen"][LATE] = {"at": NOW - 200 * DAY, "outcome": "backlog"}
+    core.sweep_kev(state, {LATE: NOW // DAY - 2}, NOW - 2 * DAY, thresholds=DEFAULT_THRESHOLDS)
+    [entry] = state["pending"]
+    core._delivered(state, entry, NOW - 2 * DAY, outcome="dropped", delivered_to=accepted)
+    prepare(tmp_path, seen=state["seen"], deliveries=state["deliveries"])
+    clock = Clock()
+    net = Listed(clock, **{LATE: 2})
+    for _ in range(3):
+        assert run(config(tmp_path, ids=("a",)), net, clock) == 0
+        clock.advance(DAY)
+    assert net.told() == told
+
+
+def test_a_burst_of_late_additions_is_spread_over_passes_without_losing_one(tmp_path):
+    cves = [f"CVE-2099-{2000 + n}" for n in range(core.KEV_SWEEP_PER_PASS * 2 + 1)]
+    at = NOW - 200 * DAY
+    prepare(tmp_path, seen={cve: {"at": at, "outcome": "backlog"} for cve in cves})
+    clock = Clock()
+    net = Listed(clock, **dict.fromkeys(cves, 0))
+    cfg = config(tmp_path, ids=("a",))
+    for expected in (3, 6, 7, 7):
+        assert run(cfg, net, clock) == 0
+        assert len(net.told()) == expected
+    assert sorted(net.told()) == cves
+
+
+def test_a_refused_or_parked_escalation_for_another_reason_does_not_silence_the_addition(tmp_path):
+    waiting = {
+        "kind": "escalation",
+        "tag": "critical",
+        "ids": [LATE],
+        "cves": [LATE],
+        "levels": {},
+        "kev": False,
+        "title": "EPSS",
+        "body": "b",
+        "source": "s",
+        "link": "",
+        "queued_at": NOW - DAY,
+        "attempts": 3,
+        "first_attempt_at": NOW - DAY,
+        "parked_at": NOW - DAY,
+    }
+    prepare(tmp_path, parked=[waiting], **on_record(200))
+    clock = Clock()
+    net = Listed(clock, **{LATE: 0})
+    run(config(tmp_path, ids=("a",)), net, clock)
+    assert net.told() == [LATE]
+    assert len(stored(tmp_path)["parked"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        # An earlier release wrote no ``kev_cves``. A first message of the day of the addition is ambiguous when its
+        # score alone could make it critical, and is then reported; otherwise only KEV or SSVC can have decided it.
+        (on_record(0, "delivered", "critical", kev_cves=None), [LATE]),
+        (on_record(0, "delivered", "critical", kev_cves=None, scores={LATE: 5.0}), []),
+        (on_record(0, "delivered", "warning", kev_cves=None, scores={LATE: 5.0}), [LATE]),
+    ],
+)
+def test_a_first_message_of_an_earlier_release_is_judged_by_what_it_holds(tmp_path, record, expected):
+    prepare(tmp_path, **record)
+    clock = Clock()
+    net = Listed(clock, **{LATE: 0})
+    assert run(config(tmp_path, ids=("a",)), net, clock) == 0
+    assert net.told() == expected
+
+
+@pytest.mark.parametrize("delivered", [True, False])
+def test_a_kev_escalation_of_an_earlier_release_is_not_sent_again(tmp_path, delivered):
+    record = on_record(10)
+    escalation = {"kind": "escalation", "tag": "critical", "ids": [LATE], "cves": [LATE], "levels": {}, "source": "s"}
+    escalation |= {"title": "t", "link": "", "queued_at": NOW - 2 * DAY}
+    if delivered:
+        record["deliveries"]["d2"] = {**escalation, "at": NOW - 2 * DAY, "outcome": "delivered"}
+    else:
+        record["pending"] = [{**escalation, "body": "b", "kev": True}]
+    prepare(tmp_path, **record)
+    clock = Clock()
+    net = Listed(clock, **{LATE: 2})
+    cfg = config(tmp_path, ids=("a",))
+    assert run(cfg, net, clock) == run(cfg, net, clock) == 0
+    assert net.told() == ([] if delivered else [LATE])
+
+
+def test_a_catalogue_without_days_sends_nothing_and_an_unreadable_one_uses_the_days_it_cached(tmp_path):
+    from advisory_radar.kev import KEV_CACHE_SCHEMA
+
+    prepare(tmp_path, **on_record(200))
+    cache = tmp_path / "kev.json"
+    old = {"schema": KEV_CACHE_SCHEMA, "etag": "e0", "last_modified": "", "cves": [LATE]}
+    save_state(cache, old)
+    clock = Clock()
+    net = Listed(clock)
+    net.kev_status = 500
+    cfg = config(tmp_path, ids=("a",))
+    assert run(cfg, net, clock) == 0
+    assert net.posts == [] and LATE in stored(tmp_path)["seen"], "no day is known: nothing sent, nothing removed"
+    cache.unlink()
+    assert run(cfg, net, clock) == 0
+    assert net.posts == [] and LATE in stored(tmp_path)["seen"]
+    save_state(cache, {**old, "added": {LATE: time.strftime("%Y-%m-%d", time.gmtime(NOW))}})
+    assert run(cfg, net, clock) == 0
+    assert net.told() == [LATE], "a cached hit is positive evidence although the catalogue could not be read"
+
+
+@pytest.mark.parametrize("quiet", [None, "00:00-00:00"])
+def test_messages_that_name_a_kev_cve_are_sent_first_and_take_no_critical_out_of_the_window(quiet):
+    """Both delivery loops: message by message, and the grouped one that quiet hours select."""
+    from advisory_radar.delivery import parse_quiet_hours
+
+    def queued(cve: str, tag: str) -> dict:
+        entry = {"kind": "new", "tag": tag, "title": cve, "body": "b", "ids": [cve], "cves": [cve], "source": "s"}
+        return {**entry, "link": "", "levels": {cve: tag}, "queued_at": NOW}
+
+    class Channel:
+        id = "ops"
+
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        def send(self, entry, http) -> int:
+            self.sent.append(entry["title"])
+            return 200
+
+    listed = {"CVE-2099-3009", "CVE-2099-3001"}
+    for criticals, expected in (
+        (2, ["CVE-2099-3001", "CVE-2099-3009", "CVE-2099-3000", "CVE-2099-4000", "CVE-2099-4001"]),
+        (6, ["CVE-2099-3001", "CVE-2099-3000", "CVE-2099-3002", "CVE-2099-3003", "CVE-2099-3004"]),
+    ):
+        state = core.new_state()
+        state["pending"] = [queued(f"CVE-2099-400{n}", "warning") for n in range(5)]
+        state["pending"] += [queued(f"CVE-2099-300{n}", "critical") for n in range(criticals)]
+        state["pending"].append(queued("CVE-2099-3009", "warning"))
+        channel = Channel()
+        window = None if quiet is None else parse_quiet_hours(quiet)
+        assert core.deliver(state, [channel], None, NOW, quiet_hours=window, kev=listed)
+        assert channel.sent == expected
 
 
 def test_the_coverage_is_on_the_dashboard_and_in_the_metrics_after_a_restart(tmp_path):
