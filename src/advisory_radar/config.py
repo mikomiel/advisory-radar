@@ -15,6 +15,7 @@ import ipaddress
 import math
 import os
 import re
+import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,7 @@ from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS
 from .delivery import QuietHours, parse_quiet_hours
 from .inventory import INVENTORY_NAME
 from .messages import DEFAULT_LANGUAGE, LANGUAGES
-from .routing import MATCH_KEYS, SEVERITY_TAGS
+from .routing import INVENTORY_STATUSES, MATCH_KEYS, SEVERITY_TAGS
 from .storage import Store, store_for
 from .watchlist import WATCHLIST_NAME
 
@@ -131,6 +132,34 @@ def forwarded_allow_ips(env: Mapping[str, str]) -> list[str]:
                 f"{FORWARDED_ALLOW_IPS_VARIABLE}: {entry!r} would trust every client; list the proxy's addresses"
             )
     return entries or list(DEFAULT_FORWARDED_ALLOW_IPS)
+
+
+ROOT_PATH_VARIABLE = "ADVISORY_RADAR_ROOT_PATH"
+_RESERVED_ROOT_SEGMENTS = frozenset(
+    {"advisories", "alerts", "api", "config", "healthz", "inbox", "inventory", "login", "logout", "metrics"}
+) | frozenset(
+    {"openapi.json", "parked", "readyz", "reload", "run", "runs", "sources", "thresholds", "watchlist", "webhooks"}
+)
+
+
+def root_path(env: Mapping[str, str]) -> str:
+    """The URL prefix under which the web UI is published, from ``ADVISORY_RADAR_ROOT_PATH``."""
+    raw = env.get(ROOT_PATH_VARIABLE, "")
+    if raw in ("", "/"):
+        return ""
+    if any(ord(ch) <= 0x20 or ord(ch) >= 0x7F for ch in raw):
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: must contain printable ASCII characters without spaces")
+    if not raw.startswith("/"):
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: must start with '/'")
+    if "//" in raw or any(ch in raw for ch in ("?", "#", ":", "\\")) or ".." in raw:
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: {raw!r} is not a valid URL path prefix")
+    trimmed = raw[:-1] if raw.endswith("/") else raw
+    if "." in trimmed.split("/"):
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: {raw!r} must not contain '.' path segments")
+    first = trimmed.split("/", 2)[1]
+    if first in _RESERVED_ROOT_SEGMENTS:
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: {raw!r} conflicts with built-in route '/{first}'")
+    return trimmed
 
 
 def _expand(
@@ -599,17 +628,18 @@ def _url_secret_names(value: object) -> set[str]:
     ]
     cut = min(ends) if ends else len(rest)
     authority, tail = rest[:cut], rest[cut:]
-    authority_masked = rest_masked[:cut]
     names = _reference_names(tail)
-    at = authority_masked.rfind("@")
-    if at >= 0:
-        names |= _reference_names(authority[:at])
     for match in _ENV_RE.finditer(authority):
         default = match.group(2)
         if default is not None and not re.fullmatch(r"[A-Za-z0-9._:-]*", default):
             # A non-host character inside any authority default can shift URL boundaries for the whole authority.
-            names |= _reference_names(authority)
-            break
+            return names | _reference_names(authority)
+    # Match ``http._host_of``: the transport unquotes the authority before splitting userinfo from the host, so
+    # an encoded ``%40`` delimiter puts a reference in userinfo exactly like a literal ``@``.
+    decoded_authority = urllib.parse.unquote(authority)
+    at = decoded_authority.rfind("@")
+    if at >= 0:
+        names |= _reference_names(decoded_authority[:at])
     return names
 
 
@@ -974,6 +1004,16 @@ def _routing(document: dict, notifiers: list[dict], *, strict: bool = True) -> t
                 validated[key] = number
             elif key == "kev":
                 validated[key] = _bool_option(value, position)
+            elif key == "inventory":
+                _require(
+                    isinstance(value, list) and bool(value) and all(isinstance(v, str) for v in value),
+                    f"{position} must be a non-empty list of inventory statuses",
+                )
+                _require(
+                    all(v in INVENTORY_STATUSES for v in value),
+                    f"{position} entries must be one of {sorted(INVENTORY_STATUSES)}",
+                )
+                validated[key] = list(dict.fromkeys(value))
             else:
                 _require(isinstance(value, str) and bool(value), f"{position} must be a non-empty string")
                 if key == "tag":
@@ -1121,6 +1161,16 @@ def config_from_document(
     sources = document.get("sources") or []
     notifiers = document.get("notifiers") or []
     expanded_ids = [entry["id"] for entry in (*sources, *notifiers)]
+    # JSON Feed page recovery is a documented boolean source option, normalized here so a YAML or form spelling
+    # is refused with the same message at load time and the builder receives a real bool. Like ``enabled``, a
+    # state-only lenient load leaves an unresolved reference as the safe default false instead of failing.
+    for entry in sources:
+        if "follow_next_url" in entry:
+            raw_follow = entry["follow_next_url"]
+            if lenient and isinstance(raw_follow, str) and _ENV_RE.search(raw_follow):
+                entry["follow_next_url"] = False
+            else:
+                entry["follow_next_url"] = _bool_option(raw_follow, f"{entry['id']}: follow_next_url")
     # State keys join the source id and the item's guid with ":", so a colon in an id could collide with
     # another source's id+guid pair. The id is validated after expansion, when it is the value in use.
     _require(

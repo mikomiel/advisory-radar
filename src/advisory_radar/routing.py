@@ -17,10 +17,11 @@ from collections.abc import Sequence
 
 #: The keys a route's ``match`` mapping may carry; ``config`` refuses any other and validates each value by
 #: its key.
-MATCH_KEYS = frozenset({"source", "tag", "product", "ids", "min_cvss", "epss_gte", "kev"})
+MATCH_KEYS = frozenset({"source", "tag", "product", "ids", "min_cvss", "epss_gte", "kev", "inventory"})
 #: The only tags a queued message can carry: they are its severity word (``core.LEVEL_LABEL``). A rule matching
 #: any other value could never fire, so ``config`` refuses it instead of accepting a rule that delivers nothing.
 SEVERITY_TAGS = frozenset({"critical", "warning"})
+INVENTORY_STATUSES = frozenset({"applies", "not_affected", "unknown"})
 
 
 def _strings(value: object) -> tuple[str, ...]:
@@ -86,6 +87,11 @@ def _matches(entry: dict, match: object) -> bool:
             highest = _highest(entry.get(field))
             if bar is None or highest is None or highest < bar:
                 return False
+    if "inventory" in match:
+        wanted = _strings(match["inventory"])
+        status = entry.get("inventory")
+        if not wanted or not isinstance(status, str) or status not in wanted:
+            return False
     # ``None`` is "membership was not measured" (the KEV catalog was unreadable), so it satisfies neither
     # ``kev: true`` nor ``kev: false`` -- as an entry written before the key existed does.
     return "kev" not in match or entry.get("kev") is match["kev"]

@@ -18,6 +18,7 @@ import contextvars
 import json
 import os
 import sqlite3
+import stat
 import time
 import urllib.parse
 from collections.abc import Iterator
@@ -119,6 +120,20 @@ def _store_unavailable(path: Path, exc: BaseException) -> StoreUnavailable:
     return StoreUnavailable(f"the state store at {path} is unavailable: {exc}")
 
 
+_StatToken = tuple[int, int, int, int, int, int, int, int]
+
+
+def _stat_fields(st: os.stat_result) -> _StatToken:
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
+def _stat_token(path: Path) -> _StatToken | None:
+    try:
+        return _stat_fields(os.stat(path))
+    except OSError:
+        return None
+
+
 class Store(Protocol):
     """What the pipeline needs from wherever the document lives: its bytes, and the exclusive lock."""
 
@@ -147,6 +162,9 @@ class JsonStore:
     def __repr__(self) -> str:
         # A path identifies the store and carries no credential; a message can quote it.
         return f"JsonStore({str(self._path)!r})"
+
+    def version_token(self) -> _StatToken | None:
+        return _stat_token(self._path)
 
     def load(self) -> dict | None:
         return load_state_document(self._path, self._schema, self._owner)
@@ -257,6 +275,19 @@ class SqliteStore:
     def __repr__(self) -> str:
         return f"SqliteStore({str(self._path)!r})"
 
+    def version_token(self) -> tuple[_StatToken, _StatToken | None] | None:
+        main = _stat_token(self._path)
+        if main is None:
+            return None
+        wal_path = self._path.with_name(self._path.name + "-wal")
+        try:
+            st = os.stat(wal_path)
+        except FileNotFoundError:
+            return (main, None)
+        except OSError:
+            return None
+        return (main, _stat_fields(st))
+
     def load(self) -> dict | None:
         connection = None
         try:
@@ -360,7 +391,8 @@ class SqliteStore:
         try:
             # SQLite applies the process umask, which would leave the document world-readable;
             # ``state.save_json`` earns the same protection with an explicit chmod on the temporary file.
-            os.chmod(self._path, 0o600)
+            if stat.S_IMODE(os.stat(self._path).st_mode) != 0o600:
+                os.chmod(self._path, 0o600)
             # Per connection, not per database: only journal_mode is stored in the file header.
             connection.execute("PRAGMA synchronous = FULL")
         except BaseException:
@@ -573,6 +605,9 @@ class PostgreSqlStore:
     def __repr__(self) -> str:
         # Host and database identify the store; the URL's password must never appear in a traceback or a log.
         return f"PostgreSqlStore(host={self._host!r}, database={self._database!r})"
+
+    def version_token(self) -> None:
+        return None
 
     def load(self) -> dict | None:
         with self._connection() as connection:

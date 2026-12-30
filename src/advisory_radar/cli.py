@@ -1,10 +1,13 @@
-"""Command line: run | once | dry-run | test-notify | release-parked | drop-parked | sources | healthcheck | check."""
+"""Command line: run | once | dry-run | test-notify | release-parked | drop-parked | sources | healthcheck | check
+| check-update.
+"""
 
 from __future__ import annotations
 
 import argparse
 import datetime
 import http.client
+import json
 import logging
 import signal
 import sys
@@ -17,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from . import core, notifiers, pipeline, watchlist
+from . import __version__, core, notifiers, pipeline, updates, watchlist
 from .catalogue import SOURCE_SPECS
 from .config import (
     MIN_SECRET_LENGTH,
@@ -28,6 +31,7 @@ from .config import (
     env_secret,
     forwarded_allow_ips,
     load_config,
+    root_path,
     secret_values,
 )
 from .delivery import QuietHours
@@ -61,6 +65,7 @@ def _parser() -> argparse.ArgumentParser:
     import os
 
     default_config = Path(os.environ.get("ADVISORY_RADAR_CONFIG", DEFAULT_CONFIG))
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "--config",
         type=Path,
@@ -102,6 +107,11 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument(
         "--config", type=Path, default=argparse.SUPPRESS, help="YAML config path (default: the global --config)"
     )
+    check_update = sub.add_parser(
+        "check-update",
+        help="check GitHub Releases for a newer version (no config, secret, or state needed)",
+    )
+    check_update.add_argument("--json", action="store_true", help="emit deterministic single-line JSON output")
     return parser
 
 
@@ -137,6 +147,30 @@ def _list_sources() -> int:
         print(f"  required: {', '.join(spec.required) or '(none)'}")
         print(f"  optional: {', '.join(spec.optional) or '(none)'}")
         print(f"  docs: {spec.docs_anchor}")
+    return 0
+
+
+def _check_update(args: argparse.Namespace, http: Http) -> int:
+    """Compare the running version with the newest GitHub release, without reading config or state."""
+    try:
+        result = updates.check_for_update(http)
+    except updates.UpdateCheckError as exc:
+        LOG.error("check-update: %s", exc)
+        return 1
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, separators=(",", ":"), sort_keys=True))
+        return 0
+    current = result["current_version"]
+    latest = result["latest_version"]
+    if result["status"] == "update_available":
+        print(f"update available: {current} -> {latest}")
+        print(f"release: {result['release_url']}")
+        print("upgrade: see docs/deployment.md#image-tags-updates-and-rollback")
+    elif result["status"] == "dev_build":
+        print(f"dev build: {current} (latest release {latest})")
+        print(f"release: {result['release_url']}")
+    else:
+        print(f"up to date: {current} (latest {latest})")
     return 0
 
 
@@ -257,6 +291,7 @@ def _check(config_path: Path, runtime: Runtime, environment: Mapping[str, str], 
     try:
         watchlist_status = _check_watchlist(cfg)
         forwarded_allow_ips(environment)
+        root_path(environment)
         env_secret(environment, "ADVISORY_RADAR_AUTH_TOKEN", minimum=MIN_SECRET_LENGTH)
         env_secret(environment, "ADVISORY_RADAR_WEBHOOK_SECRET", minimum=MIN_SECRET_LENGTH)
     except (ConfigError, SourceError) as exc:
@@ -470,6 +505,8 @@ def main(
     # either, so it is dispatched before load_config.
     if args.command == "sources" and args.sources_command == "list":
         return _list_sources()
+    if args.command == "check-update":
+        return _check_update(args, http)
     if args.command == "healthcheck":
         # A probe needs the web port only: no source or notifier is built, only web.port's env/file reference is
         # read, no state is read and no lock is taken, so it can neither disturb a running pass nor be blocked.
@@ -545,6 +582,7 @@ def main(
             try:
                 app = create_app(runtime, environment, run_pass=one_pass)
                 forwarded = forwarded_allow_ips(environment)
+                prefix = root_path(environment)
             except ConfigError as exc:
                 # A missing, short or unreadable auth token or webhook secret, or a proxy list that trusts every
                 # client, is a startup error like a bad configuration file: one line, exit 1, and no scheduler or
@@ -570,6 +608,7 @@ def main(
                     port=runtime.cfg.web_port,
                     log_level="warning",
                     forwarded_allow_ips=forwarded,
+                    root_path=prefix,
                 )
             finally:
                 # Shutdown is not a reason to fetch and notify again: stop the schedule and leave. The wake

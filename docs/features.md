@@ -42,7 +42,9 @@ turns critical, and never re-sends what you already received.
   by upload on `/inventory` or from a drop directory, and the advisory page says whether the
   installed version applies (with the fix), is not affected, or is unknown, kept apart from text
   relevance, with the file, digest and time it came from; bounded, never executed, and with no
-  effect on routing or notifications ([details](inventory.md))
+  change to classification or priority. Routing, digests and notifications are unchanged unless
+  you opt in with a `match.inventory` route over `applies`, `not_affected` or `unknown`
+  ([details](inventory.md#routing-on-inventory-evidence))
 - Web UI + REST API, in-process scheduler (default every 15 min), atomic state on a volume:
   a JSON file by default, SQLite or PostgreSQL when `storage` says so
 - Per-entry release/drop on the parked queue, next to the bulk actions: each row shows its

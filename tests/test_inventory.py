@@ -280,6 +280,25 @@ def test_the_subject_is_checked_field_by_field_like_a_component(subject, message
 # --- scan results -------------------------------------------------------------------------------------
 
 
+def test_a_scan_captured_from_osv_scanner_v281_imports_with_the_pinned_fields():
+    """OSV-Scanner v2.8.1 output for a purpose-built package-lock.json; only source.path is normalized."""
+    fixture = Path(__file__).with_name("fixtures") / "osv-scanner-v2.8.1-npm-ini.json"
+    document = document_of(fixture.read_bytes(), "scan.json")
+    assert document["format"] == "osv-scanner"
+    assert document["complete"] is False
+    assert document["components"] == [{"ecosystem": "npm", "name": "ini", "version": "1.3.5"}]
+    assert document["findings"] == [
+        {
+            "ids": ["GHSA-qqgx-2p2h-9c37", "CVE-2020-7788", "SNYK-JS-INI-1048974"],
+            "ecosystem": "npm",
+            "name": "ini",
+            "version": "1.3.5",
+            "fixed": "1.3.6",
+            "called": None,
+        }
+    ]
+
+
 def test_an_osv_scanner_result_becomes_components_and_findings_with_normalised_ids():
     data = osv_scanner(
         scan_finding("npm", PACKAGE, "2.3.0", GHSA, aliases=("cve-2026-0001",), fixed="2.3.1", called=True),

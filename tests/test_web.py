@@ -869,7 +869,7 @@ def test_the_authenticated_pages_still_read_the_state_live(tmp_path, monkeypatch
     save_state(tmp_path / "state.json", state)
     second = client.get("/api/state").json()
     assert "CVE-2026-9" not in first["seen"] and "CVE-2026-9" in second["seen"]
-    assert len(reads) == 2, "a signed-in page is never served from the probe cache"
+    assert len(reads) == 1, "first reuses the unchanged cache from sign-in; save invalidates immediately"
 
 
 def test_concurrent_probes_wait_for_the_read_in_progress(tmp_path, monkeypatch):
@@ -1865,6 +1865,54 @@ def test_a_kev_value_that_is_not_a_boolean_is_refused(tmp_path):
     assert runtime.cfg.routes[0]["match"]["kev"] is True, "the running rules are unchanged"
 
 
+def _inv_client(tmp_path: Path, inv: str = "[applies, unknown]", extra: dict[str, str] | None = None):
+    p = tmp_path / "config.yml"
+    p.write_text(
+        PREDICATE_CONFIG.replace("{min_cvss: 9.5, epss_gte: 0.3, kev: true}", f"{{inventory: {inv}}}")
+        + f"state_path: {tmp_path}/state.json\n"
+    )
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, **PREDICATE_ENV, **(extra or {})}
+    rt = Runtime.build(p, env, clock=lambda: float(NOW))
+    save_state(rt.cfg.state_path, core.new_state())
+    return TestClient(create_app(rt, env, clock=lambda: float(NOW))), rt
+
+
+def test_routes_form_and_preview_inventory(tmp_path):
+    cl, rt = _inv_client(tmp_path)
+    csrf, fp = config_form(cl, TOKEN)
+    page = cl.get("/config").text
+    assert all(f"name='route:1:inventory' value='{s}' checked" in page for s in ("applies", "unknown"))
+    assert "name='route:1:inventory' value='not_affected'>" in page
+    post = lambda **kw: cl.post("/config/routes", data={"csrf": csrf, "fingerprint": fp, **kw}, follow_redirects=False)  # noqa: E731
+    bad = post(**{"route:1:inventory": ["applies", "bogus"], "route:1:notifiers": ["phone"]})
+    assert bad.status_code == 400 and "match.inventory" in bad.text and not settings_path(rt.cfg.state_path).exists()
+    assert all(f"name='route:1:inventory' value='{s}' checked" in bad.text for s in ("applies", "bogus"))
+    assert (
+        post(**{"route:1:inventory": ["not_affected"], "route:1:notifiers": ["phone"], "default": ["ops"]}).status_code
+        == 303
+    )
+    assert rt.cfg.routes[0]["match"] == {"inventory": ["not_affected"]}
+    get = lambda **q: cl.get("/thresholds", params={"preview": "1", "cvss": "9.0", **q})  # noqa: E731
+    assert "inventory evidence" in get().text and "Routing:" not in get().text
+    assert "Routing: <b>route 1</b>" in get(inventory="not_affected").text
+    assert "Routing: <b>default</b>" in get(inventory="applies").text
+    assert "Routing: <b>route 1</b>" in get(kind="escalation", ids="CVE-2026-1234", inventory="not_affected").text
+    assert get(inventory="bad").status_code == 400
+    csrf, fp = config_form(cl, TOKEN)
+    assert post(**{"route:1:tag": "critical", "route:1:notifiers": ["phone"]}).status_code == 303
+    assert "inventory" not in rt.cfg.routes[0]["match"]
+    sub = tmp_path / "r"
+    sub.mkdir()
+    rcl, rrt = _inv_client(sub, "['${INV}']", {"INV": "applies"})
+    csrf, fp = config_form(rcl, TOKEN)
+    rp = rcl.get("/config").text
+    assert "value='${INV}' checked>${INV} (reference)" in rp and "value='applies'>applies</label>" in rp
+    assert "value='[redacted]'" not in rp
+    d = {"csrf": csrf, "fingerprint": fp, "route:1:inventory": ["${INV}"], "route:1:notifiers": ["phone"]}
+    assert rcl.post("/config/routes", data=d, follow_redirects=False).status_code == 303
+    assert load_settings(settings_path(rrt.cfg.state_path))["routes"][0]["match"]["inventory"] == ["${INV}"]
+
+
 def test_a_legacy_identity_utf8_cannot_encode_still_renders_the_alerts_page(tmp_path):
     """One stored identity that is not a Unicode scalar value must not turn the whole page into a 500."""
     client, token = make_client(tmp_path)
@@ -2552,3 +2600,342 @@ def test_failed_inventory_write_logs_class_and_redacted_single_line_reason(tmp_p
         assert "\n" not in message and "\r" not in message
     finally:
         runtime.detach_redaction()
+
+
+def _make_store_client(tmp_path: Path, *, extra: str = "", clock: float = 1792600060, run_pass=None):
+    cfg = tmp_path / "config.yml"
+    cfg.write_text(f"sources: []\nnotifiers: []\nstate_path: {tmp_path}/state.json\n{extra}web:\n  port: 8080\n")
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, "ADVISORY_RADAR_INSECURE_COOKIES": "1"}
+    runtime = Runtime.build(cfg, env, clock=lambda: clock)
+    return TestClient(create_app(runtime, env, clock=lambda: clock, run_pass=run_pass)), runtime
+
+
+def test_load_state_caches_unchanged_json_and_sqlite_stores(tmp_path, monkeypatch):
+    from advisory_radar.storage import JsonStore, SqliteStore
+
+    for store_cls, use_sqlite in ((JsonStore, False), (SqliteStore, True)):
+        sub = tmp_path / store_cls.__name__
+        sub.mkdir()
+        extra = f"storage: sqlite:///{sub}/state.db\n" if use_sqlite else ""
+        client, runtime = _make_store_client(sub, extra=extra)
+        state = core.new_state()
+        state["seen"]["CVE-2026-1"] = {"at": 1792600000, "outcome": "delivered"}
+        runtime.cfg.store().save(state)
+        reads: list[int] = []
+        real_load = store_cls.load
+        monkeypatch.setattr(store_cls, "load", lambda self, _r=real_load, _n=reads: (_n.append(1), _r(self))[1])
+        signed_in(client, TOKEN)
+        assert client.get("/").status_code == 200 and client.get("/alerts").status_code == 200
+        assert len(reads) == 1
+
+
+def test_load_state_invalidates_immediately_on_writes(tmp_path):
+    def run_pass(lock_blocking: bool = False) -> int:
+        store = runtime.cfg.store()
+        with store.lock(blocking=lock_blocking):
+            cur = store.load() or core.new_state()
+            cur["seen"]["CVE-2026-RUN"] = {"at": 1792600010, "outcome": "delivered"}
+            store.save(cur)
+        return 0
+
+    def pe(tag: str, cid: str, at: int) -> dict:
+        return {"kind": "new", "tag": tag, "title": cid, "ids": [cid], "queued_at": at}
+
+    client, runtime = _make_store_client(tmp_path, run_pass=run_pass)
+    st = core.new_state()
+    st["parked"].append(pe("critical", "CVE-2026-P1", 1792600000))
+    runtime.cfg.store().save(st)
+    csrf = signed_in(client, TOKEN)
+    assert "CVE-2026-P1" in client.get("/parked").text
+    assert client.post("/run", data={"csrf": csrf}, follow_redirects=False).status_code == 303
+    assert "CVE-2026-RUN" in client.get("/api/state").json()["seen"]
+    rel = {"csrf": csrf, "digest": _parked_digest(st["parked"])}
+    assert client.post("/parked/release", data=rel, follow_redirects=False).status_code == 303
+    cur = client.get("/api/state").json()
+    assert cur["parked"] == [] and len(cur["pending"]) == 1
+    cur["parked"].append(pe("warning", "CVE-2026-P2", 1792600020))
+    runtime.cfg.store().save(cur)
+    assert "CVE-2026-P2" in client.get("/parked").text
+    drop = {"csrf": csrf, "digest": _parked_digest(cur["parked"])}
+    assert client.post("/parked/drop/confirm", data=drop, follow_redirects=False).status_code == 303
+    assert client.get("/api/state").json()["parked"] == []
+    ext = client.get("/api/state").json()
+    ext["seen"]["CVE-2026-EXT"] = {"at": 1792600030, "outcome": "delivered"}
+    save_state(runtime.cfg.state_path, ext)
+    assert "CVE-2026-EXT" in client.get("/api/state").json()["seen"]
+
+
+def test_load_state_bypasses_cache_without_stable_version_token(tmp_path, monkeypatch):
+    class NoTokenStore:
+        def __init__(self):
+            self.doc, self.loads = core.new_state(), 0
+
+        def __repr__(self) -> str:
+            return "NoTokenStore()"
+
+        def load(self):
+            self.loads += 1
+            return self.doc
+
+    class NoneTokenStore(NoTokenStore):
+        def version_token(self):
+            return None
+
+    class ShiftingTokenStore(NoTokenStore):
+        def __init__(self):
+            super().__init__()
+            self.tokens = iter((1, 2, 1, 1))
+
+        def version_token(self):
+            return next(self.tokens)
+
+    for store in (NoTokenStore(), NoneTokenStore(), ShiftingTokenStore()):
+        client, runtime = _make_store_client(tmp_path)
+        monkeypatch.setattr(type(runtime.cfg), "store", lambda _self, _s=store: _s)
+        signed_in(client, TOKEN)
+        if isinstance(store, ShiftingTokenStore):
+            store.tokens = iter((1, 2, 1, 1))
+        store.loads = 0
+        assert client.get("/api/state").status_code == 200 and client.get("/api/state").status_code == 200
+        assert store.loads == 2
+
+
+def test_uncacheable_load_state_does_not_serialize_requests(tmp_path, monkeypatch):
+    import threading
+
+    entered, release, calls, codes = threading.Event(), threading.Event(), [], []
+    lock = threading.Lock()
+
+    class BlockingStore:
+        def __repr__(self) -> str:
+            return "BlockingStore()"
+
+        def version_token(self):
+            return None
+
+        def load(self):
+            with lock:
+                n = len(calls)
+                calls.append(1)
+            if n == 0:
+                entered.set()
+                assert release.wait(timeout=5)
+            return core.new_state()
+
+    client, runtime = _make_store_client(tmp_path)
+    cookie = client.post("/login", data={"token": TOKEN}, follow_redirects=False).cookies["advisory_radar_session"]
+    client.cookies.set("advisory_radar_session", cookie)
+    monkeypatch.setattr(type(runtime.cfg), "store", lambda _self: BlockingStore())
+    worker = threading.Thread(target=lambda: codes.append(client.get("/api/state").status_code))
+    worker.start()
+    try:
+        assert entered.wait(timeout=5)
+        peer = TestClient(client.app)
+        peer.cookies.set("advisory_radar_session", cookie)
+        assert peer.get("/api/state").status_code == 200
+    finally:
+        release.set()
+        worker.join(timeout=5)
+    assert codes == [200] and len(calls) == 2
+
+
+def test_get_routes_do_not_mutate_cached_state(tmp_path, monkeypatch):
+    import copy
+
+    from advisory_radar.storage import JsonStore
+    from advisory_radar.web import _advisory_token
+
+    now = 1792600060
+    client, runtime = _make_store_client(tmp_path, clock=now)
+    st = core.new_state()
+    ev = dict(at=now - 60, kind="new", tag="critical", source_id="f", title="D", ids=["CVE-2026-10"])
+    st["deliveries"] = {"e1": {**ev, "outcome": "delivered", "delivered_to": ["hook"]}}
+    st["seen"]["CVE-2026-10"] = {"at": now - 60, "outcome": "delivered", "delivery": "e1"}
+    st["pending"] = [{"kind": "new", "tag": "warning", "title": "Q", "ids": ["CVE-2026-11"], "queued_at": now - 30}]
+    st["parked"] = [{"kind": "new", "tag": "critical", "title": "P", "ids": ["CVE-2026-12"], "queued_at": now - 20}]
+    st["carry"] = {"f": [{"guid": "g1", "title": "C", "published": now - 10}]}
+    st["runs"] = [{"at": now - 30, "finished_at": now - 20, "sent": 1, "parked": 1, "pending": 1, "code": 0}]
+    st["source_health"] = {"f": {"ok": True, "at": now - 20, "ok_at": now - 20, "items": 2}}
+    runtime.cfg.store().save(st)
+    loaded: list[dict] = []
+    real_load = JsonStore.load
+    monkeypatch.setattr(JsonStore, "load", lambda self: (d := real_load(self), d and loaded.append(d))[0])
+    signed_in(client, TOKEN)
+    assert client.get("/").status_code == 200 and len(loaded) == 1
+    snap = copy.deepcopy(loaded[0])
+    tok = _advisory_token("CVE-2026-10")
+    for route in ("/inbox", "/alerts", f"/advisories/{tok}", "/sources", "/parked", "/runs", "/api/state"):
+        assert client.get(route).status_code == 200 and loaded[0] == snap, f"GET {route} mutated cached state"
+    assert len(loaded) == 1
+
+
+def test_dashboard_single_pass_counts_match_inbox_filters(tmp_path):
+    from datetime import UTC
+
+    now = int(datetime(2026, 10, 21, 4, 0, tzinfo=UTC).timestamp())
+    today, h = "2026-10-21", datetime.fromtimestamp(now).hour
+    extra = f"quiet_hours: '{(h - 1) % 24:02d}:00-{(h + 2) % 24:02d}:00'\n"
+    client, runtime = _make_store_client(tmp_path, extra=extra, clock=float(now))
+
+    def msg(kind: str, tag: str, ids: list[str], fresh: list[str] | None = None, parked_at: int | None = None) -> dict:
+        e: dict = {"kind": kind, "tag": tag, "title": ids[0], "ids": ids, "queued_at": now - 120}
+        if fresh is not None:
+            e["fresh"] = fresh
+        if parked_at is not None:
+            e["parked_at"] = parked_at
+        return e
+
+    st = core.new_state()
+    st["pending"] = [
+        msg("new", "warning", ["CVE-2026-1"], ["CVE-2026-1"]),
+        msg("new", "critical", ["CVE-2026-2", "CVE-2026-3"], ["CVE-2026-2"]),
+        msg("new", "critical", ["CVE-2026-4"], ["CVE-2026-4"]),
+    ]
+    st["parked"] = [
+        msg("new", "critical", ["CVE-2026-3"], ["CVE-2026-3"], now - 60),
+        msg("escalation", "critical", ["CVE-2026-4"], None, now - 30),
+    ]
+    st["carry"] = {
+        "f": [
+            {"guid": "c1", "explicit": ["CVE-2026-5"], "title": "Carried", "published": now - 60},
+            {"guid": "c2", "explicit": ["CVE-2026-3"], "title": "Mention", "published": now - 60},
+        ]
+    }
+    st["seen"] = {
+        "CVE-2026-6": {"at": now - 1800, "outcome": "delivered"},
+        "CVE-2026-7": {"at": now - 86400, "outcome": "delivered"},
+    }
+    st["deliveries"] = {
+        "e1": {"at": now - 1800, "kind": "escalation", "tag": "critical", "ids": ["CVE-2026-6"], "outcome": "delivered"}
+    }
+    runtime.cfg.store().save(st)
+    signed_in(client, TOKEN)
+
+    def ic(q: str) -> int:
+        m = re.search(r"(\d+) advisory record\(s\)\.", client.get(f"/inbox?{q}").text)
+        assert m is not None, q
+        return int(m.group(1))
+
+    dash = client.get("/").text
+    tiles = (
+        ("Undelivered criticals", ic("state=open&tag=critical"), 3),
+        ("Held by quiet hours", ic("state=held"), 1),
+        ("Parked", ic("state=parked"), 2),
+        ("Awaiting classification", ic("state=carried"), 1),
+    )
+    for label, count, want in tiles:
+        assert (
+            count == want and f"<span class='stat-label'>{label}</span><span class='stat-value'>{count}</span>" in dash
+        )
+    pending_n, today_n = ic("state=pending"), ic(f"state=delivered&since={today}")
+    assert f"{pending_n} <a class='small' href='/inbox?state=pending'>open the queue</a>" in dash
+    assert f"{today_n} <a class='small' href='/inbox?state=delivered&amp;since={today}'>" in dash
+    assert pending_n == 3 and today_n == 1
+
+
+_U_RE = re.compile(r"\s(?:href|action|formaction)=['\"]/(?!/)(?!radar(?:/|['\"?#]))")
+_B_RE = re.compile(r"<(style|code|pre)\b[^>]*>.*?</\1>", re.I | re.S)
+_A_RE = re.compile(r"""(?:href|action|formaction)=['"]/""")
+_RP, _RC = "ADVISORY_RADAR_ROOT_PATH", r"Path=/(?:;|$)"
+
+
+def _root_path_app(tmp_path: Path, env: dict[str, str]):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    cfg = tmp_path / "config.yml"
+    cfg.write_text(f"sources:\n  - id: wh\n    type: webhook\nnotifiers: []\nstate_path: {tmp_path}/state.json\n")
+    full = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, "ADVISORY_RADAR_INSECURE_COOKIES": "1", **env}
+    now = 1792600060
+    rt = Runtime.build(cfg, full, clock=lambda: float(now))
+    st = core.new_state()
+    st["seen"] = {f"CVE-2026-{i:03d}": {"at": now - i, "outcome": "delivered", "delivery": "e1"} for i in range(1, 55)}
+    st["deliveries"] = {"e1": {"at": now - 60, "kind": "new", "tag": "critical", "ids": ["CVE-2026-001"]}}
+    st["runs"] = [{"at": now - 30, "finished_at": now - 20, "sent": 1, "parked": 0, "pending": 0, "code": 0}]
+    save_state(rt.cfg.state_path, st)
+    return create_app(rt, full, clock=lambda: float(now))
+
+
+def _hc(resp, pat, gone):
+    return any(re.search(pat, h) and (("Max-Age=0" in h) == gone) for h in resp.headers.get_list("set-cookie"))
+
+
+def test_root_path_unset_html(tmp_path):
+    from advisory_radar.web import _prefix_html
+
+    assert _prefix_html("<a href='/alerts'>A</a>", "") == "<a href='/alerts'>A</a>"
+    cs = [TestClient(_root_path_app(tmp_path / f"p{i}", e)) for i, e in enumerate(({}, {_RP: ""}, {_RP: "/"}))]
+    assert cs[0].get("/login").text == cs[1].get("/login").text == cs[2].get("/login").text
+    assert len(cs[0].post("/login", data={"token": TOKEN}, follow_redirects=False).headers.get_list("set-cookie")) == 1
+    assert "<code>/webhooks/&lt;id&gt;</code>" in cs[0].get("/config?add_source=webhook").text
+
+
+@pytest.mark.parametrize("raw_prefix", ["/radar", "/radar/"])
+def test_root_path_ui_cookies_probes(tmp_path, raw_prefix):
+    import asyncio
+
+    import httpx
+
+    from advisory_radar.config import _RESERVED_ROOT_SEGMENTS
+    from advisory_radar.web import _advisory_token
+
+    app = _root_path_app(tmp_path, {_RP: raw_prefix})
+    served = {r.path.split("/", 2)[1] for r in app.routes if getattr(r, "path", "").startswith("/") and len(r.path) > 1}
+    assert served <= _RESERVED_ROOT_SEGMENTS
+    c, nr = TestClient(app, root_path="/radar"), {"follow_redirects": False}
+    r = c.get("/", **nr)
+    assert r.status_code == 303 and r.headers["location"] == "/radar/login"
+    html = c.get("/login").text
+    assert 'action="/radar/login"' in html and "href='/radar/'" in html and not _U_RE.search(html)
+    r = c.post("/login", data={"token": TOKEN}, **nr)
+    assert r.status_code == 303 and r.headers["location"] == "/radar/"
+    assert _hc(r, r"Path=/radar", False) and _hc(r, _RC, True)
+    tok = _advisory_token("CVE-2026-001")
+    assert c.get("/alerts", **nr).status_code == 303
+    csrf = ""
+    pages = f"/ /inbox /alerts /advisories/{tok} /config /sources /watchlist /inventory /parked /runs /thresholds"
+    for route in pages.split():
+        b = c.get(f"/radar{route}", **nr)
+        assert b.status_code == 200 and not _U_RE.search(b.text), route
+        assert all(not _A_RE.search(m.group(0)) for m in _B_RE.finditer(b.text)), route
+        if route == "/alerts":
+            assert f"href='/radar/advisories/{tok}'" in b.text and "href='/radar/alerts?" in b.text
+        if route == "/config":
+            assert "formaction='/radar/config/sources/probe'" in b.text
+            csrf = CSRF_RE.search(b.text).group(1)
+    assert "<code>/radar/webhooks/&lt;id&gt;</code>" in c.get("/radar/config?add_source=webhook").text
+    probe = c.post("/radar/config/sources/probe", data={"csrf": csrf, "id": "wh"}).text
+    assert "<code>/radar/webhooks/wh</code>" in probe
+    out = c.post("/radar/logout", data={"csrf": csrf}, **nr)
+    assert out.status_code == 303 and out.headers["location"] == "/radar/login"
+    assert _hc(out, r"Path=/radar", True) and _hc(out, _RC, True)
+    up = TestClient(_root_path_app(tmp_path / "leg", {}))
+    up.post("/login", data={"token": TOKEN}, **nr)
+    pc = TestClient(app, root_path="/radar", cookies=up.cookies)
+    uc = CSRF_RE.search(pc.get("/radar/config").text).group(1)
+    assert pc.post("/radar/logout", data={"csrf": uc}, **nr).status_code == 303
+    assert pc.get("/radar/", **nr).status_code == 303
+
+    async def probes():
+        t = httpx.ASGITransport(app=app, root_path="/radar")
+        async with httpx.AsyncClient(transport=t, base_url="http://127.0.0.1:8080") as ac:
+            for p in ("/healthz", "/readyz", "/metrics"):
+                assert (await ac.get(p)).status_code == (await ac.get(f"/radar{p}")).status_code == 200
+
+    asyncio.run(probes())
+    assert all(TestClient(app).get(p).status_code == 200 for p in ("/healthz", "/readyz", "/metrics"))
+
+
+def test_root_path_outage_503(tmp_path, monkeypatch):
+    from advisory_radar.storage import JsonStore, StoreUnavailable
+
+    env = {_RP: "/ops/radar", "ADVISORY_RADAR_WEBHOOK_SECRET": WEBHOOK_SECRET}
+    c = TestClient(_root_path_app(tmp_path, env), root_path="/ops/radar")
+    ck = c.post("/login", data={"token": TOKEN}, follow_redirects=False).cookies["advisory_radar_session"]
+    monkeypatch.setattr(JsonStore, "load", lambda _s: (_ for _ in ()).throw(StoreUnavailable("down")))
+    monkeypatch.setattr(JsonStore, "lock", lambda *_a, **_kw: (_ for _ in ()).throw(StoreUnavailable("down")))
+    for p in ("/api/state", "/ops/radar/api/state"):
+        r = c.get(p, headers={"Cookie": f"advisory_radar_session={ck}"})
+        assert r.status_code == 503 and r.json()["error"] == "state store is unavailable", p
+    for p in ("/webhooks/wh", "/ops/radar/webhooks/wh"):
+        r = c.post(p, json={"title": "Advisory"}, headers=WEBHOOK_HEADERS)
+        assert r.status_code == 503 and r.headers["retry-after"] == "30"
+        assert r.json() == {"error": "state store is unavailable"}

@@ -80,7 +80,21 @@ def test_it_runs_for_pull_requests_pushes_to_main_and_on_demand():
     workflow = document()
     declared = workflow.get("on", workflow.get(True))  # YAML 1.1 reads the key `on` as the boolean True
     assert set(declared) == {"pull_request", "push", "workflow_dispatch"}
-    assert declared["push"] == {"branches": ["main"]}
+    expected_paths = [
+        "src/**",
+        "Dockerfile",
+        ".dockerignore",
+        "docker-compose.yml",
+        "deploy/**",
+        "examples/config.yml",
+        "pyproject.toml",
+        "uv.lock",
+        "README.md",
+        "LICENSE",
+        ".github/workflows/e2e.yml",
+    ]
+    assert declared["pull_request"] == {"paths": expected_paths}
+    assert declared["push"] == {"branches": ["main"], "paths": expected_paths}
 
 
 def test_the_workflow_only_reads_the_repository():

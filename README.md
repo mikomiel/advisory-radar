@@ -84,6 +84,21 @@ variables or a `${NAME_FILE}` reference to a file, never from committed files.
 including Podman (the quadlet at `deploy/podman/advisory-radar.container`) and
 Kubernetes.
 
+## Let your AI agent set it up
+
+Paste this prompt into Claude Code, Codex CLI, OpenCode, or Cursor to have your agent install and
+verify `advisory-radar` step by step:
+
+> Read `docs/agent-setup.md` from a pinned release tag that contains this page, or a verified local
+> clone of `https://github.com/mikomiel/advisory-radar`, and help me install and verify
+> `advisory-radar`. Ask me first about the deployment target (Docker Compose or rootless Podman),
+> release tag, configuration preset and sources, notification channel, secret handling, and web
+> exposure. Never ask me to paste secrets into chat: use a mode-600 `.env` or container/file secrets
+> with the permissions recipe in `docs/deployment.md#keeping-secrets-out-of-env`, keep the web UI on
+> loopback unless I confirm a TLS reverse proxy, verify the pinned image attestation, run
+> `advisory-radar check` and health/readiness checks, and verify one source and one notifier only
+> after I approve any real message. Ask before running `sudo` or making host changes.
+
 ## Documentation
 
 - [Configuration](docs/configuration.md) — watchlist, thresholds, routing,
@@ -95,15 +110,16 @@ Kubernetes.
 - [Notifiers](docs/notifiers.md) - the notifier catalogue, the settings form and
   the test message.
 - [Deployment](docs/deployment.md) — compose, Podman, health and metrics.
+- [Agent-assisted setup](docs/agent-setup.md) — interactive install and verification playbook for coding agents.
 - [Features](docs/features.md) — the full capability list and the problem it
   solves.
 - [Screenshots](docs/screenshots.md) — the UI gallery.
-- [Review and merge](docs/maintenance/review-and-merge.md) — the automation and its limits.
+- [Review and merge](docs/maintenance/review-and-merge.md) — the merge policy and its limits.
 
 ## Contributing
 
 Bug reports and pull requests are welcome. `main` requires exact-head CI and
-review; the contributor workflow, the sensitive paths and the merge rules are in
+review; the contributor workflow and the merge rules are in
 [CONTRIBUTING.md](CONTRIBUTING.md) and
 [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md).
 

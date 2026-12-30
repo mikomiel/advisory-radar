@@ -449,6 +449,7 @@ def test_a_filesystem_failure_reading_the_store_is_a_store_error(tmp_path, monke
     """
     path = tmp_path / "state.db"
     storage.SqliteStore(path).save(DOCUMENT)
+    os.chmod(path, 0o400)
     opened: list[sqlite3.Connection] = []
     real_connect = sqlite3.connect
 
@@ -1025,3 +1026,77 @@ def test_a_fragment_free_query_string_cannot_even_carry_a_non_credential_option(
     # The rule is the query string itself, so there is no option list to keep in step with libpq.
     with pytest.raises(ValueError, match="may not carry a query string"):
         storage.PostgreSqlStore("postgresql://db.example/radar?sslmode=require")
+
+
+def test_json_store_version_token_tracks_file_stat(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    store = storage.JsonStore(path)
+    assert store.version_token() is None
+    store.save(DOCUMENT)
+    st = os.stat(path)
+    first = store.version_token()
+    assert first == (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    assert store.version_token() == first
+    os.chmod(path, 0o400)
+    chmod_token = store.version_token()
+    assert chmod_token is not None and chmod_token != first
+    store.save({**DOCUMENT, "pending": []})
+    assert store.version_token() != chmod_token
+
+    def fail_stat(_path):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(os, "stat", fail_stat)
+    assert store.version_token() is None
+
+
+def test_sqlite_store_version_token_tracks_wal_without_connecting(tmp_path, monkeypatch):
+    path = tmp_path / "state.db"
+    store = storage.SqliteStore(path)
+    assert store.version_token() is None
+    store.save(DOCUMENT)
+    # Keep a WAL reader open so the subsequent write stays in the -wal file instead of checkpointing.
+    reader = sqlite3.connect(path)
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT document FROM state WHERE id = 1").fetchone()
+        real_connect = sqlite3.connect
+
+        def forbid_connect(*args, **kwargs):
+            raise AssertionError("version_token must not open a SQLite connection")
+
+        monkeypatch.setattr(sqlite3, "connect", forbid_connect)
+        before = store.version_token()
+        assert before is not None
+        monkeypatch.setattr(sqlite3, "connect", real_connect)
+        store.save({**DOCUMENT, "pending": [{"tag": "critical", "ids": ["CVE-2026-2"]}]})
+        monkeypatch.setattr(sqlite3, "connect", forbid_connect)
+        after = store.version_token()
+        assert after is not None and after != before
+        assert after[1] is not None
+        wal_path = path.with_name(path.name + "-wal")
+        os.chmod(wal_path, 0o400)
+        wal_chmod = store.version_token()
+        assert wal_chmod is not None and wal_chmod != after
+        os.chmod(wal_path, 0o600)
+    finally:
+        reader.close()
+
+    wal_path = path.with_name(path.name + "-wal")
+    wal_path.unlink(missing_ok=True)
+    no_wal = store.version_token()
+    assert no_wal is not None and no_wal[1] is None
+
+    real_stat = os.stat
+
+    def fail_wal_stat(target):
+        if Path(target) == wal_path:
+            raise PermissionError("denied")
+        return real_stat(target)
+
+    monkeypatch.setattr(os, "stat", fail_wal_stat)
+    assert store.version_token() is None
+
+
+def test_postgres_store_version_token_is_none():
+    assert storage.PostgreSqlStore("postgresql://db.example/radar").version_token() is None

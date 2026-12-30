@@ -39,10 +39,10 @@ class SourceSpec:
 SOURCE_SPECS: dict[str, SourceSpec] = {
     "rss": SourceSpec(
         kind="rss",
-        summary="Any RSS 2.0, Atom, RSS 1.0 or JSON Feed URL, or a page that advertises one, read in one "
-        "conditional GET.",
+        summary="Any RSS 2.0, Atom, RSS 1.0 or JSON Feed URL, or a page that advertises one; JSON Feed "
+        "pagination is opt-in.",
         required=("url",),
-        optional=("tag", "enabled"),
+        optional=("tag", "enabled", "follow_next_url"),
         example={
             "id": "vendor-feed",
             "type": "rss",
@@ -82,7 +82,8 @@ SOURCE_SPECS: dict[str, SourceSpec] = {
     ),
     "webhook": SourceSpec(
         kind="webhook",
-        summary="Items pushed to this instance's /webhooks/<id> endpoint, read from the state inbox.",
+        summary="Items pushed to this instance's /webhooks/<id> endpoint (or <prefix>/webhooks/<id> behind "
+        "ADVISORY_RADAR_ROOT_PATH), read from the state inbox.",
         required=(),
         optional=("tag", "enabled"),
         example={"id": "vendor-webhook", "type": "webhook"},

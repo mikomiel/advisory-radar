@@ -1,7 +1,8 @@
 # Deployment
 
 advisory-radar ships as one rootless-friendly container that runs as UID 10001.
-Docker Compose and rootless Podman are both supported.
+Docker Compose and rootless Podman are both supported. For an interactive setup guide for a
+coding or operations agent, see [agent-setup.md](agent-setup.md).
 
 CI starts both paths end to end with [`e2e.yml`](../.github/workflows/e2e.yml): one job follows
 the Compose commands below, the other installs the unmodified Podman unit for a rootless user on
@@ -179,6 +180,15 @@ them, the `healthcheck` command and
 a `/data` owned by UID 10001. Releases up to 0.3.1 have neither, so run a later release or
 build this checkout (`docker build -t ghcr.io/mikomiel/advisory-radar:latest .`).
 
+**Check for updates.** `advisory-radar --version` prints the running version. `advisory-radar
+check-update` asks GitHub Releases for the newest stable release and prints whether an update is
+available (`--json` emits one deterministic JSON line for an update agent or script). It reads no
+configuration, secret or state, changes nothing, and is opt-in: neither startup nor a pass calls it.
+Run it in the running container, for example
+`docker compose exec advisory-radar advisory-radar check-update` or
+`podman exec advisory-radar advisory-radar check-update`. Exit `0` means the check completed (even
+when an update is available); exit `1` means the check itself failed; exit `2` is a usage error.
+
 **Pin a release.** With `latest`, any pull can change the application, so pin the tag you
 have read the notes for ([CHANGELOG.md](../CHANGELOG.md)). In Compose set
 `ADVISORY_RADAR_TAG=X.Y.Z` in `.env`; in the quadlet set
@@ -237,6 +247,40 @@ proxy's address, so add rate limiting at the proxy if you need a limit per clien
 A plain-HTTP trial on one machine works with `ADVISORY_RADAR_INSECURE_COOKIES=1` in `.env`
 (Compose) or in the env file (Podman). Do not keep that setting on an instance anyone else
 can reach.
+
+### Serving under a URL subpath
+
+To publish the UI beneath a subpath (for example `/radar`) instead of its own host, set
+`ADVISORY_RADAR_ROOT_PATH=/radar` and configure the reverse proxy to **strip the prefix**
+before forwarding to `127.0.0.1:8080`:
+
+- **Nginx:**
+  ```nginx
+  location = /radar { return 301 /radar/; }
+  location /radar/ {
+      proxy_pass http://127.0.0.1:8080/;
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto $scheme;
+  }
+  ```
+- **Caddy:** `handle_path /radar/* { reverse_proxy 127.0.0.1:8080 }`
+- **Traefik:** route `PathPrefix("/radar")` with a `stripprefix` middleware for `/radar`.
+
+Unset, empty, and `/` all serve at the root. Otherwise the value is normalized by stripping a
+single trailing `/`. Both startup and `advisory-radar check` reject values that do not start
+with `/`, contain spaces, control characters, non-ASCII characters, `?`, `#`, `:`, `\`, `//`,
+`.` or `..` segments, or whose first segment collides with a built-in top-level route (such as
+`/api`, `/config`, `/healthz`, `/login`, `/logout`, `/metrics`, `/openapi.json`, `/readyz`,
+`/reload`, or `/webhooks`).
+
+Behind the proxy, external webhook callers post to `<prefix>/webhooks/<id>`. Direct loopback
+access stays unchanged at `http://127.0.0.1:<port>/webhooks/<id>`, `/healthz`, `/readyz`, and
+`/metrics`, so container health checks and local Prometheus scrapers need no changes.
+
+When a prefix is configured, the session cookie is scoped to `Path=<prefix>`. Enabling a
+subpath on an existing installation automatically expires any legacy `Path=/`
+`advisory_radar_session` cookie on the next sign-in and sign-out.
 
 ## Keeping secrets out of .env
 
@@ -298,12 +342,12 @@ container runtime keeps as the health log (`State.Health` in `docker inspect` an
 `podman inspect`).
 
 The probe sends no credential and ignores proxy variables, and it only ever talks to the
-loopback address of its own container. It reads nothing but that file: it expands no
-`${VARIABLE}`, opens no `${VARIABLE_FILE}` secret, does not merge the settings saved in the
-web UI (they cannot change `web.port`, which is bound when the process starts) and validates
-no other setting. The service checks its own configuration when it starts, so a
-`${VARIABLE}` that only a notifier needs, or a value that the UI has replaced, cannot turn a
-running service unhealthy.
+loopback address of its own container. It reads only `web.port` from the configuration file:
+it expands `${NAME}` and `${NAME:-default}` on that value, and a `${NAME_FILE}` reference reads
+the file that environment variable names. It does not merge the settings saved in the web UI
+(they cannot change `web.port`, which is bound when the process starts) and validates no other
+setting. The service checks its own configuration when it starts, so a `${VARIABLE}` that only
+a notifier needs, or a value that the UI has replaced, cannot turn a running service unhealthy.
 
 It is a liveness check: it passes while the process answers HTTP. `/readyz` is the check for
 whether passes keep finishing (see [Monitoring](#monitoring-beszel-and-friends)). Run it by
@@ -442,6 +486,7 @@ container needs:
 | `ADVISORY_RADAR_WEBHOOK_SECRET` | Bearer secret of the inbound `/webhooks/<id>` endpoint. Ingestion is off without it. Same 24-character minimum |
 | `ADVISORY_RADAR_WEBHOOK_SECRET_FILE` | Path of a file holding that secret. Same rules as `ADVISORY_RADAR_AUTH_TOKEN_FILE` |
 | `ADVISORY_RADAR_FORWARDED_ALLOW_IPS` | Comma-separated addresses or networks of the reverse proxy whose `X-Forwarded-For` is believed, for the login throttle. Default: loopback only. See below |
+| `ADVISORY_RADAR_ROOT_PATH` | Optional URL subpath prefix (for example `/radar`) when served behind a prefix-stripping reverse proxy. Unset, empty, or `/` serves at root ([Serving under a URL subpath](#serving-under-a-url-subpath)) |
 | `ADVISORY_RADAR_CONFIG` | Config path (the image sets `/config/config.yml`) |
 | `ADVISORY_RADAR_PUBLIC_HTTPS` | `1` when TLS terminates in front of the container: sends HSTS. Off by default, because a wrong HSTS setting pins a browser to HTTPS |
 | `ADVISORY_RADAR_INSECURE_COOKIES` | `1` only for a plain-HTTP development instance: stops marking the session cookie `Secure` |

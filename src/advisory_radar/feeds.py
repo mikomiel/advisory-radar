@@ -10,9 +10,10 @@ from __future__ import annotations
 import datetime
 import html.parser
 import re
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 
@@ -34,6 +35,12 @@ MAX_FEED_BYTES = 8 * 1024 * 1024
 #: would end them near a thousand levels with a ``RecursionError`` that no caller expects, and real feed markup and
 #: OPML folders are nested a few levels deep.
 MAX_XML_DEPTH = 100
+#: JSON Feed pagination is opt-in per source. These caps bound what a publisher can ask one fetch to spend:
+#: at most five pages, at most one feed-body cap (8 MiB) across all pages, and no further page started after
+#: sixty seconds of wall time.
+MAX_FEED_PAGES = 5
+MAX_PAGINATION_BYTES = MAX_FEED_BYTES
+PAGINATION_SECONDS = 60.0
 
 
 class FeedError(Exception):
@@ -355,8 +362,9 @@ def parse_json_feed(body: bytes) -> FeedExport:
     """JSON Feed 1.0 and 1.1, which is JSON but not the GReader export.
 
     ``items`` is required by the specification but may legitimately be empty: a feed publishing nothing yet
-    is not the same as a document that cannot be read, and the latter raises. There is no continuation
-    token in this format, so the whole feed is always read and ``truncated`` is always false.
+    is not the same as a document that cannot be read, and the latter raises. JSON Feed 1.1 may advertise a
+    further page with ``next_url``; parsing one document ignores it and reports only that page. The bounded
+    page walk is :func:`fetch_any_pages`, enabled per source so existing subscriptions stay single-page reads.
     """
     return _json_feed_export(_feed_json(body))
 
@@ -758,6 +766,26 @@ def _looks_like_html(body: bytes) -> bool:
         return b"<!doctype html" in head or b"<html" in head
 
 
+def _parse_any_page(body: bytes) -> tuple[FeedExport, object, bool]:
+    """Parse one feed document and return ``(export, raw next_url, is_json_feed)``.
+
+    The JSON Feed branch keeps its ``next_url`` raw so ``fetch_any`` never parses a document twice. It is
+    only inspected when pagination is enabled, leaving disabled sources on their previous single-page path.
+    """
+    _require_size(body)
+    head = body.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if head[:1] in (b"{", b"["):
+        document = _feed_json(body)
+        if isinstance(document, dict) and _is_json_feed(document):
+            return _json_feed_export(document), document.get("next_url"), True
+        if _is_greader_export(document):
+            return _greader_export(document), None, False
+        raise FeedError("feed is neither JSON Feed nor a GReader export")
+    if _looks_like_html(body):
+        raise FeedError("page is not a feed")
+    return parse_rss(body), None, False
+
+
 def parse_any(body: bytes) -> FeedExport:
     """Parse whichever feed format these bytes are, deciding from what the document says about itself.
 
@@ -767,18 +795,7 @@ def parse_any(body: bytes) -> FeedExport:
     JSON Feed version or positive GReader evidence. An HTML page is refused here because autodiscovery needs
     the page URL, which only ``fetch_any`` has. A body above ``MAX_FEED_BYTES`` is refused before it is parsed.
     """
-    _require_size(body)
-    head = body.lstrip(b"\xef\xbb\xbf \t\r\n")
-    if head[:1] in (b"{", b"["):
-        document = _feed_json(body)
-        if isinstance(document, dict) and _is_json_feed(document):
-            return _json_feed_export(document)
-        if _is_greader_export(document):
-            return _greader_export(document)
-        raise FeedError("feed is neither JSON Feed nor a GReader export")
-    if _looks_like_html(body):
-        raise FeedError("page is not a feed")
-    return parse_rss(body)
+    return _parse_any_page(body)[0]
 
 
 _FEED_ACCEPT = (
@@ -804,18 +821,44 @@ def _origin(url: str) -> tuple[str, str | None, int | None] | None:
         return None
 
 
-def fetch_any(
-    http: Http, url: str, validators: Mapping[str, str] | None = None
-) -> tuple[FeedExport, dict[str, str] | None]:
-    """One GET for any supported feed format, plus the caching validators to keep for the next one.
+def _resolve_next_url(raw: object, current_url: str, origin: tuple[str, str | None, int | None] | None) -> str:
+    """A JSON Feed ``next_url`` resolved against its page and held to that page's origin.
 
-    A source may be configured with the page that advertises a feed rather than the feed itself, so an HTML
-    answer is followed through exactly one autodiscovery hop. A page that advertises another page is refused
-    instead of followed again: the source is a subscription, not a crawl.
-
-    Conditional requests behave exactly as ``fetch_rss`` does. A 304 is an empty export only when this
-    call asked conditionally, because otherwise nothing has said the feed is unchanged.
+    The link is remote-authored, like an autodiscovery link, so it may not redirect the walk to another host
+    or scheme. A relative link is resolved against the page that carried it, which is same-origin by
+    construction; a malformed or empty value is refused before any request is made.
     """
+    if not isinstance(raw, str) or not raw.strip():
+        raise FeedError("JSON Feed next_url is not a URL")
+    target = urllib.parse.urldefrag(urllib.parse.urljoin(current_url, raw.strip()))[0]
+    resolved = _origin(target)
+    if resolved is None or resolved[0] not in ("http", "https"):
+        raise FeedError("JSON Feed next_url is not a valid web URL")
+    if resolved != origin:
+        raise FeedError("JSON Feed next_url is on another origin")
+    return target
+
+
+def fetch_any_pages(
+    http: Http,
+    url: str,
+    validators: Mapping[str, str] | None = None,
+    *,
+    follow_next: bool = False,
+    trusted_guids: Iterable[str] = (),
+    clock: Callable[[], float] | None = None,
+) -> tuple[FeedExport, dict[str, str] | None, tuple[str, ...]]:
+    """One fetch for any supported feed format, with optional bounded JSON Feed pagination.
+
+    Without ``follow_next`` this is the single-GET reader: an HTML page is followed through one autodiscovery
+    hop, and a 304 is an empty export only when this call asked conditionally. With ``follow_next`` a JSON
+    Feed's ``next_url`` is followed while it stays on the same origin, until an entry already in
+    ``trusted_guids`` proves overlap, the feed ends, or the page, byte or time budget is exhausted. A cycle,
+    an off-origin link, or a malformed page raises; an exhausted budget returns the pages read so far as a
+    truncated export with a problem line, never a verified complete window.
+    """
+    clock = time.monotonic if clock is None else clock
+    started = clock() if follow_next else 0.0
     headers = {"Accept": f"{_FEED_ACCEPT}, text/html"}
     if validators:
         headers.update(validators)
@@ -823,7 +866,7 @@ def fetch_any(
     if status == 304:
         if not validators:
             raise RssError("feed answered 304 to an unconditional request")
-        return FeedExport((), False), None
+        return FeedExport((), False), None, ()
     if status != 200:
         raise RssError(f"feed answered HTTP {status}" if status else "feed is unreachable")
     # Before the HTML sniff, which parses the whole body as XML: an oversized answer is refused unread, whether
@@ -850,5 +893,89 @@ def fetch_any(
         # No validators are stored for a page. They describe the page, and a 304 on it would say nothing
         # about the feed it advertises; storing the feed's own ETag instead would send it to the wrong
         # resource. Polling the page unconditionally costs one extra GET and cannot hide a changed feed.
-        return parse_any(body), {}
-    return parse_any(body), _validators_of(response_headers)
+        current_url, fresh = target, {}
+    else:
+        current_url, fresh = url, _validators_of(response_headers)
+    total_bytes = len(body)
+    export, raw_next, is_json_feed = _parse_any_page(body)
+    if not follow_next or not is_json_feed or raw_next is None:
+        return export, fresh, ()
+    trusted = frozenset(trusted_guids)
+    if any(entry.guid in trusted for entry in export.items):
+        return export, fresh, ()  # the first page already overlaps the trusted window
+    if not isinstance(raw_next, str) or not raw_next.strip():
+        raise FeedError("JSON Feed next_url is not a URL")
+
+    origin = _origin(current_url)
+    items = list(export.items)
+    seen = {entry.guid for entry in items}
+    visited = {urllib.parse.urldefrag(current_url)[0]}
+
+    def stopped(reason: str) -> tuple[FeedExport, dict[str, str] | None, tuple[str, ...]]:
+        # An incomplete walk clears stored validators: a later 304 on the first page would otherwise
+        # hide the pages that were never read and keep the gap forever.
+        return (
+            FeedExport(tuple(items), True),
+            {},
+            (f"JSON Feed pagination stopped at {reason} before a trusted item was found",),
+        )
+
+    pages = 1
+    while raw_next is not None:
+        target = _resolve_next_url(raw_next, current_url, origin)
+        if target in visited:
+            raise FeedError("JSON Feed next_url loops back to a page already read")
+        if pages >= MAX_FEED_PAGES:
+            return stopped(f"the {MAX_FEED_PAGES}-page limit")
+        if clock() - started >= PAGINATION_SECONDS:
+            return stopped(f"the {PAGINATION_SECONDS:g} s time limit")
+        page_no = pages + 1
+        status, _, body = http("GET", target, {"Accept": _FEED_ACCEPT}, None)
+        if status != 200:
+            raise RssError(
+                f"JSON Feed page {page_no} answered HTTP {status}" if status else "JSON Feed page is unreachable"
+            )
+        if len(body) > MAX_FEED_BYTES:
+            raise FeedError(f"JSON Feed page {page_no}: feed is larger than {MAX_FEED_BYTES // (1024 * 1024)} MiB")
+        if total_bytes + len(body) > MAX_PAGINATION_BYTES:
+            return stopped(f"the {MAX_PAGINATION_BYTES // (1024 * 1024)} MiB byte limit")
+        total_bytes += len(body)
+        try:
+            page_export, raw_next, is_json_feed = _parse_any_page(body)
+        except (FeedError, RssError) as exc:
+            raise FeedError(f"JSON Feed page {page_no}: {exc}") from exc
+        if not is_json_feed:
+            raise FeedError(f"JSON Feed page {page_no} is not a JSON Feed")
+        visited.add(target)
+        current_url = target
+        pages = page_no
+        overlap = False
+        for entry in page_export.items:
+            if entry.guid in trusted:
+                if entry.guid not in seen:
+                    items.append(entry)
+                    seen.add(entry.guid)
+                overlap = True
+                break
+            if entry.guid not in seen:
+                items.append(entry)
+                seen.add(entry.guid)
+        if overlap:
+            return FeedExport(tuple(items), False), fresh, ()
+    return FeedExport(tuple(items), False), fresh, ()
+
+
+def fetch_any(
+    http: Http, url: str, validators: Mapping[str, str] | None = None
+) -> tuple[FeedExport, dict[str, str] | None]:
+    """One GET for any supported feed format, plus the caching validators to keep for the next one.
+
+    A source may be configured with the page that advertises a feed rather than the feed itself, so an HTML
+    answer is followed through exactly one autodiscovery hop. A page that advertises another page is refused
+    instead of followed again: the source is a subscription, not a crawl.
+
+    Conditional requests behave exactly as ``fetch_rss`` does. A 304 is an empty export only when this
+    call asked conditionally, because otherwise nothing has said the feed is unchanged.
+    """
+    export, fresh, _ = fetch_any_pages(http, url, validators)
+    return export, fresh

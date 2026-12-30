@@ -2,9 +2,12 @@
 
 An advisory that mentions a product you watch is not yet an advisory that affects the version you
 run. The watchlist decides the first question from text. An imported inventory answers the second
-one from versions, and shows it as evidence on the advisory page and in a `/alerts` filter. It is
-evidence only: **classification, routing, priority, digests and notifications are unchanged**, and
-an installation with no inventory behaves exactly as before and writes no extra state.
+one from versions, and shows it as evidence on the advisory page, in a `/alerts` filter, and -- only
+when you opt in with a `match.inventory` route -- in notification routing. Inventory evidence never
+changes **classification, priority or the message content**, and without a `match.inventory` rule it
+changes no routing, digest or notification. An installation with no inventory behaves exactly as
+before: no message carries an inventory status, a `match.inventory` rule never matches, and no extra
+state is written.
 
 ## What you can import
 
@@ -33,16 +36,18 @@ Two ways in, both through the same code:
 advisory-radar never runs a scanner, never opens a repository or a container image, and needs no
 Docker socket. Run the scanner where the code or the image is (in CI, or from cron on the build
 host), write its JSON output to a file, and let the file reach advisory-radar by either way above.
+With the pinned release, a lockfile scan is `osv-scanner scan source --format json --lockfile <lockfile>`.
 Nothing in an imported file is executed, fetched or followed: it is decoded as UTF-8 JSON with the
 standard library and read field by field.
 
 ### The scanner this version reads
 
-The scan reader is written for the JSON output of **OSV-Scanner v2**. Each entry of
-`results[].packages[]` carries `package` (`name`, `version`, `ecosystem`), `vulnerabilities[]` (OSV
-records with `id`, `aliases` and `affected`) and, when call analysis ran, `groups[]` whose
-`experimentalAnalysis` member (also read as `experimental_analysis`) maps an id to
-`{"called": true|false}`. A document that is none of the three formats is refused, and so is a
+The scan reader is written for the JSON output of **OSV-Scanner v2** and is verified against the
+**v2.8.1** release (Linux amd64 binary, commit `1ee9155198d8701459969e99cf07c9520a7f2111`). Each
+entry of `results[].packages[]` carries `package` (`name`, `version`, `ecosystem`),
+`vulnerabilities[]` (OSV records with `id`, `aliases` and `affected`) and, when call analysis ran,
+`groups[]` whose `experimentalAnalysis` member (also read as `experimental_analysis`) maps an id
+to `{"called": true|false}`. A document that is none of the three formats is refused, and so is a
 member of the scan's own structure with the wrong type (`results`, `packages`, `package`,
 `vulnerabilities`, `groups`, an id or an alias), with a message that names the field. Two things are
 read only to decorate a finding and are never a reason to refuse the file: the OSV record's
@@ -55,9 +60,11 @@ the packages it found something in, so it can confirm that an advisory applies b
 an absent package is **unknown**, and so is a listed package at a fixed version, because another
 installed version of it can be missing from the scan.
 
-**What is and is not verified.** The tests read hand-written fixtures of this layout, not captured
-scanner output, and the exact release of the scanner is not pinned. Import the first real scan
-from your own pipeline and check what `/inventory` and the advisory pages show before relying on it.
+**What is and is not verified.** The tests read a scan captured from that v2.8.1 release
+(`tests/fixtures/osv-scanner-v2.8.1-npm-ini.json`, with `source.path` normalized to
+`package-lock.json`) alongside hand-written fixtures for each refusal and boundary. A later
+scanner release can add or rename fields, so import the first scan from your own pipeline and
+check what `/inventory` and the advisory pages show before relying on it.
 
 ## What the advisory page shows
 
@@ -112,6 +119,37 @@ installed version.
 
 `/alerts` gets an **Inventory** filter (`inventory=applies`, `not_affected` or `unknown`) while an
 inventory exists. It selects by this evidence and combines with the other filters.
+
+## Routing on inventory evidence
+
+Inventory routing is opt-in: a route matches on the evidence only when its `match` names
+`inventory`. The value is a non-empty list of `applies`, `not_affected` and `unknown`; any other
+value is refused when the configuration loads. When an inventory is imported, the pass computes
+each queued message's status from the same evidence the advisory page shows (the imported
+inventory and the stored affected-version data, including staleness) and gives that status to
+routing only. The status is not added to the queued message, the state or a digest's text, and
+it never changes the message's classification or priority. A rule can combine `inventory` with
+any other match key; every key present must match and the first matching route wins.
+
+```yaml
+routes:
+  - match: {tag: critical}
+    notifiers: [discord-security]   # criticals keep their urgent channel
+  - match: {inventory: [applies]}
+    notifiers: [phone]              # confirmed installed and affected
+  - match: {inventory: [unknown]}
+    notifiers: [review]             # needs a human look
+  - match: {inventory: [not_affected]}
+    notifiers: [log]                # recorded, low noise
+default: [discord-security]
+```
+
+With no inventory imported, the pass supplies no inventory status, so a `match.inventory` rule
+does not match and every message falls through to later rules, `default` or every enabled
+notifier exactly as before. Digests are grouped by the notifiers a route selects, as any other
+routing rule. `/config#routes` edits the matcher with checkboxes for the three statuses, and
+`/thresholds` previews the destination once you choose an inventory verdict; without one it says
+the destination cannot be predicted rather than guessing.
 
 ### Where the advisory's affected versions come from
 

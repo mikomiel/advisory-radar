@@ -77,8 +77,9 @@ sources:
 # watchlist: /data/watchlist.json
 
 # Installed software: an SBOM (CycloneDX or SPDX 2.x JSON) or an OSV-Scanner v2 JSON result adds version-aware
-# evidence to the advisory page and a filter to /alerts; it changes no routing or notification. Upload a file on
-# /inventory, or name a directory a scanner or CI job writes into (inside the directory of state_path or of this
+# evidence to the advisory page and a filter to /alerts; it never changes classification or priority, and only an
+# opt-in match.inventory route uses the evidence (without one, routing and notifications are unchanged). Upload a
+# file on /inventory, or name a directory a scanner or CI job writes into (inside the directory of state_path or of this
 # file; the newest *.json file is read at the start of each pass). YAML-only. See docs/inventory.md.
 # inventory:
 #   dir: /data/inventory
