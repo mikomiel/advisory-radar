@@ -132,7 +132,7 @@ uv run pytest -q
 uv run python -m advisory_radar --help
 ```
 
-Python 3.14 and 3.15 are supported and tested; the range is declared in `pyproject.toml`.
+Python 3.13, 3.14 and 3.15 are supported and tested; the range is declared in `pyproject.toml`.
 
 Conventional Commits; every PR runs lint, tests, a secret scan, a
 no-internal-identifiers scan and an end-to-end start of the Compose and Podman

@@ -367,7 +367,7 @@ def _parse_with_counts(data: bytes, *, name: str, now: int, origin: str) -> tupl
         raise InventoryError(f"the file is larger than {MAX_INVENTORY_BYTES // (1024 * 1024)} MiB")
     try:
         document = json.loads(data.decode("utf-8"))
-    except UnicodeDecodeError, ValueError, RecursionError:
+    except (UnicodeDecodeError, ValueError, RecursionError):
         raise InventoryError("the file is not UTF-8 JSON") from None
     if not isinstance(document, dict):
         raise InventoryError("the top level of the file must be a JSON object")
@@ -533,11 +533,11 @@ def load(path: Path) -> Inventory | None:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    except OSError, UnicodeDecodeError:
+    except (OSError, UnicodeDecodeError):
         raise InventoryError("the stored inventory cannot be read") from None
     try:
         document = json.loads(text)
-    except ValueError, RecursionError:
+    except (ValueError, RecursionError):
         raise InventoryError("the stored inventory is not valid JSON") from None
     try:
         return Inventory(document)
@@ -705,7 +705,7 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
             shown = display_name(name)
             try:
                 data = _read(directory / name)
-            except InventoryError, OSError:
+            except (InventoryError, OSError):
                 LOG.warning("inventory file %s could not be re-read; the next pass tries again", shown)
                 return
             if hashlib.sha256(data).hexdigest() != expected_hash:
@@ -763,7 +763,7 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
     initial = _entries_snapshot(entries)
     try:
         current = _entries_snapshot(_drop_entries(directory))
-    except InventoryError, OSError:
+    except (InventoryError, OSError):
         LOG.warning("inventory drop directory changed while being read; the next pass tries again")
         return
     if initial is None or current is None or current != initial:

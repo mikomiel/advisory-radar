@@ -490,8 +490,8 @@ def test_a_link_retargeted_while_the_save_waits_is_refused(tmp_path, monkeypatch
 def test_a_document_nested_too_deeply_is_unreadable_not_a_crash(tmp_path):
     """A hand edit can leave a document past the interpreter's decode or validation limit.
 
-    The contract is the class of outcome, not the decoder's message or its exact nesting threshold: one
-    decoder gives up on this depth, another accepts it and the schema check refuses the document. A read
+    The contract is the class of outcome, not the decoder's message or its exact nesting threshold: 3.13's
+    decoder gives up on this depth, a newer one accepts it and the schema check refuses the document. A read
     must refuse either way, and leave the file exactly as it was.
     """
     deep = tmp_path / "deep.json"

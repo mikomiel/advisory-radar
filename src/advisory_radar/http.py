@@ -144,7 +144,7 @@ def private_destination(url: str, resolve: Callable[[str], Iterable[str]] = reso
         return True  # a URL nobody can parse must not be fetched either
     try:
         addresses = tuple(resolve(host))
-    except OSError, UnicodeError:
+    except (OSError, UnicodeError):
         # Unresolvable is not private: the fetch fails and reports that, which is the more useful message.
         return False
     for address in addresses:
@@ -419,7 +419,7 @@ def urllib_http(
             status, response_headers = response.status, dict(response.headers)
             try:
                 payload = _read_body(response, response_headers, MAX_RESPONSE_BYTES + 1, deadline)
-            except OSError, http.client.HTTPException, _GzipError:
+            except (OSError, http.client.HTTPException, _GzipError):
                 # A body that outlasts the deadline, ends in a reset, or carries corrupt gzip is a network error
                 # like any other (``TimeoutError`` is an ``OSError``) for a GET: no partial body is returned,
                 # because a truncated document is not the document. Any other method is read for its status alone,
@@ -432,7 +432,7 @@ def urllib_http(
         response_headers = dict(exc.headers or {})
         try:
             payload = _read_body(exc, response_headers, MAX_RESPONSE_BYTES + 1, deadline)
-        except OSError, http.client.HTTPException, _GzipError:
+        except (OSError, http.client.HTTPException, _GzipError):
             payload = b""  # the refusal's status is still the answer; only its body was lost
         return exc.code, response_headers, payload
     except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException, _GzipError) as exc:
@@ -460,7 +460,7 @@ def parse_json(body: bytes | str) -> object | None:
     """Untrusted body parsed as JSON; invalid JSON is None (a failed lookup), never an exception."""
     try:
         return json.loads(body)
-    except ValueError, RecursionError:
+    except (ValueError, RecursionError):
         # RecursionError: a few thousand nested arrays defeat the decoder with a tiny body.
         return None
 

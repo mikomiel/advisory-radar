@@ -146,7 +146,7 @@ def present(path: Path) -> bool:
     """
     try:
         os.lstat(path)
-    except FileNotFoundError, NotADirectoryError:
+    except (FileNotFoundError, NotADirectoryError):
         return False  # no entry, or a component that is not a directory: nothing can be there
     except OSError as exc:
         raise SourceError(f"watchlist {path} cannot be inspected: {exc}") from exc

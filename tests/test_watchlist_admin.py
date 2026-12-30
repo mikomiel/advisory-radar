@@ -857,8 +857,8 @@ def test_a_read_only_exclusion_list_cannot_be_replaced_through_its_hidden_field(
 def test_a_document_nested_too_deeply_is_reported_and_not_saved_over(tmp_path):
     """A hand edit can leave a document past the interpreter's decode or validation limit.
 
-    The decoder's message and nesting threshold are not the contract: one decoder refuses this depth while
-    another accepts it and the schema check refuses the document. Both render the unreadable-document page with
+    The decoder's message and nesting threshold are not the contract: 3.13 refuses this depth while a newer
+    decoder accepts it and the schema check refuses the document. Both render the unreadable-document page with
     no editor, and a save leaves the file byte-for-byte unchanged.
     """
     watch = tmp_path / "scope.json"

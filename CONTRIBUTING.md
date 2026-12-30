@@ -95,7 +95,7 @@ and `src/advisory_radar/__init__.py`, the generated `CHANGELOG.md` section, and
 
 ## Code style
 
-- Python 3.14 and 3.15 are supported and tested (the range is declared in
+- Python 3.13, 3.14 and 3.15 are supported and tested (the range is declared in
   `pyproject.toml`), standard-library-first for the core pipeline (HTTP via
   `urllib`), FastAPI only for the web layer.
 - Explicit, boring, reversible code. No clever abstractions without a second

@@ -35,7 +35,7 @@ def load_kev(http: Http, cache_path: Path, *, save: bool) -> tuple[frozenset[str
     """(CVE ids in the catalog, whether the catalog is known). A failed fetch falls back to the cached copy."""
     try:
         cached = load_state_document(cache_path, KEV_CACHE_SCHEMA, "kev cache") or {}
-    except OSError, SourceError:
+    except (OSError, SourceError):
         cached = {}  # A cache is rebuilt, never trusted over a fresh fetch.
     cached_cves = cached.get("cves")
     if (

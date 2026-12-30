@@ -213,7 +213,7 @@ def _moment(value: object) -> tuple[int, int] | None:
     clock, fraction, zone = match.groups()
     try:
         seconds = int(datetime.fromisoformat(clock + zone).timestamp())
-    except ValueError, OverflowError, OSError:
+    except (ValueError, OverflowError, OSError):
         return None
     return seconds, int((fraction or "").ljust(9, "0"))
 

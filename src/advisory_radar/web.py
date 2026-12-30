@@ -458,7 +458,7 @@ def _number(value: object, default: int = 0) -> int:
         return default
     try:
         return int(value)
-    except ValueError, OverflowError:
+    except (ValueError, OverflowError):
         return default
 
 
@@ -478,7 +478,7 @@ def _epoch(value: object) -> int | None:
         return None
     try:
         datetime.fromtimestamp(stamp, tz=UTC)
-    except OverflowError, OSError, ValueError:
+    except (OverflowError, OSError, ValueError):
         return None
     return stamp
 
@@ -552,7 +552,7 @@ def _advisory_identifier(token: str) -> str:
         identifier = base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True).decode(
             "utf-8", "surrogatepass"
         )
-    except binascii.Error, ValueError:
+    except (binascii.Error, ValueError):
         raise HTTPException(status_code=400, detail="malformed advisory link; open /alerts and follow a row") from None
     if not identifier:
         raise HTTPException(status_code=400, detail="malformed advisory link; open /alerts and follow a row")
@@ -569,7 +569,7 @@ def _day_start(value: str, where: str) -> int:
     """A ``YYYY-MM-DD`` filter as the UTC epoch of that day's midnight; a 400 page when it is not a date."""
     try:
         return int(datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC).timestamp())
-    except ValueError, OverflowError:
+    except (ValueError, OverflowError):
         raise HTTPException(status_code=400, detail=f"{where} must be a date like 2026-10-21") from None
 
 
@@ -596,12 +596,12 @@ def _cursor_decode(value: str) -> tuple[int, str]:
         # ``validate`` is the point: the default decoder silently drops characters outside the alphabet, so
         # ``...!`` would decode instead of being refused. URL-safe characters only, no padding requirement.
         raw = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True).decode("utf-8")
-    except binascii.Error, ValueError:
+    except (binascii.Error, ValueError):
         raise malformed from None
     try:
         at, identifier = json.loads(raw)
         return int(at), str(identifier)
-    except ValueError, TypeError, OverflowError, RecursionError:
+    except (ValueError, TypeError, OverflowError, RecursionError):
         # ``1e999`` parses to an infinity ``int()`` cannot take, and a deeply nested list exhausts the
         # parser's stack; neither is a ``ValueError``, and neither is a position this page ever rendered.
         raise malformed from None
@@ -2571,7 +2571,7 @@ def _json_list(name: str, raw: str) -> list[str]:
     """A hidden exact list: readable JSON, a list, and strings only. Anything else is refused."""
     try:
         parsed = json.loads(raw)
-    except ValueError, RecursionError:  # a deep enough nesting raises before it is a value
+    except (ValueError, RecursionError):  # a deep enough nesting raises before it is a value
         raise _BadForm(f"{name} is not readable") from None
     if not isinstance(parsed, list) or any(not isinstance(item, str) for item in parsed):
         raise _BadForm(f"{name} is not a list of entries")
@@ -3606,7 +3606,7 @@ def create_app(
     def inventory_page(request: Request, *, status: int = 200, notice: str = ""):
         try:
             drop = load_state().get("inventory_drop")
-        except SourceError, StoreUnavailable:
+        except (SourceError, StoreUnavailable):
             drop = None  # the page is still the way to replace an inventory while the store is unreadable
         body = _inventory_body(
             inventory_view(),
@@ -3906,7 +3906,7 @@ def create_app(
     def applied_settings() -> dict:
         try:
             value = load_state().get("settings")
-        except SourceError, StoreUnavailable:
+        except (SourceError, StoreUnavailable):
             return {}
         return value if isinstance(value, dict) else {}
 
@@ -6504,7 +6504,7 @@ def create_app(
         state_error = False
         try:
             stored_health = load_state().get("source_health")
-        except SourceError, StoreUnavailable:
+        except (SourceError, StoreUnavailable):
             stored_health = None
             state_error = True
         health = stored_health if isinstance(stored_health, dict) else {}
@@ -6849,8 +6849,8 @@ def create_app(
         except ValueError:
             return JSONResponse({"error": "payload is not JSON"}, status_code=400)
         if _nested_too_deeply(payload):
-            # One interpreter-independent contract for a hostile nesting depth: a decoder that refuses the body does
-            # so before this check, one that accepts it is refused here, and both answer the same literal.
+            # One interpreter-independent contract for a hostile nesting depth: 3.13's decoder refuses the body
+            # before this check, an interpreter that accepts it refuses it here, and both answer the same literal.
             return JSONResponse({"error": "payload is nested too deeply"}, status_code=400)
         if not isinstance(payload, dict):
             # The documented contract is a JSON object: a list, string, number or null is a refused request, not
