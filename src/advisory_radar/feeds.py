@@ -900,11 +900,13 @@ def fetch_any_pages(
     export, raw_next, is_json_feed = _parse_any_page(body)
     if not follow_next or not is_json_feed or raw_next is None:
         return export, fresh, ()
+    trusted = frozenset(trusted_guids)
+    if any(entry.guid in trusted for entry in export.items):
+        return export, fresh, ()  # the first page already overlaps the trusted window
     if not isinstance(raw_next, str) or not raw_next.strip():
         raise FeedError("JSON Feed next_url is not a URL")
 
     origin = _origin(current_url)
-    trusted = frozenset(trusted_guids)
     items = list(export.items)
     seen = {entry.guid for entry in items}
     visited = {urllib.parse.urldefrag(current_url)[0]}

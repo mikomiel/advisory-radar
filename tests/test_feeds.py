@@ -729,21 +729,6 @@ def test_fetch_any_pages_recovers_until_a_trusted_overlap_without_duplicates():
     assert fresh == {"etag": '"page-1"'}
 
 
-def test_an_rss_source_honours_a_namespaced_previous_window():
-    base = "https://vendor.example.com/feed.json"
-    second = base + "?page=2"
-    pages = {
-        base: _json_feed_page(["new-1"], second),
-        second: _json_feed_page(["old-1", "old-0"], base + "?page=3"),
-    }
-    calls: list[str] = []
-    source = RssSource("vendor", base, follow_next_url=True)
-    window = source.fetch(_paged_http(pages, calls), {"windows": {"vendor": ["vendor:old-1"]}})
-    assert [item.guid for item in window.items] == ["new-1", "old-1"]
-    assert window.truncated is False and window.problems == ()
-    assert calls == [base, second]
-
-
 def test_fetch_any_ignores_next_url_when_pagination_is_disabled():
     base = "https://vendor.example.com/feed.json"
     pages = {
@@ -795,7 +780,7 @@ def test_fetch_any_pages_refuses_a_malformed_next_page():
     assert calls == [base, second]
 
 
-def test_fetch_any_pages_reports_the_page_limit_as_incomplete():
+def test_an_rss_source_surfaces_the_page_limit_as_truncated_with_a_problem():
     base = "https://vendor.example.com/feed.json"
     pages = {
         base if index == 1 else f"{base}?page={index}": _json_feed_page(
@@ -804,10 +789,10 @@ def test_fetch_any_pages_reports_the_page_limit_as_incomplete():
         for index in range(1, 7)
     }
     calls: list[str] = []
-    export, _, problems = feeds.fetch_any_pages(_paged_http(pages, calls), base, follow_next=True)
-    assert [entry.guid for entry in export.items] == [f"page-{index}" for index in range(1, 6)]
-    assert export.truncated is True
-    assert len(problems) == 1 and "5-page limit" in problems[0]
+    window = RssSource("vendor", base, follow_next_url=True).fetch(_paged_http(pages, calls), {})
+    assert [item.guid for item in window.items] == [f"page-{index}" for index in range(1, 6)]
+    assert window.truncated is True
+    assert len(window.problems) == 1 and "5-page limit" in window.problems[0]
     assert len(calls) == feeds.MAX_FEED_PAGES
 
 
@@ -843,14 +828,49 @@ def test_fetch_any_pages_reports_the_time_limit_as_incomplete(monkeypatch):
     assert calls == [base]
 
 
-def test_an_rss_source_surfaces_an_incomplete_page_walk_as_truncated_with_a_problem(monkeypatch):
+def test_fetch_any_pages_stops_on_a_first_page_trusted_overlap():
     base = "https://vendor.example.com/feed.json"
-    pages = {base: _json_feed_page(["page-1"], base + "?page=2")}
-    monkeypatch.setattr(feeds, "MAX_FEED_PAGES", 1)
+    pages = {base: _json_feed_page(["new-1", "old-1"], "https://evil.example.com/next.json")}
     calls: list[str] = []
+    export, fresh, problems = feeds.fetch_any_pages(
+        _paged_http(pages, calls), base, follow_next=True, trusted_guids={"old-1"}
+    )
+    assert [entry.guid for entry in export.items] == ["new-1", "old-1"]
+    assert export.truncated is False and problems == () and fresh == {"etag": '"page-1"'}
+    assert calls == [base], "a first-page overlap is complete; its next_url must not be followed or judged"
+
+
+def test_a_paginated_source_keeps_its_overlap_baseline_across_304():
+    base = "https://vendor.example.com/feed.json"
+    second = base + "?page=2"
+    pages = {base: _json_feed_page(["old-1"]), second: _json_feed_page(["old-1"])}
+    state: dict = {"windows": {"vendor": ["vendor:old-1"]}}  # namespaced previous window fallback
     source = RssSource("vendor", base, follow_next_url=True)
-    window = source.fetch(_paged_http(pages, calls), {})
-    assert [item.guid for item in window.items] == ["page-1"]
-    assert window.truncated is True
-    assert len(window.problems) == 1 and "before a trusted item was found" in window.problems[0]
-    assert calls == [base]
+    source.fetch(_paged_http(pages, []), state)
+    source.commit(state)
+    assert state["feeds"]["vendor"]["window"] == ["old-1"]
+
+    def not_modified(method, url, headers, body):
+        assert headers["If-None-Match"] == '"page-1"'
+        return 304, {}, b""
+
+    source.fetch(not_modified, state)
+    source.commit(state)
+    assert state["feeds"]["vendor"]["window"] == ["old-1"], "304 keeps both validators and the baseline"
+
+    calls: list[str] = []
+    changed = {
+        base: _json_feed_page(["new-1"], second),
+        second: _json_feed_page(["old-1"], base + "?page=3"),
+    }
+
+    def http(method, url, headers, body):
+        if url == base:
+            assert headers.get("If-None-Match") == '"page-1"'
+        calls.append(url)
+        return 200, {"ETag": '"page-2"'}, changed[url]
+
+    window = source.fetch(http, state)
+    assert [item.guid for item in window.items] == ["new-1", "old-1"]
+    assert window.truncated is False and window.problems == ()
+    assert calls == [base, second], "the preserved baseline stops the walk at page 2"

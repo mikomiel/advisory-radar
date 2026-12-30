@@ -75,8 +75,18 @@ class RssSource:
         self.follow_next_url = _bool_option(follow_next_url, f"{source_id}: follow_next_url")
         #: Validators from this window, stored only by ``commit`` once the pipeline captured the candidates.
         self._store: dict[str, str] | None = None
+        #: Raw guids of a complete paginated window, committed beside the validators as the trusted overlap
+        #: baseline. It survives a 304 (where the pipeline's window list is replaced by an empty export) and is
+        #: not advanced by an incomplete walk, so the next poll retries the missing pages.
+        self._window: list[str] | None = None
 
-    def _trusted_guids(self, state: dict) -> frozenset[str]:
+    def _trusted_guids(self, state: dict, stored: object, same_feed: bool) -> frozenset[str]:
+        if isinstance(stored, dict) and same_feed:
+            window = stored.get("window")
+            if isinstance(window, list):
+                return frozenset(guid for guid in window if isinstance(guid, str))
+        elif stored is not None and not same_feed:
+            return frozenset()  # repointed URL: another feed's guids must not stop this walk
         windows = state.get("windows")
         previous = windows.get(self.id) if isinstance(windows, dict) else None
         if not isinstance(previous, list):
@@ -87,12 +97,16 @@ class RssSource:
         )
 
     def fetch(self, http: Http, state: dict) -> SourceWindow:
+        self._store = None
+        self._window = None
+        digest = _url_digest(self.url)
         stored = state.get("feeds", {}).get(self.id)
+        same_feed = isinstance(stored, dict) and stored.get("url_digest") == digest
         validators: dict[str, str] = {}
         # The validators belong to the URL that issued them. An operator may repoint a source id at another
         # feed, and an ``ETag`` is unique per resource, not per repository: sending the old one to the new URL
         # can earn a legitimate ``304`` for a feed that was never read, which silently drops its advisories.
-        if isinstance(stored, dict) and stored.get("url_digest") == _url_digest(self.url):
+        if same_feed:
             if isinstance(stored.get("etag"), str):
                 validators["If-None-Match"] = stored["etag"]
             if isinstance(stored.get("last_modified"), str):
@@ -104,8 +118,10 @@ class RssSource:
                 self.url,
                 validators,
                 follow_next=True,
-                trusted_guids=self._trusted_guids(state),
+                trusted_guids=self._trusted_guids(state, stored, same_feed),
             )
+            if fresh is not None and not problems and not export.truncated:
+                self._window = [entry.guid for entry in export.items]
         else:
             export, fresh = feeds.fetch_any(http, self.url, validators)
         # ``None`` is a 304: keep what is stored. ``{}`` is a 200 that issued no validator -- including a page
@@ -119,18 +135,34 @@ class RssSource:
 
         The same rule the changedetection cursor follows: arming the ``304`` fast path before the work is
         durable would make an unchanged feed return an empty window for advisories that were never queued.
+        The pagination overlap baseline follows the same rule and stays intact across a 304.
         """
         fresh, self._store = self._store, None
+        pending_window, self._window = self._window, None
         if fresh is None:
-            return  # a 304 carries no validators and must not forget the stored ones
+            return  # a 304 carries no validators and must not forget the stored ones or the baseline
+        feeds_state = state.get("feeds")
+        feeds_state = feeds_state if isinstance(feeds_state, dict) else {}
+        digest = _url_digest(self.url)
+        existing = feeds_state.get(self.id)
+        existing = existing if isinstance(existing, dict) and existing.get("url_digest") == digest else {}
+        window = pending_window
+        if window is None and self.follow_next_url:
+            window = existing.get("window") if isinstance(existing.get("window"), list) else None
+        record: dict = {}
         if fresh:
-            state.setdefault("feeds", {})[self.id] = {"url_digest": _url_digest(self.url), **fresh}
-        elif state.get("feeds"):
+            record = {"url_digest": digest, **fresh}
+        if isinstance(window, list):
+            record.setdefault("url_digest", digest)
+            record["window"] = window
+        if record:
+            state.setdefault("feeds", {})[self.id] = record
+        elif feeds_state:
             # A 200 without validators replaces the stored ones with nothing: keeping them would send a stale
             # If-None-Match for a feed that has stopped offering one. An autodiscovered page is the important
             # case: the stored validator belonged to the feed the URL used to answer directly, and the page
             # would answer 304 for a feed whose changes are now behind the hop -- hiding every later advisory.
-            state["feeds"].pop(self.id, None)
+            feeds_state.pop(self.id, None)
 
 
 class FreshRssSource:
