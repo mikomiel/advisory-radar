@@ -140,7 +140,7 @@ def test_preset_watchlist_installed_before_first_pass_scopes_queue(preset, expec
     wl_path = EXAMPLES / preset / "watchlist.json"
     text = re.sub(r"(?m)^state_path:.*$", f"state_path: {tmp_path}/state.json", cfg_path.read_text(encoding="utf-8"))
     copy = tmp_path / "config.yml"
-    copy.write_text(text, encoding="utf-8")
+    copy.write_text(f"{text}\nwarnings: immediately\n", encoding="utf-8")
     (tmp_path / "watchlist.json").write_text(wl_path.read_text(encoding="utf-8"), encoding="utf-8")
 
     code = cli.main(

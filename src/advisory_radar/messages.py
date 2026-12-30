@@ -59,6 +59,10 @@ _EN = {
     "note.incomplete": "Incomplete severity data; treated as unknown.",
     "note.ghsa_decides": "An advisory in this item without a CVE id decides the severity.",
     "note.enrich_failed": "The CVE list could not be read from the source; severity unknown.",
+    # The one message about a warning that stayed in the panel and whose CVEs got no score while they were watched.
+    "note.unmeasured": "No score could be read while the CVE was watched, so the severity stays unknown. It is "
+    "not measured again; only an addition to the CISA KEV catalog is still reported.",
+    "unmeasured.heading": "{ids} still without a score",
     # An escalation: what changed, and what the first message said.
     "change.kev": "Change: CVE added to the CISA KEV catalog (exploited in the wild).",
     "change.ssvc": "Change: CISA recorded active exploitation (SSVC).",
@@ -73,6 +77,7 @@ _EN = {
     "escalation.before.low_impact": "recorded and not sent",
     "escalation.before.sent": "sent as a warning",
     "escalation.before.sent_critical": "sent as critical",
+    "escalation.before.panel": "recorded in the panel and not sent",
     "escalation.before.backlog": "recorded as older news and not sent",
     "escalation.before.recorded": "recorded",
     "escalation.excerpt": "Previously {before} ({day}): {title}",
@@ -152,6 +157,9 @@ _PL = {
     "note.incomplete": "Niepełne dane o ważności; traktowane jako nieznane.",
     "note.ghsa_decides": "O ważności decyduje biuletyn w tej pozycji, który nie ma identyfikatora CVE.",
     "note.enrich_failed": "Nie udało się odczytać listy CVE ze źródła; ważność nieznana.",
+    "note.unmeasured": "Nie udało się odczytać oceny, gdy CVE było obserwowane, więc ważność pozostaje nieznana. Nie "
+    "będzie już mierzone; zgłoszone zostanie tylko dodanie do katalogu CISA KEV.",
+    "unmeasured.heading": "{ids} nadal bez oceny",
     "change.kev": "Zmiana: CVE trafiło do katalogu CISA KEV (wykorzystywane w praktyce).",
     "change.ssvc": "Zmiana: CISA oznaczyła aktywne wykorzystanie (SSVC).",
     "change.epss": "Zmiana: ryzyko wykorzystania (EPSS) na poziomie co najmniej {epss}; niepotwierdzone.",
@@ -167,6 +175,7 @@ _PL = {
     "escalation.before.low_impact": "zapisane i niewysłane",
     "escalation.before.sent": "wysłane jako ostrzeżenie",
     "escalation.before.sent_critical": "wysłane jako krytyczne",
+    "escalation.before.panel": "zapisane w panelu i niewysłane",
     "escalation.before.backlog": "zapisane jako starsza wiadomość i niewysłane",
     "escalation.before.recorded": "zapisane",
     "escalation.excerpt": "Wcześniej {before} ({day}): {title}",

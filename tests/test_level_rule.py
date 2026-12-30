@@ -621,7 +621,7 @@ def test_the_configuration_page_describes_the_rule_in_force(tmp_path):
 
 
 def test_the_preview_judges_the_vector_under_the_rule_in_force(tmp_path):
-    browser = client(tmp_path)
+    browser = client(tmp_path, "warnings: immediately\n")
 
     def preview(**query):
         response = browser.get("/thresholds", params={"preview": "1", **query})

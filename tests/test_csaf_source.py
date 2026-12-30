@@ -773,7 +773,7 @@ def csaf_config(tmp_path: Path, *, with_feed: bool = False):
         f"sources:\n{declared}"
         "notifiers:\n  - id: fake\n    type: webhook\n    url: https://hooks.example.com/x\n"
         f"state_path: {tmp_path}/state.json\n"
-        f"watchlist: {tmp_path}/watchlist.json\n"
+        f"watchlist: {tmp_path}/watchlist.json\nwarnings: immediately\n"
     )
     return load_config(path, {})
 

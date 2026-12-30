@@ -106,6 +106,7 @@ class Net:
 def config(tmp_path: Path, ids=("a", "b", "c"), **overrides):
     sources = "".join(f"  - id: {i}\n    type: rss\n    url: https://{i}.example.com/feed\n" for i in ids)
     path = tmp_path / "config.yml"
+    overrides = {"warnings": "immediately", **overrides}
     path.write_text(
         f"sources:\n{sources}"
         "notifiers:\n  - id: fake\n    type: webhook\n    url: https://hooks.example.com/x\n"

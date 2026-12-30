@@ -100,6 +100,7 @@ class WindowSource:
 
 
 def make_config(tmp_path: Path, **overrides):
+    overrides = {"warnings": "immediately", **overrides}
     cfg_path = tmp_path / "config.yml"
     cfg_path.write_text(
         "sources:\n  - id: test\n    type: rss\n    url: https://feeds.example.com/rss\n"
@@ -1965,6 +1966,7 @@ def test_changed_source_and_pending_reevaluation_still_save_before_delivery(tmp_
     cfg_path.write_text(
         "sources:\n  - id: s0\n    type: rss\n    url: https://feeds.example.net/0\n"
         f"notifiers:\n  - id: fake\n    type: log\nstate_path: {tmp_path}/state.json\nwatchlist: {watch}\n"
+        "warnings: immediately\n"
     )
     cfg = load_config(cfg_path, {})
     state = core.new_state()

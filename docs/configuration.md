@@ -115,7 +115,8 @@ titles and summaries first, so a copied title can differ by spacing.
 
 ## Level rule
 
-Each CVE gets a level: critical, warning or suppressed (recorded and watched, no message). Two rules exist.
+Each CVE gets a level: critical, warning or suppressed (recorded and watched, no message). [Warnings](#warnings) says
+whether a warning sends a message. Two rules exist.
 `takeover` is the default, for an installation that existed before it too:
 
 ```yaml
@@ -153,7 +154,7 @@ The advisory page says why an advisory was suppressed, for example `denial of se
 
 **The trade-off.** The rule sends more criticals than the old one, because its bar is 8.0 and not 9.0, and fewer
 warnings. It is not a prediction: in a sample of the CVEs that the KEV catalogue gained in 2026, about half match it
-from the score alone. The others are sent as a warning, or recorded, and are raised to critical
+from the score alone. The others are a warning, or suppressed, and are raised to critical
 when their exploitation is confirmed.
 
 **The old rule.** `level_rule: cvss` restores the levels and texts of earlier releases: critical is a CVSS at or above
@@ -169,6 +170,49 @@ rule judged is still watched, for 14 days as a rule. It goes away at once when `
 **Going back to an earlier release.** It refuses these two keys, so remove them from `config.yml` first. It reads the
 rule recorded with a watched CVE as its default thresholds. With default thresholds it can therefore send a warning for
 a watched CVE that this rule suppressed and its own rule would have sent.
+
+## Warnings
+
+By default only a critical advisory sends a message. A warning is recorded in the panel. That is also the default for
+an installation that existed before the key:
+
+```yaml
+warnings: panel        # or immediately: every warning sends a message, as in earlier releases
+```
+
+The key is global and is read from `config.yml` only. `/config` and `/thresholds` show the value in force.
+`level_rule: cvss` with `warnings: immediately` gives the levels, the messages and the delivery of earlier releases.
+
+**What the panel keeps.** `/inbox?state=panel` lists the warnings that sent no message, and the dashboard counts those
+of the last 7 days. The advisory page shows the title, the link, the reason (for example `needs a login`, `local access
+only` or `not scored yet`), the CVSS vector and the time. The CVE is watched as before. When it becomes critical, it
+sends one message, which says that the CVE was recorded in the panel and not sent.
+[After the window](#after-the-window-late-kev-additions) an addition to KEV still sends one. A CVE that rises from
+suppressed to warning is recorded in the panel too.
+
+**What is still sent.**
+
+- every critical advisory
+- an Adobe Commerce bulletin
+- a warning that nothing can measure again: an advisory without a CVE id and without a severity, one whose page with the
+  CVE list stayed unreadable, one that names several GHSA ids of which one gave no answer, and one that only names CVEs
+  that are on record and no longer watched
+- one warning for an advisory whose CVEs still have no score when they leave the watch, after 14 days, or after 30 days
+  while a lookup is outstanding. It names those CVEs together.
+
+**The trade-off.** About half of the CVEs that the KEV catalogue gained in 2026 do not match the level rule from their
+score alone. Under `panel` you see those only in the panel until their exploitation is confirmed. Read the panel
+regularly, or use `immediately`, if you need them earlier.
+
+A change of the setting sends nothing by itself, in either direction. The warnings already in the panel stay there, and
+a warning that was already queued, held or parked is delivered as before. After an upgrade the dashboard notice names
+this key too, until `config.yml` states it or the last CVE from before the upgrade leaves the watch.
+
+**Going back to an earlier release.** It refuses the key, so remove it from `config.yml` first. It reads the state: it
+shows the word `panel` as the outcome, and it does not send the warnings in the panel as a backlog. A CVE in the panel
+that becomes critical by its own rule is sent, with the text "recorded as LOW and not sent" (after the window:
+"recorded"). A CVE that never gets a score is no longer reported at the end of its watch. What it can send for a
+suppressed CVE is described under [Level rule](#level-rule).
 
 ## Risk thresholds
 
@@ -190,7 +234,7 @@ Under `level_rule: cvss`:
 - **suppressed** — every lookup answered, the KEV catalog was readable, and the CVSS is
   below `suppress_below_cvss`. The advisory is recorded and watched; no message is sent.
 - **warning** — everything else, an unmeasured severity included: an unknown is never
-  suppressed.
+  suppressed. [Warnings](#warnings) says whether it sends a message.
 
 An OSV advisory can be withdrawn, and OSV keeps serving that record. Its lifecycle is kept
 rather than ignored, but a withdrawn record is not current severity evidence: it supplies no
@@ -228,7 +272,9 @@ source's block re-baselines only the CVEs that source queued, and a change to th
 reaches a source only through the numbers that source does not state itself. The entry keeps
 what you were actually told
 apart from what the numbers now say, so a KEV hit or a CISA active flag that arrives later
-still escalates — that is evidence, not a rule.
+still escalates — that is evidence, not a rule. A CVE that is only in the panel has one more exception: if its
+first score, or facts that are critical under the old numbers too, arrive in the same evaluation as the
+change, its one message is sent.
 
 An escalation counts as told only when a channel accepted it. If the message is dropped
 instead, the entry keeps the level you were last told, so the next daily re-evaluation queues
@@ -274,7 +320,8 @@ message told; it shows where an escalation would go if one is sent.
 
 By default every message goes to every enabled notifier. A `routes` list in `config.yml`
 narrows that per message: rules are checked in the order written and the **first match
-wins**, so the most specific rule goes first. A rule matches on one or more of:
+wins**, so the most specific rule goes first. Under `warnings: panel`, the default, a rule for `tag: warning` gets only
+the few warnings that are [still sent](#warnings); `advisory-radar check` says so. A rule matches on one or more of:
 
 | Match key | Matches when |
 |---|---|
@@ -573,7 +620,7 @@ delivered (only the identifiers its seen records point at; an escalation or bull
 all it names) and whether a carried item is new work (one naming only already-classified
 identifiers adds context instead of promoting them back into the queue). `state` accepts `open` — everything the queue still
 owes: pending, held, carried and parked — or exactly one of pending, held, carried, parked,
-delivered, dropped, filtered, suppressed, backlog, alias, not-security and notified. The state
+delivered, dropped, filtered, panel, suppressed, backlog, alias, not-security and notified. The state
 and tag filters select one fact and must select the same one; a row matches when some recorded
 fact does. `pending` matches every unsent fact, the ones the quiet window holds included;
 `held` narrows to those. `source` (a configured source id the row's messages named), `q` and the
@@ -808,9 +855,12 @@ bootstrapped when it first answers.
 After that, an item the state has never seen is news unless it is already old: one first seen
 more than 7 days after its publication date is recorded as `backlog` too, and never alerted.
 
-For an advisory that was judged and not sent (`backlog` or `suppressed`), the state keeps the title, the link and the
-reason for 90 days, and the advisory page shows them. They are stored once per advisory in `unsent`, an additive key of
-the state document and of `/api/state`, at most 5000 of them: about 260 bytes each, plus 16 for each further CVE id. A title is cut at 120
+For an advisory that was judged and not sent (`backlog`, `suppressed` or `panel`), the state keeps the title, the link
+and the reason for 90 days, for `panel` also at most 5 CVSS vectors, and the advisory page shows them. When a
+`panel` CVE gets its first score or a new vector, the reason follows it without a message. They are stored
+once per advisory in `unsent`, an additive key of the state document and of `/api/state`, at most 5000 of
+them: about 260 bytes each, plus 16 for each further CVE id. A CVE of an advisory that names several gets an
+entry of its own when its score changes. A title is cut at 120
 characters, and a link longer than 300 is left out. After 90 days the identifier, its outcome and its time stay.
 
 An outage changes that rule. A source that could not be read for longer than 7 days returns,
@@ -1014,7 +1064,10 @@ details: they read `not measured` until the next ordinary lookup of the CVE. The
 vectors, 16 CWE ids and 300 characters per text.
 
 In the state document, and so in `/api/state`, these are additive keys: `evidence` in an entry of `cache`,
-`rule_changed` in an entry of `watch` that another level rule judged before, and
+`rule_changed` in an entry of `watch` that another level rule judged before, `advisory_cvss` in one whose score came
+from a GHSA, `vectors` in an entry of `unsent`,
+`first_at` in an entry of `seen` that rose from suppressed to the panel (the time of the first sight), `panel_since`
+(the first pass under `warnings: panel`), and
 `kev_listed` (`at`, when the catalogue was read, and `listed`, each identifier on record with the day it was added).
 
 ### After the window: late KEV additions
@@ -1022,8 +1075,8 @@ In the state document, and so in `/api/state`, these are additive keys: `evidenc
 The window ends the daily re-scores, not the reading of the KEV catalogue. Every pass compares the catalogue with all
 the CVEs this installation has on record, however old, and costs no request for it. A CVE that was added to KEV on or
 after the day (UTC) it was first seen here gets one critical escalation. That holds whether its first message was a
-warning, was already critical for another reason such as its vector, or was never sent (recorded as backlog or
-suppressed). The message quotes the first one when the state still has it.
+warning, was already critical for another reason such as its vector, or was never sent (recorded as backlog,
+suppressed or in the panel). The message quotes the first one when the state still has it.
 
 - An entry outside the watchlist's scope, a CVE that was already listed when its first message was written, and an
   addition older than 30 days send nothing. A new installation therefore does not report its backlog.
