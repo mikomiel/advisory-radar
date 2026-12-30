@@ -135,6 +135,9 @@ def forwarded_allow_ips(env: Mapping[str, str]) -> list[str]:
 
 
 ROOT_PATH_VARIABLE = "ADVISORY_RADAR_ROOT_PATH"
+_RESERVED_ROOT_SEGMENTS = frozenset(
+    {"advisories", "alerts", "api", "config", "healthz", "inbox", "inventory", "login", "logout"}
+) | frozenset({"metrics", "parked", "readyz", "run", "runs", "sources", "thresholds", "watchlist", "webhooks"})
 
 
 def root_path(env: Mapping[str, str]) -> str:
@@ -151,6 +154,9 @@ def root_path(env: Mapping[str, str]) -> str:
     trimmed = raw[:-1] if raw.endswith("/") else raw
     if "." in trimmed.split("/"):
         raise ConfigError(f"{ROOT_PATH_VARIABLE}: {raw!r} must not contain '.' path segments")
+    first = trimmed.split("/", 2)[1]
+    if first in _RESERVED_ROOT_SEGMENTS:
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: {raw!r} conflicts with built-in route '/{first}'")
     return trimmed
 
 

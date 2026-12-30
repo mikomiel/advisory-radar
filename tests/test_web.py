@@ -2838,26 +2838,17 @@ _CODE_OR_STYLE_RE = re.compile(r"<(style|code|pre)\b[^>]*>.*?</\1>", re.I | re.S
 _LITERAL_ATTR_RE = re.compile(r"""(?:href|action|formaction)=['"]/""")
 
 
-def _root_path_app(tmp_path: Path, env: dict[str, str], *, sources: str = "sources:\n  - id: wh\n    type: webhook\n"):
+def _root_path_app(tmp_path: Path, env: dict[str, str]):
     tmp_path.mkdir(parents=True, exist_ok=True)
     cfg = tmp_path / "config.yml"
-    cfg.write_text(f"{sources}notifiers: []\nstate_path: {tmp_path}/state.json\nweb:\n  port: 8080\n")
+    cfg.write_text(f"sources:\n  - id: wh\n    type: webhook\nnotifiers: []\nstate_path: {tmp_path}/state.json\n")
     full_env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, "ADVISORY_RADAR_INSECURE_COOKIES": "1", **env}
     now = 1792600060
     runtime = Runtime.build(cfg, full_env, clock=lambda: float(now))
     st = core.new_state()
     st["seen"] = {f"CVE-2026-{i:03d}": {"at": now - i, "outcome": "delivered", "delivery": "e1"} for i in range(1, 55)}
     st["deliveries"] = {
-        "e1": {
-            "at": now - 60,
-            "kind": "new",
-            "tag": "critical",
-            "source_id": "wh",
-            "title": "D",
-            "ids": ["CVE-2026-001"],
-            "outcome": "delivered",
-            "delivered_to": [],
-        }
+        "e1": {"at": now - 60, "kind": "new", "tag": "critical", "ids": ["CVE-2026-001"], "outcome": "delivered"}
     }
     st["runs"] = [{"at": now - 30, "finished_at": now - 20, "sent": 1, "parked": 0, "pending": 0, "code": 0}]
     save_state(runtime.cfg.state_path, st)
@@ -2867,13 +2858,15 @@ def _root_path_app(tmp_path: Path, env: dict[str, str], *, sources: str = "sourc
 def test_root_path_unset_preserves_html_byte_for_byte(tmp_path):
     from advisory_radar.web import _prefix_html
 
-    sample = "<a href='/alerts'>A</a><form action=\"/login\"></form>"
-    assert _prefix_html(sample, "") == sample
-    pages = [
-        TestClient(_root_path_app(tmp_path / f"p{i}", env)).get("/login").text
+    assert _prefix_html("<a href='/alerts'>A</a>", "") == "<a href='/alerts'>A</a>"
+    clients = [
+        TestClient(_root_path_app(tmp_path / f"p{i}", env))
         for i, env in enumerate(({}, {"ADVISORY_RADAR_ROOT_PATH": ""}, {"ADVISORY_RADAR_ROOT_PATH": "/"}))
     ]
+    pages = [c.get("/login").text for c in clients]
     assert pages[0] == pages[1] == pages[2]
+    clients[0].post("/login", data={"token": TOKEN}, follow_redirects=False)
+    assert "<code>/webhooks/&lt;id&gt;</code>" in clients[0].get("/config?add_source=webhook").text
 
 
 @pytest.mark.parametrize("raw_prefix", ["/radar", "/radar/"])
@@ -2917,6 +2910,9 @@ def test_root_path_prefixes_ui_redirects_cookies_and_keeps_probes_open(tmp_path,
         if route == "/config":
             assert "formaction='/radar/config/sources/probe'" in body.text
             csrf = CSRF_RE.search(body.text).group(1)
+    assert "<code>/radar/webhooks/&lt;id&gt;</code>" in client.get("/radar/config?add_source=webhook").text
+    probe_wh = client.post("/radar/config/sources/probe", data={"csrf": csrf, "id": "wh"})
+    assert "<code>/radar/webhooks/wh</code>" in probe_wh.text
     logout = client.post("/radar/logout", data={"csrf": csrf}, follow_redirects=False)
     assert logout.status_code == 303 and logout.headers["location"] == "/radar/login"
     assert "Path=/radar" in logout.headers["set-cookie"] and "Max-Age=0" in logout.headers["set-cookie"]

@@ -1964,7 +1964,7 @@ def source_catalogue_table() -> str:
     )
 
 
-def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None) -> str:
+def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None, *, prefix: str = "") -> str:
     """The inputs that add one source of one type: that type's keys only, each marked required or optional.
 
     The enclosing form carries the CSRF token and the stale-edit state, and the buttons. ``draft`` is what the
@@ -2006,7 +2006,7 @@ def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None) ->
         "refused unless the YAML sets <code>allow_private_sources</code>.</p>"
         if "url" in keys
         else "<p class='muted small'>This type has no address to read: items are pushed to "
-        "<code>/webhooks/&lt;id&gt;</code>, so the id is what names it.</p>"
+        f"<code>{esc(prefix)}/webhooks/&lt;id&gt;</code>, so the id is what names it.</p>"
     )
     example = yaml.safe_dump(spec.example, sort_keys=False)
     return (
@@ -4454,7 +4454,7 @@ def create_app(
             identifier = esc(pipeline.redact(str(expanded.get("id", "")), secrets))
             return False, _notice(
                 "A webhook source has no remote side to read: push an item to "
-                f"<code>/webhooks/{identifier}</code> with the bearer secret.",
+                f"<code>{esc(prefix)}/webhooks/{identifier}</code> with the bearer secret.",
                 "warning",
             )
         url = expanded.get("url")
@@ -5660,7 +5660,7 @@ def create_app(
         )
         chosen_source = SOURCE_SPECS.get(add_source)
         new_source = (
-            new_source_form(chosen_source, draft_sources)
+            new_source_form(chosen_source, draft_sources, prefix=prefix)
             if chosen_source is not None
             else "<h3>New source</h3><p class='muted small'>Choose a type in the table above: its form opens "
             "here with only the keys that type reads.</p>"
