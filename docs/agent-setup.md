@@ -6,18 +6,21 @@ use this page with the canonical details in [deployment.md](deployment.md),
 [configuration.md](configuration.md), [sources.md](sources.md), and [notifiers.md](notifiers.md).
 
 > **Supply-chain hygiene:** Fetch this file and the checked-out examples from a **pinned release
-> tag** (for example `v0.8.0`) or a verified local clone rather than following an unpinned branch.
+> tag that includes this page** or a verified local clone rather than following an unpinned branch.
 > Inspect every command before approving it.
 
 ## Hard Safety Rules for the Installing Agent
 
 Follow these rules without exception:
 
-1. **Never ask for, read, print, or echo secrets in chat.** Have the user create `.env` or secret
-   files outside chat with mode `600`, or run a command that writes a generated value directly to a
-   file without printing it. Use `${NAME}` or `${NAME_FILE}` references in `config.yml`; never
-   write literal credentials into configuration, examples, committed files, command arguments, or
-   logs. Never `cat` `.env` or a secret file into the conversation.
+1. **Never ask for, read, print, or echo secrets in chat.** Have the user create `.env` and
+   environment files outside chat with mode `600` (or run a command that writes a generated value
+   directly to the file without printing it). For `${NAME_FILE}` files, Docker/Podman secrets, and
+   their permissions, follow [Keeping secrets out of .env](deployment.md#keeping-secrets-out-of-env):
+   the container runs as UID 10001 and must be able to read the file. Use `${NAME}` or `${NAME_FILE}`
+   references in `config.yml`; never write literal credentials into configuration, examples,
+   committed files, command arguments, or logs. Never `cat` `.env` or a secret file into the
+   conversation.
 2. **Pin and verify the image.** Install an exact `X.Y.Z` release tag or digest, not a moving tag,
    and verify its build-provenance attestation before first run when `gh` is available. Releases up
    to `0.3.1` lack the `healthcheck` command and `/data` ownership the Compose file and quadlet
@@ -59,8 +62,9 @@ Ask these questions before editing files or running host commands:
    `log` for a shadow run; or start with all notifiers disabled and enable one later. Ask before
    enabling any channel that can send a real message.
 6. **Secret handling:** a mode-600 `.env` on a single-user host, or `${NAME_FILE}` files / Docker
-   or Podman secrets for credentials that should leave the environment file. Ask who creates the
-   secret files; never request the values in chat.
+   or Podman secrets for credentials that should leave the environment file (follow the permissions
+   recipe in [Keeping secrets out of .env](deployment.md#keeping-secrets-out-of-env)). Ask who
+   creates the secret files; never request the values in chat.
 7. **Web exposure:** local loopback trial only, or remote HTTPS access through a reverse proxy?
    Ask for the existing proxy hostname/address and TLS arrangement if remote; do not invent one.
 8. **State storage:** default JSON state on the named volume or directory, or SQLite/PostgreSQL?
@@ -146,7 +150,9 @@ image as verified.
 
    It must exit `0` and print `ok: config valid`, the overlay revision, `sources: enabled/total`,
    `notifiers: enabled/total`, and the watchlist status (`saved (N product(s))` for a preset).
-   Read-only or literal secret mistakes fail here without network calls or state writes.
+   Configuration, overlay, watchlist, proxy-trust and environment-secret validation run here without
+   network calls or state writes. It does not reject literal credentials written into `config.yml`,
+   so the agent must still check that every secret is a `${NAME}` or `${NAME_FILE}` reference.
 
 5. **Verify the running instance.**
 
@@ -269,17 +275,47 @@ Report each item as `PASS`, `FAIL`, `NOT RUN`, or `UNAVAILABLE`:
 - [ ] Updates and rollback steps are explained from
       [Image tags, updates and rollback](deployment.md#image-tags-updates-and-rollback).
 
-## Step 5 — Troubleshooting Quick Reference
+## Step 5 — Updating an Installed Instance
+
+Ask before any service-affecting action, and follow the track's steps in
+[Image tags, updates and rollback](deployment.md#image-tags-updates-and-rollback).
+
+1. **Check the running and available versions.** `advisory-radar --version` prints the running
+   version; `advisory-radar check-update` asks GitHub Releases for the newest stable release and
+   `--json` gives a single deterministic line for the agent. Run it in the running container:
+   `docker compose exec advisory-radar advisory-radar check-update` (Compose) or
+   `podman exec advisory-radar advisory-radar check-update` (Podman). It reads no config, secret or
+   state and changes nothing. Exit `1` means the check failed; do not treat it as an update result.
+2. **Review the release and verify the image.** Read the release notes and
+   [CHANGELOG.md](../CHANGELOG.md) at the chosen tag, then verify the new image attestation with
+   `gh attestation verify oci://ghcr.io/mikomiel/advisory-radar:X.Y.Z --repo mikomiel/advisory-radar`
+   (or report it as `NOT RUN`/`UNAVAILABLE`). Pin an exact tag or digest, not `latest`.
+3. **Back up before changing the service.** Stop the service for a consistent copy, then copy the
+   state data (the named volume or the bind directory, plus any PostgreSQL backup the user owns)
+   and confirm the copy exists. Do not proceed with a schema-changing release without a backup.
+4. **Apply and verify.** Update `ADVISORY_RADAR_TAG` in `.env` (Compose) or `Image=` in the quadlet
+   (Podman), then use the deployment commands: `docker compose pull && docker compose up -d --wait`
+   or `systemctl --user daemon-reload && systemctl --user restart advisory-radar` (pull `latest`
+   explicitly with `podman pull` if that policy was chosen). Verify `advisory-radar check`,
+   `advisory-radar --version`, `healthcheck`, `/healthz`, `/readyz`, and one source test; confirm
+   data survived the restart.
+5. **Roll back on failure.** Put the previous tag or digest back and run the update commands
+   again. If the newer release already wrote the state and the older version refuses it, stop and
+   restore the pre-update copy first; never delete state to work around the refusal.
+
+## Step 6 — Troubleshooting Quick Reference
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | Container restarts or logs a configuration error | Invalid YAML, unknown key, missing `${VAR}`, bad watchlist, or bad secret file | Run `advisory-radar check`; it validates offline and names the variable or field without echoing values. |
-| `healthcheck` fails while the service logs normally | `web.port` in `config.yml` differs from the published port, or the config path is wrong | Keep `web.port` and the port mapping aligned; set `ADVISORY_RADAR_CONFIG` if not using `/config/config.yml`. |
+| `healthcheck` fails while the service logs normally | The config path points at a different file or port, or `web.port` is invalid | Set `ADVISORY_RADAR_CONFIG` to the mounted config and keep `web.port` within `1`–`65535`; check the host `curl` separately when the published port mapping differs. |
 | UI redirects to login or drops the session on plain HTTP | Session cookie is `Secure` by default | Use HTTPS through a TLS proxy for a permanent instance; only for a loopback trial set `ADVISORY_RADAR_INSECURE_COOKIES=1` and remove it afterward. |
 | Login throttle locks out every remote client behind a proxy | Proxy address is not trusted for `X-Forwarded-For` | Set `ADVISORY_RADAR_FORWARDED_ALLOW_IPS` to the proxy's explicit address/network and make the proxy append or set `X-Forwarded-For`. |
 | Pass logs `no enabled notifiers` and messages stay queued | Every notifier is disabled or not configured | Set the channel secret, remove `enabled: false` for that entry, validate with `check`, restart/reload; then send a user-approved test. |
 | Source fails or returns no items | Wrong URL/type, missing source token, upstream unavailable, or blocked/truncated window | Run `sources test <id> --limit 5`; inspect error text; check [sources.md](sources.md) for that kind and `hidden_source_hosts`/`allow_private_sources` only if the user intended a private host. |
 | Podman quadlet starts nothing | Podman older than 4.5, missing lingering, sub-uid/sub-gid ranges, or malformed unit | Check `podman --version`, lingering and `/etc/subuid`/`/etc/subgid`; run the quadlet generator with `-dryrun -user` to see the reason. |
-| Permission errors writing `/data` | Directory is not writable by the container user | Use the named volume or `sudo install -d -m 0750 -o 10001 -g 10001 data`; for an existing directory keep its owner via `ADVISORY_RADAR_UID`/`ADVISORY_RADAR_GID` or fix ownership after a backup. |
+| Permission errors writing `/data` | Directory is not writable by the container user | Use the named volume or `sudo install -d -m 0750 -o 10001 -g 10001 data`; for an existing directory set `ADVISORY_RADAR_UID`/`ADVISORY_RADAR_GID` and uncomment `user:` in `docker-compose.yml`, or fix ownership after a backup. |
 | `the state file is from another version` | A newer release wrote state and an older image was started | Restore the pre-update data copy or return to the newer release; do not delete state. |
-| Inbound `POST /webhooks/<id>` returns `503` | A pass holds the state lock or the webhook secret is missing/misconfigured | Retry later as the response says; configure `ADVISORY_RADAR_WEBHOOK_SECRET` or its `_FILE` form with at least 24 characters. |
+| Inbound `POST /webhooks/<id>` returns `404` | Webhook ingestion is not configured, or `source_id` is not a configured webhook source | Configure `ADVISORY_RADAR_WEBHOOK_SECRET` or its `_FILE` form with at least 24 characters, and use a configured webhook source id. |
+| Inbound `POST /webhooks/<id>` returns `401` | The `Authorization: Bearer <secret>` header is missing or does not match | Send the configured webhook secret as the Bearer token. |
+| Inbound `POST /webhooks/<id>` returns `503` | A pass holds the state lock or the state store is unavailable | Retry later as the response says; inspect the pass logs and state store. |

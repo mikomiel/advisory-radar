@@ -89,15 +89,15 @@ Kubernetes.
 Paste this prompt into Claude Code, Codex CLI, OpenCode, or Cursor to have your agent install and
 verify `advisory-radar` step by step:
 
-> Read `docs/agent-setup.md` from a pinned release tag (for example `v0.8.0`) or a verified local
-> clone of `https://github.com/mikomiel/advisory-radar` and help me install and verify
+> Read `docs/agent-setup.md` from a pinned release tag that contains this page, or a verified local
+> clone of `https://github.com/mikomiel/advisory-radar`, and help me install and verify
 > `advisory-radar`. Ask me first about the deployment target (Docker Compose or rootless Podman),
 > release tag, configuration preset and sources, notification channel, secret handling, and web
-> exposure. Never ask me to paste secrets into chat: use `.env` or secret files with mode `600` or
-> container secrets, keep the web UI on loopback unless I confirm a TLS reverse proxy, verify the
-> pinned image attestation, run `advisory-radar check` and health/readiness checks, and verify one
-> source and one notifier only after I approve any real message. Ask before running `sudo` or
-> making host changes.
+> exposure. Never ask me to paste secrets into chat: use a mode-600 `.env` or container/file secrets
+> with the permissions recipe in `docs/deployment.md#keeping-secrets-out-of-env`, keep the web UI on
+> loopback unless I confirm a TLS reverse proxy, verify the pinned image attestation, run
+> `advisory-radar check` and health/readiness checks, and verify one source and one notifier only
+> after I approve any real message. Ask before running `sudo` or making host changes.
 
 ## Documentation
 
