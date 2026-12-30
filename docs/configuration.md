@@ -53,8 +53,8 @@ scheme scans the whole URL.
 
 Typed options accept environment-expanded strings without echoing invalid values in `ConfigError`:
 
-- **Booleans** (`sources[].enabled`, `notifiers[].enabled`, `routes[].match.kev`, `digest`,
-  `adobe_commerce`, `allow_private_sources`): real booleans or the documented spellings
+- **Booleans** (`sources[].enabled`, `sources[].follow_next_url`, `notifiers[].enabled`, `routes[].match.kev`,
+  `digest`, `adobe_commerce`, `allow_private_sources`): real booleans or the documented spellings
   `true`/`yes`/`on`/`1` and `false`/`no`/`off`/`0`/empty. Disabled entries (including
   `enabled: "${ENABLE_FEED:-false}"`) still skip expanding their other `${...}` references.
 - **Integers** (`web.port` in `1..65535`, `inventory.max_age_days` in `1..3650`): real integers
@@ -760,9 +760,11 @@ first answered instead. An item carried over from an earlier pass is never histo
 
 A source that knows its own page size (a FreshRSS export) reports a truncated
 window, and the pass fails loudly when a full window shares nothing with the
-previous one — that is how silently missed advisories surface. An `rss` source is
-bounded by its publisher, and the changedetection.io source reports no
-truncation at all, so a skipped item there cannot be detected; poll those sources
+previous one — that is how silently missed advisories surface. An `rss` source with
+`follow_next_url: true` walks JSON Feed pages until a trusted overlap and reports a
+truncated window with a problem when its page, byte or time limit ends the walk early;
+without it an `rss` source is bounded by its publisher, and the changedetection.io source
+reports no truncation at all, so a skipped item there cannot be detected. Poll those sources
 often enough that rotation is unlikely. A `csaf` source reads by a cursor instead: a document it
 tried to read and could not is reported as a failure, and so is a backlog, once the oldest listed
 document it has not read yet was listed more than 12 hours ago ([CSAF directories](sources.md#csaf-directories)).

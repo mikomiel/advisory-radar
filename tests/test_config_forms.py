@@ -770,7 +770,7 @@ def test_the_redrawn_page_carries_fresh_form_state_and_the_corrected_form_saves(
 #: The four built-in types spelled out, so a catalogue edit that changes what a form asks for is a visible diff
 #: here. The generic tests below read the catalogue instead and so cover a type added later without an edit.
 KNOWN_SOURCE_FIELDS = {
-    "rss": {"new:url", "new:interval"},
+    "rss": {"new:url", "new:follow_next_url", "new:interval"},
     "freshrss": {"new:url", "new:token", "new:user", "new:interval"},
     "changedetection": {"new:url", "new:api_key", "new:interval"},
     "webhook": {"new:interval"},

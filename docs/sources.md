@@ -48,6 +48,15 @@ cannot redirect the reader to a host an attacker picked, and a feed genuinely se
 another host is configured directly. The second keeps the existing guard rail against a
 router page or the metadata service, because the page — not the operator — chose that URL.
 
+JSON Feed pagination is opt-in with `follow_next_url: true`. The reader follows `next_url`
+within the same origin until a page contains an entry from the previous trusted window,
+then stops at that overlap; it never follows a link to another scheme, host or port, and
+it refuses a cycle or malformed page. One walk is bounded to 5 pages, 8 MiB across all
+pages and no page starts after 60 seconds; if a limit ends the walk before a trusted overlap is found, the
+window is reported as truncated with a `problem:` line, which fails the source and the
+pass instead of reporting a complete window. With the option off (the default) a JSON
+Feed is read as one page, exactly as before.
+
 A feed is read whole, so what a publisher can make this reader spend is bounded. A body above
 8 MiB is refused unread, a feed or a page alike and whatever format it claims, a FreshRSS
 export included (the HTTP layer itself stops any response at 64 MiB). Markup nested more than
@@ -135,7 +144,7 @@ from.
 
 | Kind | Summary | Required keys | Optional keys |
 |---|---|---|---|
-| `rss` | Any RSS 2.0, Atom, RSS 1.0 or JSON Feed URL, or a page that advertises one, read in one conditional GET. | `url` | `tag`, `enabled` |
+| `rss` | Any RSS 2.0, Atom, RSS 1.0 or JSON Feed URL, or a page that advertises one; JSON Feed pagination is opt-in. | `url` | `tag`, `enabled`, `follow_next_url` |
 | `freshrss` | A FreshRSS shared query, read through its GReader JSON export. | `url`, `token` | `user`, `enabled` |
 | `changedetection` | Poll a changedetection.io instance; every watch whose page changed becomes one item. | `url`, `api_key` | `tag`, `enabled` |
 | `webhook` | Items pushed to this instance's `/webhooks/<id>` endpoint, read from the state inbox. | — | `tag`, `enabled` |
@@ -150,10 +159,10 @@ captured -- carried candidates, feed validators, changedetection.io cursors and 
 resumes from them when it is enabled again, while deleting the entry discards that stored work deliberately,
 cursors included, so a re-added source is read afresh. A declared id that cannot be resolved (its
 `${NAME}` reference has no value) keeps stored work rather than assuming removal, because the pass
-cannot tell which stored source the entry stands for. An RSS/Atom/JSON Feed and a changedetection.io poll return
-the whole response, so the FreshRSS GReader export is the only built-in that
-reports a truncated window. A `csaf` source reports what it could not read instead, as
-[described below](#csaf-directories).
+cannot tell which stored source the entry stands for. An RSS/Atom/JSON Feed read and a
+changedetection.io poll return the whole response unless an `rss` source opts into
+`follow_next_url`, whose incomplete page walk reports a truncated window and a problem.
+A `csaf` source reports what it could not read instead, as [described below](#csaf-directories).
 
 ## CSAF directories
 

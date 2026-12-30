@@ -15,6 +15,7 @@ import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 
@@ -79,6 +80,51 @@ def test_every_example_validates_and_builds(tmp_path):
         source = build_source(dict(cfg.sources[0]), env)
         assert source.id == spec.example["id"]
         assert callable(source.fetch)
+
+
+def test_json_feed_pagination_option_is_validated_and_built(tmp_path):
+    path = config_file(
+        tmp_path,
+        [{"id": "vendor", "type": "rss", "url": "https://feeds.example.net/feed.json", "follow_next_url": "yes"}],
+    )
+    cfg = load_config(path, {})
+    assert build_source(dict(cfg.sources[0]), {}).follow_next_url is True
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "sources": [
+                    {
+                        "id": "vendor",
+                        "type": "rss",
+                        "url": "https://feeds.example.net/feed.json",
+                        "follow_next_url": "maybe",
+                    }
+                ],
+                "notifiers": [],
+                "state_path": str(tmp_path / "state.json"),
+            }
+        )
+    )
+    with pytest.raises(config.ConfigError, match="follow_next_url must be true or false"):
+        load_config(path, {})
+
+
+def test_lenient_load_treats_an_unresolved_follow_next_url_as_false(tmp_path):
+    path = config_file(
+        tmp_path,
+        [
+            {
+                "id": "vendor",
+                "type": "rss",
+                "url": "https://feeds.example.net/feed.json",
+                "follow_next_url": "${FOLLOW_NEXT}",
+            }
+        ],
+    )
+    assert load_config(path, {}, lenient=True).sources[0]["follow_next_url"] is False
+    assert load_config(path, {"FOLLOW_NEXT": "true"}, lenient=True).sources[0]["follow_next_url"] is True
+    with pytest.raises(config.ConfigError, match="FOLLOW_NEXT"):
+        load_config(path, {})
 
 
 def test_sources_list_needs_neither_config_nor_secrets(tmp_path, capsys):

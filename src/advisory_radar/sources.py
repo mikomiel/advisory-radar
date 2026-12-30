@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from . import csaf, feeds, messages
 from .catalogue import SOURCE_SPECS
+from .config import _bool_option
 from .core import Item, _host, dsa_id, extract_ids, stored_text_keys
 from .http import Http, header, json_text, parse_json
 from .plugins import Source, SourceWindow
@@ -67,47 +68,111 @@ class RssSource:
 
     kind = "feed"
 
-    def __init__(self, source_id: str, url: str) -> None:
+    def __init__(self, source_id: str, url: str, *, follow_next_url: object = False) -> None:
         self.id = source_id
         self.url = url
+        #: Follow a JSON Feed's ``next_url`` within the same origin, bounded and until a trusted overlap.
+        self.follow_next_url = _bool_option(follow_next_url, f"{source_id}: follow_next_url")
         #: Validators from this window, stored only by ``commit`` once the pipeline captured the candidates.
         self._store: dict[str, str] | None = None
+        #: Raw guids of a complete paginated window, committed beside the validators as the trusted overlap
+        #: baseline. It survives a 304 (where the pipeline's window list is replaced by an empty export) and is
+        #: not advanced by an incomplete walk, so the next poll retries the missing pages.
+        self._window: list[str] | None = None
+
+    def _trusted_guids(self, state: dict, stored: object, same_feed: bool) -> frozenset[str]:
+        if stored is None:
+            return frozenset()  # a policy reset cleared the baseline; state["windows"] is stale then
+        if not isinstance(stored, dict) or not same_feed:
+            return frozenset()  # repointed URL or damaged record: another feed's guids must not stop this walk
+        window = stored.get("window")
+        if isinstance(window, list):
+            return frozenset(guid for guid in window if isinstance(guid, str))
+        # A validators-only record from before follow_next_url was enabled may use the stored previous window
+        # once; the 304 path persists it into the feed record so a later scope reset cannot revive it.
+        windows = state.get("windows")
+        previous = windows.get(self.id) if isinstance(windows, dict) else None
+        if not isinstance(previous, list):
+            return frozenset()
+        prefix = f"{self.id}:"
+        return frozenset(
+            guid[len(prefix) :] if guid.startswith(prefix) else guid for guid in previous if isinstance(guid, str)
+        )
 
     def fetch(self, http: Http, state: dict) -> SourceWindow:
+        self._store = None
+        self._window = None
+        digest = _url_digest(self.url)
         stored = state.get("feeds", {}).get(self.id)
+        same_feed = isinstance(stored, dict) and stored.get("url_digest") == digest
         validators: dict[str, str] = {}
         # The validators belong to the URL that issued them. An operator may repoint a source id at another
         # feed, and an ``ETag`` is unique per resource, not per repository: sending the old one to the new URL
         # can earn a legitimate ``304`` for a feed that was never read, which silently drops its advisories.
-        if isinstance(stored, dict) and stored.get("url_digest") == _url_digest(self.url):
+        if same_feed:
             if isinstance(stored.get("etag"), str):
                 validators["If-None-Match"] = stored["etag"]
             if isinstance(stored.get("last_modified"), str):
                 validators["If-Modified-Since"] = stored["last_modified"]
-        export, fresh = feeds.fetch_any(http, self.url, validators)
+        problems: tuple[str, ...] = ()
+        if self.follow_next_url:
+            trusted = self._trusted_guids(state, stored, same_feed)
+            export, fresh, problems = feeds.fetch_any_pages(
+                http, self.url, validators, follow_next=True, trusted_guids=trusted
+            )
+            if fresh is None:
+                if same_feed and not isinstance(stored.get("window"), list) and trusted:
+                    self._window = sorted(trusted)  # first opt-in poll answered 304; keep the fallback baseline
+            elif not problems and not export.truncated:
+                self._window = [entry.guid for entry in export.items]
+        else:
+            export, fresh = feeds.fetch_any(http, self.url, validators)
         # ``None`` is a 304: keep what is stored. ``{}`` is a 200 that issued no validator -- including a page
         # whose autodiscovery hop found the feed, because that validator describes the feed, not the page the
         # next poll requests. Both are held until ``commit``; see there for why the empty answer must clear.
         self._store = fresh
-        return SourceWindow(self.id, _items(export), export.truncated, _host(self.url))
+        return SourceWindow(self.id, _items(export), export.truncated, _host(self.url), problems)
 
     def commit(self, state: dict) -> None:
         """Advance the stored validators only once the pipeline has captured this window's candidates.
 
         The same rule the changedetection cursor follows: arming the ``304`` fast path before the work is
         durable would make an unchanged feed return an empty window for advisories that were never queued.
+        The pagination overlap baseline follows the same rule and stays intact across a 304.
         """
         fresh, self._store = self._store, None
+        pending_window, self._window = self._window, None
         if fresh is None:
-            return  # a 304 carries no validators and must not forget the stored ones
+            # A 304 carries no validators and must not forget them. When a validators-only old record had no
+            # pagination window yet, persist the fallback baseline beside them now.
+            feeds_state = state.get("feeds")
+            if pending_window is not None and isinstance(feeds_state, dict):
+                current = feeds_state.get(self.id)
+                if isinstance(current, dict):
+                    feeds_state[self.id] = {**current, "window": pending_window}
+            return
+        feeds_state = state.get("feeds")
+        feeds_state = feeds_state if isinstance(feeds_state, dict) else {}
+        digest = _url_digest(self.url)
+        existing = feeds_state.get(self.id)
+        existing = existing if isinstance(existing, dict) and existing.get("url_digest") == digest else {}
+        window = pending_window
+        if window is None and self.follow_next_url:
+            window = existing.get("window") if isinstance(existing.get("window"), list) else None
+        record: dict = {}
         if fresh:
-            state.setdefault("feeds", {})[self.id] = {"url_digest": _url_digest(self.url), **fresh}
-        elif state.get("feeds"):
+            record = {"url_digest": digest, **fresh}
+        if isinstance(window, list):
+            record.setdefault("url_digest", digest)
+            record["window"] = window
+        if record:
+            state.setdefault("feeds", {})[self.id] = record
+        elif feeds_state:
             # A 200 without validators replaces the stored ones with nothing: keeping them would send a stale
             # If-None-Match for a feed that has stopped offering one. An autodiscovered page is the important
             # case: the stored validator belonged to the feed the URL used to answer directly, and the page
             # would answer 304 for a feed whose changes are now behind the hop -- hiding every later advisory.
-            state["feeds"].pop(self.id, None)
+            feeds_state.pop(self.id, None)
 
 
 class FreshRssSource:
@@ -669,7 +734,7 @@ def webhook_item_from_payload(payload: object) -> dict | None:
 #: keys, example and docs anchor -- and is re-exported here for callers that
 #: already import this module.
 SOURCE_BUILDERS = {
-    "rss": lambda cfg, env: RssSource(cfg["id"], cfg["url"]),
+    "rss": lambda cfg, env: RssSource(cfg["id"], cfg["url"], follow_next_url=cfg.get("follow_next_url", False)),
     "freshrss": lambda cfg, env: FreshRssSource(cfg["id"], cfg["url"], cfg["token"], cfg.get("user", "admin")),
     "changedetection": lambda cfg, env: ChangedetectionSource(cfg["id"], cfg["url"], cfg["api_key"], cfg.get("tag")),
     "webhook": lambda cfg, env: WebhookSource(cfg["id"]),
