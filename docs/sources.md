@@ -288,8 +288,9 @@ If the date to use is not an RFC 3339 date-time with a zone, the document is ref
 statements, in the vendor's own status words, for each CVE the document concerns, for example
 `CVE-2026-0001: fixed: Widget 2.0 (2); known_not_affected (1)`. A name is a product, a component
 of a product is listed under the product it belongs to, and the number is how many product ids of
-the document stand behind that name. The statements are cut at 300 characters. The source line
-names the publisher and the exact URL of the document read; the link is the document's own `self`
+the document stand behind that name. The statements are cut at 300 characters. The
+watchlist scope reads the summary; [a message](configuration.md#what-a-message-says) shows it only when the document names
+no CVE. The link is the document's own `self`
 web reference when it has one.
 
 **Vendor statements are not local matches.** An item reports what the vendor says about its own

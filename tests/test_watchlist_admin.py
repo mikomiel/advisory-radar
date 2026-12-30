@@ -404,7 +404,8 @@ def test_the_scope_a_browser_saved_is_the_scope_the_next_pass_uses(tmp_path):
     # One message: the item the scope matched. The other feed entry was dropped before classification, which is
     # why the pass says nothing about it.
     assert len(notifier.sent) == 1
-    assert "node.js advisory" in notifier.sent[0]["title"]
+    assert notifier.sent[0]["source"] == "node.js advisory"
+    assert notifier.sent[0]["title"].startswith("WARNING: nodejs - ")
     assert notifier.sent[0]["products"] == ["nodejs"], "the message records the scope that judged it"
 
 

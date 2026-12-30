@@ -301,23 +301,17 @@ class TestRender:
     def test_render_blocks_and_caps(self):
         title, body = core.render(
             "critical",
-            "Some advisory",
+            core.Decider("CVE-2026-1", core.CveFacts(9.8, None, None, None, True)),
+            "Some *advisory*",
             ["CVE-2026-1"],
-            "CVSS 9.8",
-            "note",
             "https://vendor.example.com/advisory",
-            "Vendor **text** with markdown",
-            1760000000,
-            "feeds.example.com",
-            "Vendor Feed",
-            "https://feeds.example.com/rss",
+            kev_known=True,
+            thresholds=DEFAULT_THRESHOLDS,
+            excerpt="Vendor **text** with markdown",
         )
-        assert title.startswith("CRITICAL:")
-        assert "- **Severity:** CVSS 9.8" in body
-        assert "- **IDs:** CVE-2026-1" in body
-        assert "- **Advisory:** <https://vendor.example.com/advisory>" in body
-        assert "- **Source:**" in body
-        assert "> " in body  # blockquote excerpt
+        assert title.startswith("CRITICAL: Some \\*advisory\\* - ")  # neutralised
+        assert "\nCVE-2026-1 - CVSS 9.8 - " in body
+        assert body.endswith("\n<https://vendor.example.com/advisory>")
         assert "Vendor \\*\\*text\\*\\*" in body  # neutralised
 
 

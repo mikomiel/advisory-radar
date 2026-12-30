@@ -778,16 +778,12 @@ def test_non_finite_and_out_of_range_numbers_are_unknown():
 def test_a_vendor_feed_keeps_its_advisory_link():
     title, body = core.render(
         "critical",
+        core.Decider("CVE-2026-4242"),
         "CVE-2026-4242 in node",
         ["CVE-2026-4242"],
-        "9.8",
-        "",
         "https://nodejs.org/en/blog/vulnerability/x",
-        "notes",
-        NOW,
-        "nodejs.org",
-        "Node.js feed",
-        "https://nodejs.org/en/feed",
+        kev_known=True,
+        thresholds=DEFAULT_THRESHOLDS,
     )
     assert "https://nodejs.org/en/blog/vulnerability/x" in (title + body)
 
@@ -2293,12 +2289,12 @@ def test_hidden_source_hosts_must_be_a_list(tmp_path):
     from advisory_radar.config import ConfigError
 
     path = tmp_path / "c.yml"
-    path.write_text("sources: []\nnotifiers: []\nhidden_source_hosts: rsshub.internal\n")
+    path.write_text("sources: []\nnotifiers: []\nhidden_source_hosts: rsshub.example.com\n")
     with pytest.raises(ConfigError, match="hidden_source_hosts"):
         load_config(path, {})
     ok = tmp_path / "ok.yml"
-    ok.write_text("sources: []\nnotifiers: []\nhidden_source_hosts:\n  - rsshub.internal\n")
-    assert load_config(ok, {}).hidden_source_hosts == frozenset({"rsshub.internal"})
+    ok.write_text("sources: []\nnotifiers: []\nhidden_source_hosts:\n  - rsshub.example.com\n")
+    assert load_config(ok, {}).hidden_source_hosts == frozenset({"rsshub.example.com"})
 
 
 def test_a_disabled_source_does_not_deliver_its_carry(tmp_path):
@@ -2429,26 +2425,22 @@ def test_a_mixed_case_hidden_host_still_hides_the_url():
     from advisory_radar.config import load_config
 
     path = Path(__file__).parent / "_hidden.yml"
-    path.write_text("sources: []\nnotifiers: []\nhidden_source_hosts:\n  - RSSHub.Internal\n")
+    path.write_text("sources: []\nnotifiers: []\nhidden_source_hosts:\n  - RSSHub.Example.com\n")
     try:
         cfg = load_config(path, {})
     finally:
         path.unlink()
-    assert cfg.hidden_source_hosts == frozenset({"rsshub.internal"})
+    assert cfg.hidden_source_hosts == frozenset({"rsshub.example.com"})
     core.HIDDEN_SOURCE_HOSTS = cfg.hidden_source_hosts
     try:
         title, body = core.render(
             "critical",
+            core.Decider("CVE-2026-1111"),
             "CVE-2026-1111",
             ["CVE-2026-1111"],
-            "9.8",
-            "",
-            "https://RSSHub.Internal/private-query?token=abc",
-            "notes",
-            NOW,
-            "rsshub.internal",
-            "Feed",
-            "https://RSSHub.Internal/private-query?token=abc",
+            "https://RSSHub.Example.com/private-query?token=abc",
+            kev_known=True,
+            thresholds=DEFAULT_THRESHOLDS,
         )
         assert "private-query" not in title + body, "a hidden host must not leak its URL, whatever the case"
     finally:
@@ -3282,7 +3274,7 @@ def test_a_withdrawn_alias_free_ghsa_is_not_a_current_critical():
         "a withdrawn advisory is history, not a current critical finding"
     )
     assert state["pending"][0]["levels"] == {}, "no CVE was measured"
-    assert "treated as unknown" in state["pending"][0]["body"]
+    assert "not scored yet" in state["pending"][0]["title"] and "CVSS" not in state["pending"][0]["body"]
 
 
 def test_a_withdrawn_ghsa_does_not_decide_a_mixed_item():
@@ -3327,8 +3319,8 @@ def test_a_withdrawn_ghsa_does_not_decide_a_mixed_item():
     entry = state["pending"][0]
     assert entry["tag"] == "critical"
     assert entry["levels"] == {"CVE-2026-5555": "critical"}, "the active CVE decides on its own evidence"
-    assert "OSV GHSA severity" not in entry["body"], "the withdrawn advisory supplies no deciding score"
-    assert "without a CVE id decides the severity" not in entry["body"]
+    assert "CVE-2026-5555 (+1 more) - CVSS 9.8 - " in entry["body"], "the withdrawn advisory supplies no deciding score"
+    assert "GHSA" not in entry["body"]
 
 
 def test_a_withdrawn_ghsas_alias_is_judged_on_its_own_cve_evidence():
@@ -3563,7 +3555,9 @@ def test_an_advisory_published_during_an_outage_is_news_not_backlog(tmp_path):
         clock=lambda: float(NOW),
         sleep=lambda s: None,
     )
-    assert [entry["title"] for entry in notifier.sent] == ["WARNING: vendor advisory missed"]
+    assert [entry["title"] for entry in notifier.sent] == [
+        "WARNING: vendor advisory missed - not scored yet, details may change"
+    ]
     seen = cfg.store().load()["seen"]
     assert seen["src:s1:missed"]["outcome"] == "delivered", (
         "an item the outage hid is reported, not recorded as history"

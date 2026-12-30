@@ -39,7 +39,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import adobe, delivery, enrichment, messages, routing
-from .config import ADOBE_SOURCE_ID, DEFAULT_THRESHOLDS, Thresholds
+from .config import ADOBE_SOURCE_ID, Thresholds
 from .feeds import FeedExport
 from .feeds import parse_feed as parse_greader
 from .http import MESSAGE_LIMIT, Http, inert, log_safe, parse_json
@@ -124,11 +124,11 @@ MAX_ITEM_GHSA_LOOKUPS = 5
 #: into a thousand sequential requests while the pass holds the state lock.
 MAX_EPSS_IDS = 200
 EPSS_BATCH = 100
+#: The identifiers one log line names.
 MAX_SHOWN_IDS = 10
-#: A feed name is operator-chosen text; this keeps it from eating the budget the excerpt shrinks into.
-MAX_SOURCE_TITLE = 100
-#: Feed sites never shown: an RSSHub transform feed reports its own internal, parameterised URL as its site.
-#: Feed sites never shown in a message (config ``hidden_source_hosts``).
+#: The most characters a message about an advisory may have, title included (``_fit``).
+MESSAGE_CHARS = 400
+#: Hosts whose links are never shown in a message (config ``hidden_source_hosts``).
 HIDDEN_SOURCE_HOSTS: frozenset[str] = frozenset()
 #: NVD answers one CVE per call at NVD_PACE_SECONDS each; this bounds one pass (classify and re-evaluate
 #: share it) well inside TimeoutStartSec. A CVE that needs NVD after the budget is spent is retried later.
@@ -140,7 +140,7 @@ MAX_NVD_CALLS = 10
 MAX_TRACKER_FETCHES = 10
 #: A DSA, PHP or Node.js release item whose enrichment page fails stays unseen and is retried every pass for this long
 #: after its first failure (``state["enrich_retry"]``); then it is sent once as unknown severity with the
-#: ``note.enrich_failed`` note.
+#: ``note.enrich_failed`` line.
 ENRICH_RETRY_SECONDS = 2 * 3600
 #: A Node.js security release post whose fetched page names no CVE waits this long, counted from the first such page
 #: (``state["enrich_pending"]``, apart from the ``enrich_retry`` clock so that a later page fault cannot shorten it),
@@ -186,8 +186,6 @@ MAX_ADOBE_NEW = 5
 #: A new bulletin whose detail page cannot be read waits this long (retried every pass) for it before its message goes
 #: out without details. The page carries the "critical CVE needing no login" fact that raises the decision line.
 ADOBE_DETAIL_RETRY_SECONDS = 2 * 3600
-#: The longest a version list or hotfix note may be in a message before it is cut with an ellipsis.
-MAX_ADOBE_FIELD = 700
 
 #: The canonical packaged watchlist preserves the legacy sender's package scope.
 NGINX_KEYWORDS = ("cve-", "security", "vulnerab")
@@ -681,6 +679,56 @@ def _affected_text(affected: object) -> str:
     return _evidence_text("; ".join(dict.fromkeys(parts)))
 
 
+#: A version as a person writes one; a commit hash or a wildcard is none.
+_PLAIN_VERSION_RE = re.compile(r"v?[0-9]{1,9}(?:\.[0-9A-Za-z]+)*(?:[-+~][0-9A-Za-z.+~-]+)?")
+MAX_FIXED_VERSION = 24
+
+
+def _fixed_version(affected: object) -> str:
+    """The first version that is not affected, only when the CNA states it: one affected range, ended by ``lessThan``.
+
+    Several ranges have several ends, and no one version answers for all of them. A bound below the start of its range
+    is a mistake in the record, and one whose status the record calls unknown is not a fix.
+    """
+    products = _dicts(affected)
+    ranges = [row for product in products for row in _dicts(product.get("versions")) if row.get("status") == "affected"]
+    if len(ranges) != 1 or any(product.get("defaultStatus") == "affected" for product in products):
+        return ""
+    [only] = ranges
+    end = only.get("lessThan")
+    if not isinstance(end, str) or "lessThanOrEqual" in only or "changes" in only or only.get("versionType") == "git":
+        return ""
+    start, bound = _numbers(only.get("version")), _numbers(end)
+    if start and bound and start > bound:
+        return ""
+    clean = {
+        row.get("version")
+        for product in products
+        for row in _dicts(product.get("versions"))
+        if row.get("status") == "unaffected" and isinstance(row.get("version"), str)
+    }
+    if end not in clean and any(product.get("defaultStatus") == "unknown" for product in products):
+        return ""
+    return end if len(end) <= MAX_FIXED_VERSION and _PLAIN_VERSION_RE.fullmatch(end) else ""
+
+
+def _numbers(version: object) -> tuple[int, ...]:
+    """The leading numbers of a version, enough to see that one is below another."""
+    match = re.match(r"v?([0-9]{1,9}(?:\.[0-9]{1,9})*)", version) if isinstance(version, str) else None
+    return tuple(int(part) for part in match.group(1).split(".")) if match else ()
+
+
+def _stated_fix(facts: Iterable[CveFacts]) -> tuple[str, ...] | None:
+    """The fixed version that the records of these CVEs state; None when they do not all state the same one."""
+    stated = set()
+    for fact in facts:
+        fixed = fact.evidence.get("fixed") if isinstance(fact.evidence, dict) else None
+        stated.add(fixed if isinstance(fixed, str) else "")
+    if len(stated) > 1:
+        return None
+    return tuple(fixed for fixed in stated if fixed)
+
+
 def _containers(document: Mapping) -> list[tuple[str, dict]]:
     """The CVE.org containers whose measurements count: the CNA's, then each CISA-ADP one."""
     containers = document.get("containers")
@@ -698,12 +746,13 @@ def cve_org_evidence(document: Mapping) -> dict:
     """What a CVE.org record says about severity, kept next to the one score ``cve_org_facts`` takes from it.
 
     ``cvss`` holds one ``_cvss_row`` per vector, ``ssvc`` the decision points CISA gave (a missing one is unknown),
-    ``cwe`` the weakness ids and ``affected`` the CNA's version text.
+    ``cwe`` the weakness ids and ``affected`` the CNA's version text. ``fixed`` is there only when ``_fixed_version``
+    has one.
     """
     rows: list[list] = []
     cwes: list[object] = []
     ssvc: dict[str, str] = {}
-    affected = ""
+    affected = fixed = ""
     for name, container in _containers(document):
         for metric in _dicts(container.get("metrics")):
             rows += [
@@ -715,11 +764,13 @@ def cve_org_evidence(document: Mapping) -> dict:
             cwes += [text.get("cweId") for text in _dicts(problem.get("descriptions"))]
         if name == "CNA":
             affected = _affected_text(container.get("affected"))
+            fixed = _fixed_version(container.get("affected"))
             continue
         for point in _SSVC_POINTS:
             if value := _ssvc(container.get("metrics"), point):
                 ssvc.setdefault(point, value)
-    return {"cvss": _distinct(rows), "ssvc": ssvc, "cwe": _cwes(cwes), "affected": affected}
+    evidence = {"cvss": _distinct(rows), "ssvc": ssvc, "cwe": _cwes(cwes), "affected": affected}
+    return {**evidence, "fixed": fixed} if fixed else evidence
 
 
 def nvd_evidence(document: Mapping) -> tuple[list[list], list[str]]:
@@ -1390,43 +1441,6 @@ def critical_reason(facts: CveFacts, kev: bool, *, thresholds: Thresholds) -> st
     return None
 
 
-def remote_note(thresholds: Thresholds = DEFAULT_THRESHOLDS, *, language: str = DEFAULT_LANGUAGE) -> str:
-    """The note the remote rule carries, naming the CVSS bar actually configured.
-
-    A literal "CVSS >= 9.0" would be a lie the moment the threshold is saved as anything else, and the note is
-    the only place a reader learns which rule decided.
-    """
-    return messages.text(language, "note.remote", cvss=thresholds.critical_cvss)
-
-
-def reason_note(
-    reason: str | None, thresholds: Thresholds = DEFAULT_THRESHOLDS, *, language: str = DEFAULT_LANGUAGE
-) -> str:
-    """The note a critical verdict carries, or the empty string for a reason that needs none.
-
-    ``kev`` and ``ssvc`` are observed exploitation and speak for themselves; ``remote`` and ``epss`` are forecasts
-    and name the configured bar, because the same advisory is a warning under a stricter threshold.
-    """
-    if reason == "remote":
-        return remote_note(thresholds, language=language)
-    if reason in ("takeover", "login", "epss"):
-        return messages.text(language, f"note.{reason}")
-    return ""
-
-
-def change_note(
-    reason: str | None, thresholds: Thresholds = DEFAULT_THRESHOLDS, *, language: str = DEFAULT_LANGUAGE
-) -> str:
-    """The note an escalation carries: what changed since the first message, not why the CVE is critical."""
-    if reason in ("kev", "ssvc", "takeover", "login"):
-        return messages.text(language, f"change.{reason}")
-    if reason == "epss":
-        return messages.text(language, "change.epss", epss=thresholds.critical_epss)
-    if reason == "remote":
-        return messages.text(language, "change.remote", cvss=thresholds.critical_cvss)
-    return ""
-
-
 def level_of(
     facts: CveFacts,
     kev: bool,
@@ -1454,6 +1468,62 @@ def level_of(
     return ("suppressed" if suppress else "warning"), None
 
 
+#: What an attacker needs, by the vectors with a High impact, fewest obstacles first.
+_OBSTACLES = (
+    (_TAKEOVER_REACH, "remote"),
+    (frozenset({"AV:N", "UI:N"}), "login"),
+    (frozenset({"AV:N", "PR:N"}), "interaction"),
+    (frozenset({"AV:N"}), "login_interaction"),
+    (frozenset({"AV:A"}), "adjacent"),
+    (frozenset(), "local_only"),
+)
+
+
+def _obstacle(vectors: Sequence[_Vector]) -> str | None:
+    """The ``_OBSTACLES`` name of the vector with a High impact and the fewest obstacles; None when none speaks."""
+    reaches = [v.reach for v in vectors if v.high and v.reach]
+    return next((name for tokens, name in _OBSTACLES if any(tokens <= reach for reach in reaches)), None)
+
+
+def _mild(vectors: Sequence[_Vector]) -> str | None:
+    """What vectors without a High confidentiality or integrity impact say; None unless every one could be read."""
+    if not vectors or not all(v.readable for v in vectors):
+        return None
+    return "denial" if any(not v.tokens.isdisjoint(_HIGH_AVAILABILITY) for v in vectors) else "low"
+
+
+def _detail(
+    facts: CveFacts, kev_known: bool, fallback_cvss: float | None, thresholds: Thresholds
+) -> tuple[str, dict[str, object]]:
+    """Why a CVE is not critical: the name of an ``impact.*`` text, and its fields."""
+    suppressed = level_of(facts, False, kev_known, fallback_cvss, thresholds=thresholds)[0] == "suppressed"
+    if not facts.complete:
+        return "incomplete", {}
+    if facts.cvss is None and not suppressed:
+        return "unscored", {}
+    vectors = _vectors(facts) or []
+    obstacle = _obstacle(vectors)
+    if obstacle == "remote" and thresholds.level_rule == "takeover":
+        return "score", {"bar": TAKEOVER_CVSS}
+    if obstacle:
+        return obstacle, {}
+    if _total_impact(facts):
+        return "total", {}
+    if not kev_known:
+        return "kev_unread", {}
+    if mild := _mild(vectors):
+        return mild, {}
+    return ("score", {"bar": f"{thresholds.suppress_below_cvss:g}"}) if suppressed else ("no_vector", {})
+
+
+#: The pages keep these words; a message says them in others.
+_PAGE_DETAIL = {
+    "unscored": "not scored yet",
+    "login_interaction": "needs a login and user interaction",
+    "total": "total impact by CISA, not known to be automatable",
+}
+
+
 def level_detail(
     facts: CveFacts, kev_known: bool, fallback_cvss: float | None = None, *, thresholds: Thresholds
 ) -> str:
@@ -1461,32 +1531,8 @@ def level_detail(
 
     Of several vectors with a High impact, the one with the fewest obstacles speaks.
     """
-    suppressed = level_of(facts, False, kev_known, fallback_cvss, thresholds=thresholds)[0] == "suppressed"
-    if not facts.complete:
-        return "not fully measured"
-    if facts.cvss is None and not suppressed:
-        return "not scored yet"
-    vectors = _vectors(facts) or []
-    reaches = [v.reach for v in vectors if v.high]
-    for tokens, text in (
-        (_TAKEOVER_REACH, f"score below {TAKEOVER_CVSS}"),
-        ({"AV:N", "UI:N"}, "needs a login"),
-        ({"AV:N", "PR:N"}, "needs user interaction"),
-        ({"AV:N"}, "needs a login and user interaction"),
-        ({"AV:A"}, "adjacent network only"),
-    ):
-        if any(tokens <= reach for reach in reaches):
-            return text
-    if any(reaches):
-        return "local access only"
-    if _total_impact(facts):
-        return "total impact by CISA, not known to be automatable"
-    if not kev_known:
-        return "KEV catalogue not read"
-    if vectors and all(v.readable for v in vectors):
-        denial = any(not v.tokens.isdisjoint(_HIGH_AVAILABILITY) for v in vectors)
-        return "denial of service only" if denial else "low impact"
-    return f"score below {thresholds.suppress_below_cvss:g}" if suppressed else "no readable CVSS vector"
+    name, fields = _detail(facts, kev_known, fallback_cvss, thresholds)
+    return _PAGE_DETAIL.get(name) or messages.text(DEFAULT_LANGUAGE, f"impact.{name}", **fields)
 
 
 def metrics_line(
@@ -1518,6 +1564,19 @@ def metrics_line(
 
 
 @dataclass(frozen=True)
+class Decider:
+    """The one CVE or advisory that decided a level. A message states its facts and never those of another."""
+
+    #: Its CVE or GHSA id; empty when nothing with an id was measured.
+    identifier: str = ""
+    facts: CveFacts = CveFacts(None, None, None, None, False)
+    #: One of ``CRITICAL_REASONS``; None for a level below critical and for a critical severity label.
+    reason: str | None = None
+    #: The score of an OSV severity label, when it stands in for a CVSS score.
+    label: float | None = None
+
+
+@dataclass(frozen=True)
 class Verdict:
     tag: str
     #: Per-CVE level, kept in state for the daily re-evaluation.
@@ -1530,6 +1589,7 @@ class Verdict:
     #: Why an item that is not critical got its level: the distinct ``level_detail`` texts. Empty under the ``cvss``
     #: rule and for an item without a measured severity, where ``note`` says so.
     why: str = ""
+    decider: Decider = Decider()
 
 
 def _ghsa_level(
@@ -1574,6 +1634,7 @@ def judge(
     *,
     thresholds: Thresholds,
     language: str = DEFAULT_LANGUAGE,
+    ghsa_ids: Sequence[str] = (),
 ) -> Verdict:
     """Item verdict from the CVEs it names; the CVE that decides is the one shown.
 
@@ -1583,7 +1644,7 @@ def judge(
     levels are the same in every language.
 
     ``independent_ghsas`` holds (label score, evidence) of each advisory without a CVE id. ``independent_ghsa_cvss``
-    alone is one such advisory without evidence.
+    alone is one such advisory without evidence. ``ghsa_ids`` names them, in the same order.
     """
     if not independent_ghsas and independent_ghsa_cvss is not None:
         independent_ghsas = ((independent_ghsa_cvss, None),)
@@ -1592,9 +1653,17 @@ def judge(
         for score, evidence in independent_ghsas
     ]
     # The advisory that decides is the one shown.
-    ghsa_score, ghsa_level, ghsa_reason, _ = max(
-        advisories, key=lambda found: (RANK[found[1]], found[0]), default=(None, "", None, "")
-    )
+    ghsa_score, ghsa_level = None, ""
+    ghsa_decider = Decider()
+    if advisories:
+        first = max(range(len(advisories)), key=lambda index: (RANK[advisories[index][1]], advisories[index][0]))
+        ghsa_score, ghsa_level, ghsa_reason, _ = advisories[first]
+        ghsa_decider = Decider(
+            ghsa_ids[first] if ghsa_ids else "",
+            CveFacts(ghsa_score, None, None, None, osv_complete, evidence=independent_ghsas[first][1]),
+            ghsa_reason,
+            ghsa_score,
+        )
     ghsa_why = [why for *_, why in advisories]
     incomplete_note = messages.text(language, "note.incomplete")
 
@@ -1606,11 +1675,9 @@ def judge(
         if ghsa_score is not None:
             # An alias-free advisory carries its own severity, whatever else the item mentions. Once it
             # exists, the aggregate score is not used: part of it may belong to an already-claimed CVE.
-            note = reason_note(ghsa_reason, thresholds, language=language)
-            if ghsa_level == "warning" and not osv_complete:
-                note = incomplete_note
+            note = incomplete_note if ghsa_level == "warning" and not osv_complete else ""
             why = _joined(ghsa_why) if ghsa_level != "critical" else ""
-            return Verdict(ghsa_level, (), osv_line(ghsa_score), note, why=why)
+            return Verdict(ghsa_level, (), osv_line(ghsa_score), note, why=why, decider=ghsa_decider)
         if osv_scores_are_aliased:
             # Every scored advisory aliases a CVE that is not being judged here (it was already claimed), so
             # the OSV label is not independent evidence about this item: keep it visible as unknown.
@@ -1618,12 +1685,13 @@ def judge(
             return Verdict("warning", (), line, incomplete_note)
         # With no CVE named, every OSV score here belongs to an advisory that has no CVE alias, so its
         # severity decides on its own: a CRITICAL label is critical, not merely a warning.
+        label = Decider(facts=CveFacts(osv_cvss, None, None, None, osv_complete), label=osv_cvss)
         if osv_cvss is not None and osv_cvss >= thresholds.critical_cvss:
-            return Verdict("critical", (), osv_line(osv_cvss), "")
+            return Verdict("critical", (), osv_line(osv_cvss), "", decider=label)
         if osv_complete and osv_cvss is not None and osv_cvss < thresholds.suppress_below_cvss:
             return Verdict("suppressed", (), osv_line(osv_cvss), "")
         line = messages.text(language, "judge.unknown") if osv_cvss is None else osv_line(osv_cvss)
-        return Verdict("warning", (), line, "" if osv_complete else incomplete_note)
+        return Verdict("warning", (), line, "" if osv_complete else incomplete_note, decider=label)
     fallbacks = osv_fallbacks or {}
     judged = {
         cve: level_of(
@@ -1643,11 +1711,13 @@ def judge(
     skipped_cves = tuple(cve for cve, fact in facts.items() if fact.skipped)
     critical = [cve for cve in cves if judged[cve][0] == "critical"]
     if critical:
-        shown = min(critical, key=lambda cve: CRITICAL_REASONS.index(judged[cve][1] or "epss"))
+        shown = decides = min(critical, key=lambda cve: CRITICAL_REASONS.index(judged[cve][1] or "epss"))
         tag = "critical"
     else:
         shown = max(cves, key=lambda cve: _cvss_floor(facts[cve]))
         tag = "suppressed" if all(level == "suppressed" for level, _ in judged.values()) else "warning"
+        # ``shown`` has the highest score, but it can be a suppressed CVE beside the one that is the warning.
+        decides = max((cve for cve in cves if judged[cve][0] == tag), key=lambda cve: _cvss_floor(facts[cve]))
         if tag == "suppressed" and not osv_complete:
             # Sent as a warning, so the watch records it as sent: a later re-score is not a second warning.
             tag = "warning"
@@ -1664,6 +1734,13 @@ def judge(
             # above the LOW floor is news.
             tag = "warning"
             ghsa_decides = True
+    decider = Decider(
+        decides, facts[decides], judged[decides][1], fallbacks.get(decides) if facts[decides].cvss is None else None
+    )
+    if tag == "warning" and judged[decides][0] == "suppressed":  # Only the missing OSV answer makes it a warning.
+        decider = replace(decider, facts=replace(decider.facts, complete=False))
+    if ghsa_decides:
+        decider = ghsa_decider
     chosen = facts[shown]
     # The displayed score must belong to the CVE that is shown: the item-wide OSV fallback may be another
     # advisory's measurement.
@@ -1686,9 +1763,7 @@ def judge(
     unscored = sum(1 for cve in cves if not facts[cve].complete)
     if unscored:
         line = messages.text(language, "judge.unscored", line=line, count=unscored)
-    note = reason_note(judged[shown][1], thresholds, language=language)
-    if ghsa_decides:
-        note = messages.text(language, "note.ghsa_decides")
+    note = messages.text(language, "note.ghsa_decides") if ghsa_decides else ""
     if tag == "warning" and (not osv_complete or any(not facts[cve].complete for cve in cves)):
         note = incomplete_note
     why = ""
@@ -1696,7 +1771,7 @@ def judge(
         decided = (cve for cve in cves if tag == "suppressed" or judged[cve][0] == tag)
         details = (level_detail(facts[cve], kev_known, fallbacks.get(cve), thresholds=thresholds) for cve in decided)
         why = _joined([*details, *(why for _, level, _, why in advisories if level == tag)])
-    return Verdict(tag, levels, line, note, skipped_cves, why)
+    return Verdict(tag, levels, line, note, skipped_cves, why, decider)
 
 
 # --------------------------------------------------------------------------
@@ -1730,7 +1805,7 @@ def neutralise(text: str) -> str:
     does not turn a bare URL into a link. A vendor string can therefore not make a link, image, heading, list,
     quote, code, table or HTML element on either renderer.
     Apply it to every string that came from a feed, before ``inert`` (which adds the zero-width space this drops).
-    ``_md`` also makes the text one line.
+    ``_md`` and ``_inline`` also make the text one line.
     """
     kept = "".join(
         " " if char in "\t\r" else char for char in text if char in "\n\t\r" or unicodedata.category(char)[0] != "C"
@@ -1741,7 +1816,7 @@ def neutralise(text: str) -> str:
     return escaped.replace("://", "\\://")
 
 
-#: A vendor summary often is Markdown source (a GitHub advisory). In one blockquote paragraph its heading markers
+#: A vendor summary often is Markdown source (a GitHub advisory). In one line its heading markers
 #: and code fences are only noise, so they are dropped from the excerpt; whatever remains is escaped as usual.
 _EXCERPT_NOISE = re.compile(r"(?<!\S)#{1,6}(?=\s)|`+")
 
@@ -1749,6 +1824,11 @@ _EXCERPT_NOISE = re.compile(r"(?<!\S)#{1,6}(?=\s)|`+")
 def _md(text: str) -> str:
     """One line of feed text, safe as inline Markdown: whitespace is collapsed first, so no line adds a marker."""
     return neutralise(" ".join(text.split()))
+
+
+def _inline(text: str) -> str:
+    """``_md`` and ``inert`` for feed text that never starts a line, so ``1.31.2`` is not escaped as a list marker."""
+    return inert(_md("." + text)[1:]).strip()
 
 
 #: Characters that would let a printed URL carry markup or hide its target: ``[text](url)`` masked links, code
@@ -1776,19 +1856,6 @@ def _autolink(url: str) -> str:
     read ``@room`` in a path as a mention.
     """
     return f"<{url.replace('@', '%40')}>"
-
-
-def _fact(label: str, value: str) -> str:
-    """One Markdown bullet; ``label`` is our own text, ``value`` is already safe Markdown."""
-    return f"- **{label}:** {value}"
-
-
-def _source_value(source_title: str, source_url: str, feed_host: str) -> str:
-    """``<name> — <site>``; the site only when it is a public https URL off a hidden host."""
-    title = _cap(_md(source_title), MAX_SOURCE_TITLE)
-    public = _public_https(source_url) and _host(source_url) not in HIDDEN_SOURCE_HOSTS
-    site = _autolink(source_url) if public else ""
-    return f"{title} — {site}" if title and site else title or site
 
 
 #: RFC3339 date-time grammar, ASCII only: seconds are required, the offset is ``Z`` or a numeric offset whose
@@ -1831,65 +1898,268 @@ def _day(epoch: float) -> str:
     return datetime.datetime.fromtimestamp(epoch, datetime.UTC).strftime("%Y-%m-%d")
 
 
-def _shown_ids(identifiers: Sequence[str], language: str) -> str:
-    """The first ``MAX_SHOWN_IDS`` identifiers, then how many more there are."""
-    shown = ", ".join(identifiers[:MAX_SHOWN_IDS])
-    if len(identifiers) <= MAX_SHOWN_IDS:
-        return shown
-    return messages.text(language, "ids.more", ids=shown, count=len(identifiers) - MAX_SHOWN_IDS)
+#: Room for the parts of a message that can be shortened, most first (``_fit``): the characters of the subject, the
+#: affected versions, the fixed versions and the publisher's own words, and whether everything optional is said.
+_ROOMS = (
+    (60, 120, 60, 120, True),
+    (60, 60, 60, 80, True),
+    (40, 30, 40, 40, True),
+    (24, 0, 24, 24, True),
+    (16, 0, 24, 0, False),
+    (6, 0, 12, 0, False),
+)
+#: A Markdown hard break: two spaces that a channel without Markdown does not show.
+_BREAK = "  \n"
+
+
+def _fit(build: Callable[[int, int, int, int, bool], tuple[str, list[str]]], link: str) -> tuple[str, str]:
+    """(title, body) of the longest form that ``build`` gives for a row of ``_ROOMS`` within ``MESSAGE_CHARS``.
+
+    The body starts with a newline, so the title stays a paragraph of its own: chat renderers prefix ``**title**`` to
+    the text or send the title, a line break and the body. The link is the last line and is never cut. It is left out
+    only when it is not a public https URL, or so long that the message would not fit a channel (``MESSAGE_LIMIT``).
+    """
+    shown = _public_https(link) and _host(link) not in HIDDEN_SOURCE_HOSTS
+    title = body = ""
+    for last in ([_autolink(link)] if shown else []), []:
+        for room in _ROOMS:
+            title, lines = build(*room)
+            body = "\n" + _BREAK.join([line for line in lines if line] + last)
+            if len(title) + len(body) <= MESSAGE_CHARS:
+                return title, body
+        if len(title) + len(body) <= MESSAGE_LIMIT - 100:
+            break
+    return title, body
+
+
+def _sentence(facts: Sequence[str]) -> str:
+    line = " - ".join(facts)
+    return line[0].upper() + line[1:]
+
+
+def _whole(parts: Sequence[str], room: int, separator: str) -> str:
+    """The first parts that fit ``room``, joined, with ``…`` for the rest; no part is ever cut. Empty if none fits."""
+    text = ""
+    for index, part in enumerate(parts):
+        longer = f"{text}{separator}{part}" if text else part
+        rest = f"{separator}…" if index + 1 < len(parts) else ""
+        if len(longer + rest) > room:
+            return f"{text}{separator}…" if text else ""
+        text = longer
+    return text
+
+
+def _subject(title: str, link: str, products: Sequence[str] = ()) -> str:
+    """The name a reader recognises: a Debian package, a PHP release, Node.js, the one matched product or the heading.
+
+    ``title`` is the publisher's heading, or the one on record. Raw text: ``render`` escapes and cuts it.
+    """
+    if debian := DSA_RE.match(title):
+        return debian.group(2)
+    if version := php_release(title, link):
+        return f"PHP {version}"
+    if nodejs_slug(title, link):
+        return "Node.js"
+    return products[0] if len(products) == 1 else title
+
+
+#: The weaknesses that let an attacker run code, and those that let one in without the right credentials.
+_CODE_CWES = frozenset({"CWE-77", "CWE-78", "CWE-94", "CWE-95", "CWE-502", "CWE-1336"})
+_BYPASS_CWES = frozenset({"CWE-287", "CWE-288", "CWE-289", "CWE-290", "CWE-306"})
+_CODE_WORDS = re.compile(
+    r"\bremote(?:ly)? code execution\b|\bexecut(?:e|es|ing|ion of) arbitrary code\b|\barbitrary code execution\b", re.I
+)
+_BYPASS_WORDS = re.compile(
+    r"\b(?:authentication|login) bypass\b|\bbypass(?:es|ing)? (?:the )?(?:authentication|login)\b", re.I
+)
+#: A text with one of these is no claim. It drops some true ones ("does not check its input, so ..."), and the
+#: message then says less, which is the safe direction.
+_DENIAL = re.compile(
+    r"\b(?:no|not|none|never|nor|neither|without|cannot|unable|unlike|unlikely|impossible|hardly|instead|rather)\b"
+    r"|n['’]t\b|\b(?:prevent|block|mitigat|protect|disput|reject|den(?:y|ie)|refut|theoretical|exclu|"
+    r"false|fail|rule[sd]? out|harden)|\?",
+    re.I,
+)
+
+
+def _claims(text: str, words: re.Pattern[str]) -> bool:
+    """Whether the vendor's text says it, and holds no denial at all: a list or an abbreviation hides sentence ends."""
+    return bool(words.search(text)) and not _DENIAL.search(text)
+
+
+def _impact(
+    tag: str, decider: Decider, vendor_text: str, kev_known: bool, thresholds: Thresholds, language: str
+) -> list[str]:
+    """What the CVE that decided means for the reader; a second text, when there is one, is a condition of the first.
+
+    ``vendor_text`` is text about this CVE alone. Nothing is claimed beyond what its own vectors, weaknesses and SSVC
+    values and that text say.
+    """
+
+    def say(*names: str) -> list[str]:
+        return [messages.text(language, f"impact.{name}") for name in names]
+
+    facts, reason = decider.facts, decider.reason
+    if tag != "critical":
+        name, fields = _detail(facts, kev_known, decider.label, thresholds)
+        if name == "incomplete" and facts.cvss is None and decider.label is None:
+            name = "unscored"
+        return [messages.text(language, f"impact.{name}", **fields)]
+    vectors = _vectors(facts) or []
+    obstacle = _obstacle(vectors)
+    if facts.remote_unauth and not any(v.readable for v in vectors):
+        # A cut vector, or facts that an earlier release stored without one: who can attack is all that is known.
+        obstacle = "remote"
+    evidence = facts.evidence if isinstance(facts.evidence, dict) else {}
+    kind = ""
+    network = obstacle in ("remote", "login", "interaction", "login_interaction")
+    if network:
+        cwes = _stored_list(evidence.get("cwe"))
+        if not _CODE_CWES.isdisjoint(cwes) or _claims(vendor_text, _CODE_WORDS):
+            kind = "code"
+        elif obstacle in ("remote", "interaction") and (  # An attacker who needs a login did not bypass it.
+            not _BYPASS_CWES.isdisjoint(cwes) or _claims(vendor_text, _BYPASS_WORDS)
+        ):
+            kind = "bypass"
+    if reason == "epss":
+        return say(kind, "epss") if kind else say("epss")
+    if network:
+        how = "account" if reason == "login" else "no_login" if obstacle == "remote" else obstacle
+        return say(kind) if (kind, how) == ("bypass", "no_login") else say(kind or "takeover", how)
+    ssvc = evidence.get("ssvc")
+    automatable = isinstance(ssvc, dict) and ssvc.get("Automatable") == "yes"
+    if _total_impact(facts) and automatable:
+        return say("takeover")
+    if reason is None:
+        return say("label")
+    if obstacle:
+        return say(obstacle)
+    if _total_impact(facts):
+        return say("total")
+    return say((_mild(vectors) if facts.complete else None) or "unknown")
+
+
+def _affected(facts: CveFacts, subject: str, room: int, language: str) -> str:
+    """The affected versions of the CVE.org record as whole ranges, without the name the title already has."""
+    evidence = facts.evidence if isinstance(facts.evidence, dict) else {}
+    stored = evidence.get("affected")
+    parts = stored.split("; ") if isinstance(stored, str) and stored else []
+    if parts and parts[-1].endswith("…"):  # Cut when it was stored, perhaps inside a version.
+        parts[-1] = "…"
+    shown = []
+    for part in parts:
+        if part.casefold().startswith(subject.casefold() + " "):
+            part = part[len(subject) + 1 :]
+        part = re.sub(r"(?:^|(?<= ))(\S+) (?=before \1$)", "", part)  # Some records start a range at its own end.
+        # "0" and "unspecified" are how a record says "from the start".
+        part = re.sub(r"(?:^|(?<= ))(?:0(?:\.0)*|unspecified|n/a) (?=before |up to )", "", part)
+        if part.split(" ")[-1] in ("n/a", "unspecified", "*"):
+            continue
+        for word, key in ((" before ", "versions.before"), (" up to ", "versions.up_to")):
+            part = f" {part}".replace(word, f" {messages.text(language, key)} ")[1:]
+        shown.append(_inline(part))
+    if not shown or shown == ["…"]:
+        return messages.text(language, "versions.unknown") if room else ""
+    whole = _whole(shown, room, "; ")
+    return whole or (messages.text(language, "versions.see_link") if room else "")
+
+
+def _versions_line(
+    affected: str, fixed: Sequence[str] | None, room: int, language: str, key: str = "versions.fixed"
+) -> str:
+    """``Affected: ... Fixed version: ...``; the first sentence is left out when ``affected`` is empty.
+
+    ``fixed`` is None when no one version answers, so the reader is sent to the link.
+    """
+    if fixed is None:
+        text = messages.text(language, "versions.fixed_elsewhere")
+    elif fixed:
+        shown = _whole([_inline(version) for version in fixed], room, ", ")
+        text = (
+            messages.text(language, key, versions=shown)
+            if shown
+            else messages.text(language, "versions.fixed_elsewhere")
+        )
+    else:
+        text = messages.text(language, "versions.fixed", versions=messages.text(language, "versions.unknown"))
+    return f"{messages.text(language, 'versions.affected', versions=affected)} {text}" if affected else text
 
 
 def render(
     tag: str,
-    heading: str,
+    decider: Decider,
+    subject: str,
     ids: Sequence[str],
-    line: str,
-    note: str,
     link: str,
-    summary: str,
-    published: int | None,
-    feed_host: str,
-    source_title: str = "",
-    source_url: str = "",
-    action: str | None = None,
     *,
+    kev_known: bool,
+    thresholds: Thresholds,
     language: str = DEFAULT_LANGUAGE,
+    kev: bool = False,
+    escalated: bool = False,
+    vendor_text: str = "",
+    unmeasured: int = 0,
+    fixed: Sequence[str] | None = (),
+    fixed_key: str = "versions.fixed",
+    packaged: bool = False,
+    impact: str = "",
+    context: str = "",
+    extra: str = "",
+    excerpt: str = "",
 ) -> tuple[str, str]:
-    """(title, body): the body is Markdown for chat channels, in four blocks.
+    """(title, body) of one message about an advisory: at most five lines and ``MESSAGE_CHARS`` characters.
 
-    The body starts with a newline, so the title stays a paragraph of its own on both: chat renderers prefix
-    ``**title**: `` to the text or send ``title`` + CRLF + the body. Then a bullet list of
-    the labelled facts; the excerpt as one blockquote paragraph; ``action`` (``**Action:**``; ``None`` is the
-    standard line, and an escalation passes its own) as a paragraph; and a bullet list with the link (an
-    ``<https://…>`` autolink) and the source.
+    The title says how bad it is, for what and why. The body says which CVE decided, its CVSS and whether it is
+    exploited, then the versions, then ``context`` (what the reader was told before, with ``extra`` when there is room)
+    or ``excerpt`` (the publisher's words), and the link. The rest of the evidence is on the advisory page.
 
-    Labels and the standard action line are in ``language`` (``messages``), and ``line`` and ``note`` arrive
-    already written in it. ``heading``, ``summary`` and ``source_title`` are feed text: they pass through ``_md``
-    (control characters dropped, every Markdown character escaped, one line) and then ``inert`` (mentions
-    broken); the excerpt first loses its ``#`` heading markers and backticks (``_EXCERPT_NOISE``). The link is
-    printed only when it is a public https URL. Message text that the worker wrote itself
-    is not escaped. Title and body fit one Discord message.
+    ``subject``, ``excerpt`` and the versions are feed text: they are escaped, made one line and their mentions are
+    broken. ``impact`` replaces the text that ``_impact`` would give. ``ids`` are the vulnerabilities of the message,
+    ``unmeasured`` how many of them beside the deciding one were not measured, and ``fixed`` the versions (or, with
+    ``fixed_key``, the release lines) that a release fixes, or None when no one version answers. ``packaged`` is an
+    advisory of a distribution, whose own version numbers the CVE record does not know.
     """
-    title = _cap(inert(messages.level_title(language, tag, _md(heading))).rstrip(), 200)
-    facts = [_fact(messages.text(language, "label.severity"), line)]
-    if ids:  # A kernel advisory can name 100+ CVEs; the full list is on the vendor page.
-        facts.append(_fact(messages.text(language, "label.ids"), _shown_ids(ids, language)))
-    if published is not None:
-        facts.append(_fact(messages.text(language, "label.published"), _day(published)))
-    if note:
-        facts.append(_fact(messages.text(language, "label.note"), note))
-    links = []
-    if _public_https(link) and _host(link) not in HIDDEN_SOURCE_HOSTS:
-        links.append(_fact(messages.text(language, "label.advisory"), _autolink(link)))
-    if source := _source_value(source_title, source_url, feed_host):
-        links.append(_fact(messages.text(language, "label.source"), source))
-    if action is None:
-        action = messages.text(language, "action")
-    fixed = ["\n".join(facts), action, *(["\n".join(links)] if links else [])]
-    room = MESSAGE_LIMIT - 100 - len(title) - len("\n" + "\n\n".join(fixed)) - len("\n\n> ")
-    excerpt = _cap(_md(_EXCERPT_NOISE.sub("", summary)), min(500, room)) if room > 40 else ""
-    sections = [fixed[0], *([f"> {excerpt}"] if excerpt else []), *fixed[1:]]
-    return title, _cap(inert("\n" + "\n\n".join(sections)), MESSAGE_LIMIT - 100 - len(title))
+    lead = decider.identifier or (ids[0] if ids else "")
+    more = len(ids) - 1
+    said = [impact] if impact else _impact(tag, decider, vendor_text, kev_known, thresholds, language)
+    word = "exploited" if decider.reason in ("kev", "ssvc") else tag
+    if kev:
+        exploited = "kev"
+    elif decider.facts.ssvc == "active":
+        exploited = "ssvc"
+    else:  # KEV lists CVE ids only, so it says nothing about an advisory without one.
+        exploited = "none" if kev_known and decider.identifier.startswith("CVE-") else "unknown"
+    facts = [messages.text(language, f"exploitation.{exploited}")]
+    if decider.label is not None:
+        facts.insert(0, messages.text(language, "metrics.cvss_label", score=f"{decider.label:.1f}"))
+    elif decider.facts.cvss is not None:
+        facts.insert(0, f"CVSS {decider.facts.cvss:.1f}")
+
+    def build(name: int, affected: int, versions: int, words: int, full: bool) -> tuple[str, list[str]]:
+        title = messages.level_title(
+            language,
+            word,
+            f"{_cap(_inline(subject), name) or lead} - {', '.join(said if full else said[:1])}",
+            escalated=escalated,
+        )
+        named = lead
+        if more > 0:
+            key = "ids.more_unmeasured" if unmeasured else "ids.more"
+            named = messages.text(language, key, ids=lead, count=more, unmeasured=unmeasured)
+        return title, [
+            _sentence([named, *facts] if named else facts),
+            _versions_line(
+                "" if packaged else _affected(decider.facts, subject, affected, language),
+                None if packaged else fixed,
+                versions,
+                language,
+                fixed_key,
+            ),
+            f"{context}. {extra}" if extra and full else context,
+            inert(_cap(_md(_EXCERPT_NOISE.sub("", excerpt)), words)) if words else "",
+        ]
+
+    return _fit(build, link)
 
 
 # --------------------------------------------------------------------------
@@ -2825,6 +3095,8 @@ def classify_new(
         #: CVE -> the score of the GHSA that aliases it, so one advisory's LOW cannot judge another's CVE.
         osv_fallbacks: dict[str, float] = {}
         independent_ghsas: list[tuple[float, dict | None]] = []
+        ghsa_ids: list[str] = []
+        aliases: set[str] = set()
         aliased_scored = False
         if len(ghsas) > MAX_ITEM_GHSA_LOOKUPS:
             osv_complete = False  # the rest were not looked up, so nothing here is a complete measurement
@@ -2832,6 +3104,8 @@ def classify_new(
             osv = intel.ghsa(ghsa)
             osv_complete = osv_complete and osv.complete
             cves += [cve for cve in osv.cves if cve not in cves]
+            if osv.cves:
+                aliases.add(ghsa)
             claimed_advisory = not osv.cves and ghsa in claimed
             if osv.cvss is not None and not claimed_advisory:
                 # An advisory already delivered is not evidence about the new finding this item carries.
@@ -2843,6 +3117,7 @@ def classify_new(
                 elif not claimed_advisory:
                     # An alias-free advisory is its own severity evidence.
                     independent_ghsas.append((osv.cvss, osv.evidence))
+                    ghsa_ids.append(ghsa)
         vendor_ids = [identifier for identifier in explicit if identifier.startswith(("PSA-", "DSA-"))]
         # Every explicit identifier is an identity: an unclaimed GHSA must not be hidden behind a CVE that
         # an earlier message already claimed.
@@ -2871,7 +3146,7 @@ def classify_new(
             # kept from a lookup were not measured: they are watched as capped, and ``enrichment`` owes each one.
             facts = {cve: replace(fact, skipped=True) if cve in cut else fact for cve, fact in facts.items()}
         # A source page that stayed unreadable past ENRICH_RETRY_SECONDS: the item was never measured, so it may be
-        # a warning but never suppressed (as after a failed OSV lookup), and its note says why it is unknown.
+        # a warning but never suppressed (as after a failed OSV lookup), and its message says why it is unknown.
         # An OSV score is evidence about the CVEs that advisory aliases, not about every CVE in the item: a LOW
         # GHSA must not suppress an unrelated, unmeasured CVE.
         verdict = judge(
@@ -2886,9 +3161,8 @@ def classify_new(
             osv_scores_are_aliased=aliased_scored and not independent_ghsas,
             thresholds=thresholds,
             language=language,
+            ghsa_ids=ghsa_ids,
         )
-        if unenriched and verdict.tag == "warning":
-            verdict = replace(verdict, note=messages.text(language, "note.enrich_failed"))
         # The CVSS each watched CVE had when its message was queued: a later escalation by the remote rule needs it.
         scores = {cve: facts[cve].cvss for cve, _ in verdict.levels}
         # Membership is positive evidence on its own (including cached hits when kev_known is False); only an
@@ -2926,23 +3200,37 @@ def classify_new(
             fresh_ids = [identifier for identifier in ids if identifier not in claimed]
             shown_ids = [identifier for identifier in fresh_ids if not identifier.startswith("src:")]
             heading, excerpt = item_headline(item, language)
-            if release is not None:
-                excerpt = messages.text(language, "excerpt.php", versions=", ".join(release.versions))
-            elif page is not None and page.lines:
-                excerpt = messages.text(language, "excerpt.nodejs", lines=", ".join(page.lines))
+            products = matched_products(item, policy)
+            separate = [ghsa for ghsa in ghsas if ghsa not in aliases]
+            # The vendor's words are about the CVE that decided only when the item is about nothing else.
+            alone = osv_complete and len(cves) + len(separate) == 1
             title, body = render(
                 verdict.tag,
-                heading,
-                shown_ids,
-                verdict.line,
-                verdict.note,
+                verdict.decider,
+                _subject(heading, item.link, products),
+                [*new_cves, *(ghsa for ghsa in separate if ghsa not in claimed)] or shown_ids,
                 item.link,
-                excerpt,
-                item.published,
-                feed_host,
-                item.source_title,
-                item.source_url,
+                kev_known=kev_known,
+                thresholds=thresholds,
                 language=language,
+                kev=verdict.decider.identifier in kev,
+                vendor_text=f"{item.title}\n{item.summary}" if alone else "",
+                unmeasured=sum(not facts[cve].complete for cve in new_cves if cve != verdict.decider.identifier),
+                fixed=release.versions
+                if release
+                else page.lines
+                if page
+                else _stated_fix(
+                    [
+                        *(facts[cve] for cve in new_cves),
+                        *(CveFacts(None, None, None, None, False) for ghsa in separate if ghsa not in claimed),
+                    ]
+                ),
+                packaged=DSA_RE.match(heading) is not None,
+                fixed_key="versions.fixed_lines" if page else "versions.fixed",
+                context=messages.text(language, "note.enrich_failed") if unenriched else "",
+                # Without an identifier the publisher's words are all that says what happened.
+                excerpt="" if shown_ids or unenriched else excerpt,
             )
             queued = {
                 "kind": "new",
@@ -2965,7 +3253,7 @@ def classify_new(
                 "source": heading,
                 "link": item.link,
                 "source_id": source_id,
-                "products": list(matched_products(item, policy)),
+                "products": list(products),
             }
             pending.append(queued)
             # Counted by the same rule as the entries already there: a warning queued inside the window is
@@ -3272,7 +3560,7 @@ def reevaluate(
             cve,
             level,
             current,
-            change_note(reason, entry_thresholds, language=language),
+            reason,
             now,
             before="panel"
             if in_panel
@@ -3286,7 +3574,6 @@ def reevaluate(
             link=entry["link"],
             kev=True if cve in kev else (False if kev_known else None),
             thresholds=entry_thresholds,
-            feed_host=feed_host,
             language=language,
         )
 
@@ -3296,7 +3583,7 @@ def _queue_escalation(
     cve: str,
     level: str,
     facts: CveFacts,
-    note: str,
+    reason: str | None,
     now: int,
     *,
     before: str,
@@ -3305,7 +3592,6 @@ def _queue_escalation(
     link: str,
     kev: bool | None,
     thresholds: Thresholds,
-    feed_host: str,
     language: str,
     unmeasured: Sequence[str] = (),
 ) -> None:
@@ -3316,27 +3602,27 @@ def _queue_escalation(
     first, when the message says that they got no score (``send_unmeasured``).
     """
     cves = list(unmeasured) or [cve]
-    title_text = messages.text(language, "escalation.heading", cve=cve, level=messages.text(language, f"level.{level}"))
-    if unmeasured:
-        title_text = messages.text(language, "unmeasured.heading", ids=_shown_ids(cves, language))
     heading, body = render(
         level,
-        title_text,
+        Decider(cve, facts, reason),
+        _subject(title, link),
         cves,
-        metrics_line(facts.cvss, facts.epss, facts.percentile, facts.ssvc, kev is True, language=language),
-        note,
         link,
-        messages.text(
+        kev_known=kev is not None,
+        thresholds=thresholds,
+        language=language,
+        kev=kev is True,
+        escalated=not unmeasured,
+        impact=messages.text(language, "impact.still_unscored") if unmeasured else "",
+        context=messages.text(
             language,
-            "escalation.excerpt",
+            "escalation.previously",
             before=messages.text(language, f"escalation.before.{before}"),
             day=_day(since),
-            title=title,
         ),
-        None,
-        feed_host,
-        action=messages.text(language, "action.escalation"),
-        language=language,
+        extra=messages.text(language, "note.unmeasured") if unmeasured else "",
+        fixed=_stated_fix([facts]),
+        packaged=DSA_RE.match(title) is not None,
     )
     # No source_id and no products: an escalation is not a feed item, so routing falls through a
     # source/product rule to tag, ids or the default. Its measured score travels with it so a numeric
@@ -3386,7 +3672,7 @@ def send_unmeasured(state: dict, now: int, *, thresholds: Thresholds, language: 
             cves[0],
             "warning",
             CveFacts(None, None, None, None, False),
-            messages.text(language, "note.unmeasured"),
+            None,
             now,
             before="panel",
             since=_event_at(state["seen"][cves[0]]),
@@ -3394,7 +3680,6 @@ def send_unmeasured(state: dict, now: int, *, thresholds: Thresholds, language: 
             link=link,
             kev=None,
             thresholds=thresholds,
-            feed_host="",
             language=language,
             unmeasured=cves,
         )
@@ -3510,12 +3795,13 @@ def sweep_kev(
         scores = first.get("scores")
         score = scores.get(cve) if isinstance(scores, dict) else watch.get("cvss")
         entry_thresholds = rules(cve, first)
+        cached = state["cache"].get(cve) or {}  # Still there when the CVE is watched: what the message says of it.
         _queue_escalation(
             state,
             cve,
             "critical",
-            CveFacts(_number(score), None, None, None, False),
-            change_note("kev", entry_thresholds, language=language),
+            CveFacts(_number(score), None, None, None, False, evidence=cached.get("evidence")),
+            "kev",
             now,
             before=before,
             since=since,
@@ -3523,7 +3809,6 @@ def sweep_kev(
             link=str(first.get("link") or watch.get("link") or ""),
             kev=True,
             thresholds=entry_thresholds,
-            feed_host="",
             language=language,
         )
     if len(owed) > KEV_SWEEP_PER_PASS:
@@ -3535,11 +3820,6 @@ def sweep_kev(
 
 # --------------------------------------------------------------------------
 # Adobe Commerce bulletins (--adobe-commerce)
-
-
-def _versions(rows: Sequence[tuple[str, tuple[str, ...]]]) -> str:
-    """``product → v1, v2; product → …``, versions verbatim; the whole is page text and is escaped once."""
-    return _md("; ".join(f"{product} → {', '.join(versions)}" for product, versions in rows))
 
 
 def adobe_exploited(cves: Sequence[str], detail: adobe.Detail | None, kev: frozenset[str], kev_known: bool) -> str:
@@ -3565,51 +3845,50 @@ def adobe_decision(bulletin: adobe.Bulletin, detail: adobe.Detail | None, exploi
 
 
 def render_adobe(
-    tag: str,
-    apsb: str,
-    head: Sequence[tuple[str, str]],
-    detail: Sequence[tuple[str, str]],
+    title: str,
+    exploited: str,
+    cvss: float | None,
+    login: str,
+    detail: adobe.Detail | None,
     decision: bool,
     link: str,
     *,
     language: str = DEFAULT_LANGUAGE,
+    ids: Sequence[str] = (),
 ) -> tuple[str, str]:
-    """(title, body) as Markdown in three blocks: the fact bullets, the bold decision line, then the link bullet.
+    """(title, body) of a message about an Adobe Commerce bulletin, within the limits of ``render``.
 
-    Like ``render``, the body starts with a newline. ``head`` is (label, value) text the worker wrote. ``detail`` is
-    (label, value) page text whose value is already escaped by ``_md``; the values share whatever room the other
-    blocks leave (a short value keeps its length), so the link is never the part cut. ``inert`` runs last.
-    ``language`` is the language of the title's level word, the decision line and the link label; ``head`` and
-    ``detail`` arrive already written in it.
+    ``exploited`` names an ``adobe.exploited.*`` text and ``login`` is the answer of ``_login_answer``. ``ids`` are the
+    CVEs that a KEV follow-up is about. The fixed versions are page text and are cut only between two versions.
     """
-    title = _cap(inert(messages.level_title(language, tag, f"Adobe Commerce {apsb}")), 200)
-    action = [
-        *([f"**{messages.text(language, 'adobe.decision')}**"] if decision else []),
-        *([_fact(messages.text(language, "label.adobe_link"), _autolink(link))] if _public_https(link) else []),
+    facts = [
+        messages.text(language, "adobe.exploited", answer=messages.text(language, f"adobe.exploited.{exploited}")),
+        messages.text(
+            language, "adobe.cvss", score=messages.text(language, "adobe.unknown") if cvss is None else f"{cvss:.1f}"
+        ),
+        messages.text(language, "adobe.login", answer=login),
     ]
-    heads = [_fact(label, value) for label, value in head]
-    prefixes = sum(len(_fact(label, "")) + 1 for label, _ in detail)
-    room = MESSAGE_LIMIT - 100 - len(title) - len("\n".join(heads)) - len("\n\n".join(action)) - prefixes - 6
-    shown: dict[int, str] = {}
-    for index in sorted(range(len(detail)), key=lambda position: len(detail[position][1])):  # shortest first
-        allowance = min(max(room // (len(detail) - len(shown)), 40), MAX_ADOBE_FIELD)
-        shown[index] = _cap(detail[index][1], allowance)
-        room -= len(shown[index]) + 1
-    facts = [*heads, *(_fact(label, shown[index]) for index, (label, _) in enumerate(detail))]
-    sections = ["\n".join(facts), *action]
-    return title, _cap(inert("\n" + "\n\n".join(sections)), MESSAGE_LIMIT - 100 - len(title))
+    named = [messages.text(language, "ids.more", ids=ids[0], count=len(ids) - 1) if ids[1:] else ids[0]] if ids else []
+    fixed = [
+        version if index else f"{product} {version}"
+        for product, versions in (detail.fixed if detail else ())
+        for index, version in enumerate(versions)
+    ]
+    hotfix = messages.text(language, "adobe.hotfix") if detail and detail.hotfix_note and not fixed else ""
 
+    def build(name: int, affected: int, versions: int, words: int, full: bool) -> tuple[str, list[str]]:
+        return title, [
+            _sentence([*named, *facts] if full else facts),
+            hotfix or _versions_line("", fixed, versions, language),
+            messages.text(language, "adobe.decision") if decision else "",
+        ]
 
-def _priority(bulletin: adobe.Bulletin, language: str) -> tuple[str, str]:
-    return (
-        messages.text(language, "adobe.label.priority"),
-        str(bulletin.priority) if bulletin.priority is not None else messages.text(language, "adobe.priority_unknown"),
-    )
+    return _fit(build, link)
 
 
 def _login_answer(detail: adobe.Detail | None, language: str) -> str:
     """Whether the critical CVE with the highest score needs a login; on a tie the unauthenticated one decides."""
-    no_details = messages.text(language, "adobe.no_details")
+    no_details = messages.text(language, "adobe.unknown")
     critical = [cve for cve in detail.cves if cve.severity == "critical"] if detail else []
     if not critical:
         return messages.text(language, "adobe.auth.none_critical") if detail and detail.cves else no_details
@@ -3650,30 +3929,18 @@ def _adobe_new_message(
                 prev = cve_scores.get(cve.cve)
                 if prev is None or cve.cvss > prev:
                     cve_scores[cve.cve] = cve.cvss
-    scores = list(cve_scores.values())
-    no_details = messages.text(language, "adobe.no_details")
-    head = [
-        (messages.text(language, "adobe.label.bulletin"), bulletin.apsb),
-        _priority(bulletin, language),
-        (messages.text(language, "adobe.label.cvss"), f"{max(scores):.1f}" if scores else no_details),
-        (messages.text(language, "adobe.label.auth"), _login_answer(detail, language)),
-        # ``exploited`` is a decision token (``yes``, ``no``, ``unknown``); only its display is in the language.
-        (messages.text(language, "adobe.label.exploited"), messages.text(language, f"adobe.exploited.{exploited}")),
-    ]
-    lines = [
-        (
-            messages.text(language, "adobe.label.affected"),
-            _versions(detail.affected) if detail and detail.affected else no_details,
-        ),
-        (
-            messages.text(language, "adobe.label.fixed"),
-            _versions(detail.fixed) if detail and detail.fixed else no_details,
-        ),
-    ]
-    if detail and detail.hotfix_note:
-        lines.append((messages.text(language, "adobe.label.hotfix"), _md(detail.hotfix_note)))
     tag = "critical" if decision else "warning"
-    title, body = render_adobe(tag, bulletin.apsb, head, lines, decision, bulletin.url, language=language)
+    title, body = render_adobe(
+        messages.level_title(language, "exploited" if kev_listed else tag, f"Adobe Commerce {bulletin.apsb}"),
+        # ``exploited`` is a decision token (``yes``, ``no``, ``unknown``); only its display is in the language.
+        "kev" if kev_listed else exploited,
+        max(cve_scores.values(), default=None),
+        _login_answer(detail, language),
+        detail,
+        decision,
+        bulletin.url,
+        language=language,
+    )
     # Expose source_id, products, CVSS scores and KEV state so routing rules can match Adobe Commerce bulletins.
     return {
         "kind": "adobe",
@@ -3693,13 +3960,17 @@ def _adobe_new_message(
 
 
 def _adobe_kev_message(bulletin: adobe.Bulletin, listed: Sequence[str], language: str = DEFAULT_LANGUAGE) -> dict:
-    head = [
-        (messages.text(language, "adobe.label.bulletin"), bulletin.apsb),
-        _priority(bulletin, language),
-        (messages.text(language, "adobe.label.exploited"), messages.text(language, "adobe.exploited.kev")),
-        (messages.text(language, "adobe.label.kev"), _shown_ids(listed, language)),
-    ]
-    title, body = render_adobe("critical", bulletin.apsb, head, [], True, bulletin.url, language=language)
+    title, body = render_adobe(
+        messages.level_title(language, "exploited", f"Adobe Commerce {bulletin.apsb}", escalated=True),
+        "kev",
+        None,
+        messages.text(language, "adobe.unknown"),
+        None,
+        True,
+        bulletin.url,
+        language=language,
+        ids=listed,
+    )
     # Expose source_id, products and KEV state so routing rules can match KEV follow-up bulletins.
     return {
         "kind": "adobe-kev",

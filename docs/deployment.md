@@ -894,8 +894,8 @@ cannot be read, is judged by the global block and never raises.
 
 `/thresholds`, linked from `/config`, previews one advisory against the live numbers — the
 previewed source's own block when it has one, and the global block otherwise — and names
-which of the two it used. It shows the level, the reason, the metrics line and note the
-message would carry, and the route and notifiers it would reach, including a `min_cvss`,
+which of the two it used. It shows the level, the reason, the values it was
+judged on, and the route and notifiers it would reach, including a `min_cvss`,
 `epss_gte` or `kev` predicate evaluated from the CVSS, EPSS and KEV state you typed. The
 advisory's identifiers are an input, because a rule may match on them; without one and with
 such a rule configured, the page says the destination cannot be predicted instead of guessing.
