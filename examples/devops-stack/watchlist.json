@@ -55,6 +55,11 @@
       "domains": ["traefik.io"]
     },
     {
+      "id": "apache-httpd",
+      "aliases": ["apache http server", "apache httpd"],
+      "domains": ["httpd.apache.org"]
+    },
+    {
       "id": "nginx",
       "aliases": ["nginx open source"],
       "domains": ["nginx.org"]

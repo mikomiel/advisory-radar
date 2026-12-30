@@ -34,13 +34,18 @@
     },
     {
       "id": "php-core",
-      "aliases": ["php-fpm", "php 8"],
+      "aliases": ["php group", "php-fpm", "php 8"],
       "domains": ["php.net"]
     },
     {
       "id": "composer-tool",
       "aliases": ["composer/composer", "getcomposer"],
       "domains": ["getcomposer.org"]
+    },
+    {
+      "id": "apache-httpd",
+      "aliases": ["apache http server", "apache httpd"],
+      "domains": ["httpd.apache.org"]
     },
     {
       "id": "nginx",

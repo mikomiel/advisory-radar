@@ -276,6 +276,11 @@ def test_preset_feed_items_match_their_product(preset, source_id, feed_title, ti
         ("magento-agency", "curl plugin of another product", ()),
         ("magento-agency", "composer/composer command injection", ("composer-tool",)),
         ("magento-agency", "PHP 8.4 parser flaw", ("php-core",)),
+        # The names that the CISA KEV catalogue gives these products.
+        ("magento-agency", "PHP Group PHP: PHP Memory Corruption Vulnerability", ("php-core",)),
+        ("magento-agency", "Apache HTTP Server: Improper Escaping of Output", ("apache-httpd",)),
+        ("devops-stack", "Apache HTTP Server: Improper Escaping of Output", ("apache-httpd",)),
+        ("devops-stack", "Apache Tomcat: Path Equivalence Vulnerability", ()),
     ],
 )
 def test_preset_aliases_are_narrow(preset, text, expected):
