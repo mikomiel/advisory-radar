@@ -37,6 +37,10 @@ failed save does not hand a secret back to the page: it keeps what you typed in 
 port and so on) and in a reference field only when that field holds a whole reference. The new notifier is
 stored in the settings overlay and is live after the reload that follows the save.
 
+A notifier whose credential the program stores itself (see `configuration.md`, "Stored notifier secrets") says
+`stored secret` in its row, and `secret missing` with the reason when the value cannot be used. This release has no
+input for such a value yet.
+
 A row of a notifier that is already configured edits its enabled flag, its plain keys and, on a `webhook`, its
 signing `secret`. Its `url` and its other reference keys are set when the notifier is added: to point one
 somewhere else, add a new notifier and disable the old one, or edit the YAML. Saving keeps `headers` and YAML

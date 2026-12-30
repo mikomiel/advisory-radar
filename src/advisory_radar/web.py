@@ -45,6 +45,7 @@ from .config import (
     DEFAULT_THRESHOLDS,
     MIN_SECRET_LENGTH,
     NOTIFIER_SECRET_KEYS,
+    STORED_SECRET_MARKER,
     THRESHOLD_KEYS,
     Config,
     ConfigError,
@@ -53,14 +54,17 @@ from .config import (
     enabled_flag,
     env_secret,
     expand_entry,
+    expand_notifier,
     load_document,
     root_path,
     secret_values,
+    stored_secret_keys,
 )
 from .http import Http, RedactFilter, json_text, log_safe, private_destination, resolve_host, urllib_http
-from .notifiers import delivery_test_entry
+from .notifiers import UnavailableNotifier, delivery_test_entry
 from .plugins import Notifier
 from .runtime import Runtime
+from .secrets_store import StoredSecrets
 from .settings import (
     SECRET_KEYS,
     SETTINGS_LOCK,
@@ -3221,6 +3225,14 @@ def create_app(
                 ]
             )
             + _run_notice(result)
+            + "".join(
+                _notice(
+                    f"Notifier {esc(identifier)}: secret missing: {esc(reason)}. Its messages are not sent and stay "
+                    "queued or parked. <a href='/config#notifiers'>Open notifiers</a>.",
+                    "critical",
+                )
+                for identifier, reason in runtime.cfg.missing_secrets.items()
+            )
             + "<div class='pass'>"
             + pass_line
             + f"<p class='muted small'>attempted {attempted_text} · completed {completed_text} · "
@@ -3922,6 +3934,9 @@ def create_app(
                 if not is_reference(entry[key]):
                     notes.append(f"{key} set (not shown)")
                 continue
+            if entry[key] == STORED_SECRET_MARKER:
+                notes.append(f"{key}=stored secret")
+                continue
             notes.append(f"{key}={entry[key]}" if is_reference(entry[key]) else f"{key} set (not shown)")
         if "headers" in entry:
             notes.append("headers set in the YAML (not shown)")
@@ -3945,11 +3960,13 @@ def create_app(
         gets only a whole reference back.
         """
         rows = []
+        stored = runtime.stored_secrets()
         for entry in entries:
             if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
                 continue
             identifier = entry["id"]
             spec = notifier_spec(entry)
+            missing = missing_secret(entry, stored)
             enabled = enabled_flag(entry, runtime.environment) if draft is None else f"enabled:{identifier}" in draft
             checked = " checked" if enabled else ""
             # Only the keys the type reads are rendered, but every one of them, not only those the entry already
@@ -3976,12 +3993,14 @@ def create_app(
                 for shown in [entry.get(key, "") if draft is None else draft.get(f"field:{identifier}:{key}", "")]
             )
             unknown = "" if spec else "a type outside the catalogue: only its enabled flag can be changed here"
-            note = "; ".join(part for part in (notifier_notes(entry), esc(unknown)) if part)
+            note = "; ".join(part for part in (notifier_notes(entry), esc(unknown), esc(missing)) if part)
             pending = (
                 " " + _badge("not live yet", "warning")
-                if checked and running is not None and not runs_as_saved(entry, running)
+                if checked and running is not None and not runs_as_saved(entry, running, stored)
                 else ""
             )
+            if missing:
+                pending += " " + _badge("secret missing", "critical")
             # The button submits this form's body to the confirmation page through ``formaction``, as a source's
             # Test button does; the page asks before anything is sent, and only an enabled notifier can send.
             test_button = (
@@ -4100,7 +4119,14 @@ def create_app(
         cfg, _, built = runtime.snapshot()
         return cfg, {notifier.id: (notifier, live) for live, notifier in zip(cfg.notifiers, built, strict=False)}
 
-    def runs_as_saved(entry: dict, running: Mapping[str, tuple[Notifier, dict]]) -> bool:
+    def missing_secret(entry: dict, stored: StoredSecrets) -> str:
+        """Why the secret this saved entry stores cannot be used; empty when it can, or when it stores none."""
+        try:
+            return expand_notifier(entry, runtime.environment, stored)[1] if stored_secret_keys(entry) else ""
+        except ConfigError:
+            return ""  # an unset variable, which the load reports itself
+
+    def runs_as_saved(entry: dict, running: Mapping[str, tuple[Notifier, dict]], stored: StoredSecrets) -> bool:
         """Whether the live snapshot runs this saved entry as it stands: the id is there, built from the same keys.
 
         The saved entry is compared as the loader would expand it, so a type, a topic or a reference changed in the
@@ -4111,7 +4137,7 @@ def create_app(
         if found is None:
             return False
         try:
-            expanded = expand_entry(entry, runtime.environment)
+            expanded, _ = expand_notifier(entry, runtime.environment, stored)
             if "enabled" in expanded:
                 expanded["enabled"] = _bool_option(expanded["enabled"], f"{entry.get('id', 'plugin')}: enabled")
             return expanded == found[1]
@@ -4740,7 +4766,9 @@ def create_app(
         candidate = None
         try:
             document = load_document(runtime.config_path, settings=overlay)
-            candidate = config_from_document(document, runtime.config_path, runtime.environment)
+            candidate = config_from_document(
+                document, runtime.config_path, runtime.environment, stored=runtime.stored_secrets()
+            )
             values += secret_values(candidate)
             pipeline.build_plugins(candidate, runtime.environment)
         except (ConfigError, ValueError, KeyError) as exc:
@@ -5198,7 +5226,7 @@ def create_app(
                 "warning",
             )
             return None, notifier_test_page(request, notice, status_code=409)
-        if not runs_as_saved(entry, running):
+        if not runs_as_saved(entry, running, runtime.stored_secrets()):
             notice = _notice(
                 f"{safe_text(identifier)} is not running as saved: the notifier that runs now was built from an entry "
                 "that has been edited or saved since the last reload. Reload the configuration, then test it. "
@@ -5207,6 +5235,11 @@ def create_app(
             )
             return None, notifier_test_page(request, notice, status_code=409)
         notifier, live = found
+        if isinstance(notifier, UnavailableNotifier):
+            notice = _notice(
+                f"{safe_text(identifier)}: secret missing: {esc(notifier.reason)}. Nothing was sent.", "critical"
+            )
+            return None, notifier_test_page(request, notice, status_code=409)
         return RunningNotifier(entry["id"], notifier, live, cfg, confirmation_binding(live, cfg.language)), None
 
     @app.post("/config/notifiers/test", dependencies=[Depends(require_csrf)])
@@ -5584,6 +5617,9 @@ def create_app(
                 )
         if overlay_error:
             banner += _notice(f"The overlay cannot be read: {overlay_error}", "critical")
+        stored = runtime.stored_secrets()
+        if stored.damaged:
+            banner += _notice(f"{esc(stored.problem)}. Stored secrets are treated as missing.", "critical")
         if problem:
             banner += _notice(
                 f"Not saved: {esc(sentence(problem))} Nothing was written and the live configuration is unchanged. "

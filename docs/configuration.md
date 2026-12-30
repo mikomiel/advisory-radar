@@ -603,8 +603,9 @@ other setting stays in `config/config.yml`; editing most of it needs a reload (t
 or `SIGHUP`), not a restart — `web.host`, `web.port`, `state_path` and `storage` are bound when the
 process starts, and a change to one of them needs a restart.
 
-Secrets stay in the environment. The overlay stores a notifier's `url`, `key`,
-`password`, `token` or signing `secret` only as a `${NAME}` or `${NAME_FILE}` reference,
+`settings.json` holds no secret. The overlay stores a notifier's `url`, `key`,
+`password`, `token` or signing `secret` only as a `${NAME}` or `${NAME_FILE}` reference or as
+the marker of a [stored secret](#stored-notifier-secrets),
 refuses a literal value, and does not accept `headers` at all. Changing an environment
 variable still needs a restart, because the process reads the environment when it starts.
 
@@ -637,6 +638,46 @@ An enabled notifier row has **Send test message**. It asks first, then sends one
 through the notifier that is running now (see `notifiers.md`). It stores nothing. A row whose saved
 entry is not what is running, because it was edited or saved since the last reload, is marked
 **not live yet** and is not tested until a reload applies it.
+
+### Stored notifier secrets
+
+A credential of a notifier that only the overlay defines can be kept in `secrets.json` beside
+`settings.json` instead of in the environment. The form that asks for it comes in the next change: this
+release stores, checks and loads the values, and nothing on `/config` accepts one yet.
+[Deployment](deployment.md#stored-notifier-secrets) covers the file, its rights, backups, the switch
+`ADVISORY_RADAR_WEB_SECRETS` and what to do before a downgrade.
+
+In `settings.json` the key holds the fixed marker `${ADVISORY_RADAR_STORED_SECRET}`. The marker is not a
+variable: it is never read from the environment and never listed under `overlay_references`. It is refused in
+the YAML, anywhere in the overlay except as the whole value of a notifier's credential key, and on a notifier
+whose id the YAML defines. The value itself is used literally, so a `${NAME}` inside one is not expanded.
+
+A value has 8 to 4096 characters without control characters. A stored `url` has to be `https` and may not
+name a private or local address. For a server on your own network keep `url: ${NAME}` and store its token.
+A stored `smtp` password is used only with `use_tls` or `implicit_tls`.
+
+Every stored value belongs to the destination it was entered for:
+
+| Type | A change of one of these makes the stored values count as missing |
+|---|---|
+| `apprise` | `url`, `key` |
+| `discord_webhook`, `matrix_webhook`, `slack_webhook`, `webhook`, `gotify` | `url` |
+| `matrix` | `url`, `room` |
+| `ntfy` | `url`, `username` |
+| `smtp` | `host`, `port`, `use_tls`, `implicit_tls`, `username` |
+| `pushover` | none, its server is fixed |
+
+So changing the overlay, in a browser session or in the file, cannot send a stored password to another
+server. Changing the destination back makes the value usable again. The keys are compared as they are
+written, so what a listed `${NAME}` in one of them holds stays the operator's decision. The table is about the
+credential, not about who reads the alerts: an ntfy `topic` or an smtp `to` can change, and the value is still
+used with the same server.
+
+A value can be missing because it was never stored, its destination changed, `secrets.json` is damaged or the
+switch is off. The program still starts. The notifier makes no request, and its messages are treated like
+messages to a channel that is down: they are retried, then parked, and can be released once the secret is
+back. A second notifier on the same route still gets its own copy. `/config`, the dashboard and the log say
+*secret missing* with the reason, a test message reports it, and `advisory-radar check` prints it and exits `1`.
 
 ### Which variables the overlay may reference
 
@@ -724,7 +765,7 @@ one document between instances and needs the optional `postgres` extra
 (`uv sync --extra postgres` for a source install; the container image already installs it, so
 PostgreSQL needs no separate image build). The YAML owns the key: the overlay cannot move
 the store, and a reload refuses a changed `storage:` exactly as it refuses a changed
-`state_path`. `settings.json`, the KEV cache and the imported `inventory.json` stay beside
+`state_path`. `settings.json`, `secrets.json`, the KEV cache and the imported `inventory.json` stay beside
 `state_path`; none of them is part of the document.
 
 `advisory-radar migrate --config config/config.yml --to sqlite:////data/state.db` copies the

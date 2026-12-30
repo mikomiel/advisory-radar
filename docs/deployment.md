@@ -206,7 +206,7 @@ gh attestation verify oci://ghcr.io/mikomiel/advisory-radar:X.Y.Z --repo mikomie
 **Update.** Read the release notes, then copy the data first: stop the service and copy the
 data volume or directory. A release that changes the state schema writes a document an older
 release refuses to read (`the state file is from another version`), so the copy is also your
-way back.
+way back. The copy contains any [stored notifier secrets](#stored-notifier-secrets) unencrypted.
 
 - Compose: set the new tag in `.env`, then `docker compose pull && docker compose up -d --wait`.
   With `latest` the same two commands fetch whatever is newest.
@@ -216,7 +216,8 @@ way back.
 - Podman, `latest`: `podman pull ghcr.io/mikomiel/advisory-radar:latest` first. The restart
   alone does not, because the image is already present.
 
-**Roll back.** Put the previous tag (or digest) back and run the update commands again. If
+**Roll back.** If a notifier uses a [stored secret](#stored-notifier-secrets) and the older release does
+not know them, follow the steps there first. Put the previous tag (or digest) back and run the update commands again. If
 the newer release already wrote the state, restore the copy you took before the update
 first.
 
@@ -329,6 +330,44 @@ unset token
 
 The rootful variant uses the same commands with `sudo`; a secret belongs to the user whose
 Podman creates it.
+
+### Stored notifier secrets
+
+The program can keep a notifier's credentials itself, in `secrets.json` beside `settings.json`
+(`/data/secrets.json` in the container). **This release has no form that writes the file.** The
+`/config` form that asks for a credential comes in the next change; until then only the program's own
+save function writes it. Do not edit the file by hand: a file that does not have exactly the shape the
+program writes counts as damaged, and every value in it as missing.
+Entering a credential while the file is damaged replaces the whole file, so the credentials of every
+other channel must then be entered again.
+
+- **Rights.** The file is created and replaced with mode `0600`, owned by the user the service runs
+  as. Another account on the host cannot read it; root, that user and anything running as either can.
+- **Not encrypted.** A key on the same volume would be read by whoever reads the file. A backup or a
+  copy of the data volume or directory therefore contains the credentials in plain text: store it
+  accordingly, and if one is lost, replace the credentials at the provider. An old backup keeps the
+  old values.
+- **The stronger way is `${NAME_FILE}`**, described above. It keeps the value off the data volume, and
+  for a notifier that `config.yml` defines a reference is the only way.
+- **The switch.** Stored secrets are on by default. `ADVISORY_RADAR_WEB_SECRETS=0` turns them off after
+  a restart: no value is used, and a channel that needs one reports *secret missing*. Saving the
+  configuration still removes the values of a notifier that is no longer in it.
+
+A stored value is bound to the destination it was entered for, and a channel whose value is missing keeps
+its messages instead of losing them: see
+[Stored notifier secrets](configuration.md#stored-notifier-secrets).
+
+**Before you install an older release**, remove the stored secrets. A release that does not know them
+refuses to start, even when the notifier is only disabled, with `the overlay references variables the YAML
+does not list under overlay_references: ADVISORY_RADAR_STORED_SECRET`.
+
+1. Stop the service and copy the data volume or directory.
+2. In `settings.json`, delete every entry of the `notifiers` list that contains
+   `${ADVISORY_RADAR_STORED_SECRET}`, and remove its id from `routes` and `default`. Disabling the notifier
+   is not enough. Restoring a copy of the data from before the first stored secret works too.
+3. Delete `secrets.json`.
+4. Install the older release and run `advisory-radar check` before you start the service.
+5. Define the notifier again with `${NAME}` or `${NAME_FILE}`.
 
 ## Health checks
 
@@ -489,6 +528,7 @@ container needs:
 | `ADVISORY_RADAR_ROOT_PATH` | Optional URL subpath prefix (for example `/radar`) when served behind a prefix-stripping reverse proxy. Unset, empty, or `/` serves at root ([Serving under a URL subpath](#serving-under-a-url-subpath)) |
 | `ADVISORY_RADAR_CONFIG` | Config path (the image sets `/config/config.yml`) |
 | `ADVISORY_RADAR_PUBLIC_HTTPS` | `1` when TLS terminates in front of the container: sends HSTS. Off by default, because a wrong HSTS setting pins a browser to HTTPS |
+| `ADVISORY_RADAR_WEB_SECRETS` | `0` turns [stored notifier secrets](#stored-notifier-secrets) off. Unset or empty means on; a value that is not true or false stops startup |
 | `ADVISORY_RADAR_INSECURE_COOKIES` | `1` only for a plain-HTTP development instance: stops marking the session cookie `Secure` |
 | plus one per referenced secret | e.g. `DISCORD_WEBHOOK_URL`, `APPRISE_PASSWORD`, `FRESHRSS_TOKEN` |
 
@@ -497,7 +537,7 @@ names the variable and never the path or the content. Surrounding whitespace in 
 a trailing newline, is dropped. A secret shorter than 24 characters is refused the same way,
 naming the variable and never the value.
 
-Volumes: `/config` (read-only) and `/data` (the state file, `settings.json`, the KEV cache and, with no
+Volumes: `/config` (read-only) and `/data` (the state file, `settings.json`, `secrets.json` once a secret is stored, the KEV cache and, with no
 `watchlist:` key, `watchlist.json`), which the image creates owned by UID 10001 with mode `0750`. An
 advisory's identity is kept exactly as the publisher sent it — only its log and display spelling
 is escaped — because transforming an identity can merge two advisories into one.
@@ -603,7 +643,7 @@ that is, `/data/data/state.db`.
 
 The key is YAML-only. The overlay cannot move the store, and a reload refuses a changed
 `storage:` as it refuses a changed `state_path`, so moving it is a restart.
-`settings.json`, the KEV cache, the default `watchlist.json`, the imported `inventory.json` and the
+`settings.json`, `secrets.json`, the KEV cache, the default `watchlist.json`, the imported `inventory.json` and the
 [state-archive files](#state-size-and-retention) stay beside `state_path` and are not part of the
 document, which is why `state_path` is still required when the document lives elsewhere.
 

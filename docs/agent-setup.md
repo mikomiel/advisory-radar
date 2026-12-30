@@ -37,8 +37,8 @@ Follow these rules without exception:
    or quadlet installation, firewall or reverse-proxy changes, edits to global configuration files,
    deleting state/volumes, and sending any real test notification.
 6. **Preserve existing data.** Before an upgrade, migration, or restore, copy the data volume or
-   directory first. Do not delete `state.json`, `settings.json`, `watchlist.json`, `inventory.json`,
-   or the data volume to work around an error.
+   directory first. Do not delete `state.json`, `settings.json`, `secrets.json`, `watchlist.json`,
+   `inventory.json` or the data volume to work around an error.
 7. **Verify every step before reporting success.** A successful `docker compose up` or a pulled
    image is not proof that the instance works: run `advisory-radar check`, health and readiness
    checks, and source/notifier verification as appropriate. Report which checks you actually ran and

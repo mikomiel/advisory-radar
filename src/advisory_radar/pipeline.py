@@ -14,7 +14,7 @@ from .budget import CLASSIFY_STAGE, FETCH_STAGE, KEV_SHARE, BudgetedHttp, PassBu
 from .config import Config, secret_values
 from .http import Http, RedactFilter, log_safe, urllib_http
 from .kev import load_kev
-from .notifiers import build_notifier
+from .notifiers import UnavailableNotifier, build_notifier
 from .plugins import Source, SourceWindow
 from .sources import build_source
 from .state import LockBusy, SourceError
@@ -777,7 +777,12 @@ def state_cache(stored: dict | None) -> dict:
 
 def build_plugins(cfg: Config, env: Mapping[str, str]):
     sources = [build_source(dict(entry), env) for entry in cfg.sources]
-    notifiers = [build_notifier(dict(entry), env) for entry in cfg.notifiers]
+    notifiers = [
+        UnavailableNotifier(entry["id"], cfg.missing_secrets[entry["id"]])
+        if entry["id"] in cfg.missing_secrets
+        else build_notifier(dict(entry), env)
+        for entry in cfg.notifiers
+    ]
     return sources, notifiers
 
 

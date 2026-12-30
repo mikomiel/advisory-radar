@@ -309,7 +309,10 @@ def _check(config_path: Path, runtime: Runtime, environment: Mapping[str, str], 
     print(f"sources: {len(runtime.sources)}/{total_sources} enabled")
     print(f"notifiers: {len(runtime.notifiers)}/{total_notifiers} enabled")
     print(f"watchlist: {watchlist_status}")
-    return 0
+    for identifier, reason in cfg.missing_secrets.items():
+        print(f"notifier {identifier}: secret missing: {reason}")
+    # The configuration is valid and the service starts, but a channel that cannot send is not a passed check.
+    return 1 if cfg.missing_secrets else 0
 
 
 def _test_source(cfg: Config, args: argparse.Namespace, http: Http, environment: Mapping[str, str]) -> int:

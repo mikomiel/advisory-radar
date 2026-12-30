@@ -148,6 +148,22 @@ class LogNotifier:
         return 200
 
 
+class UnavailableNotifier:
+    """Stands in for a notifier whose stored secret cannot be used: it sends nothing and is never a success.
+
+    It is built, not left out: the delivery code takes its targets from the built notifiers, so without it a route
+    that names two channels would drop this one's copy once the other accepts.
+    """
+
+    def __init__(self, notifier_id: str, reason: str) -> None:
+        self.id = notifier_id
+        self.reason = reason
+
+    def send(self, entry: dict, http: Http) -> int:
+        LOG.warning("notifier %s: nothing sent, secret missing: %s", self.id, self.reason)
+        return 0
+
+
 class WebhookNotifier:
     """Any JSON webhook: the full structured message is POSTed, signed when a secret is configured.
 

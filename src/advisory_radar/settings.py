@@ -9,7 +9,8 @@ Storage and the overlay-specific shape rules live here; the merge and the config
 validator own everything else. A secret-bearing notifier key may only be a ``${NAME}`` or
 ``${NAME_FILE}`` reference, ``headers`` cannot be written at all, and a source's
 ``secret_keys`` are references: a credential the validator knows how to name never reaches
-this file.
+this file. A notifier key that holds the stored-secret marker has its value in ``secrets.json``
+(``secrets_store``), which :func:`save_settings` updates in the same transaction.
 
 A reference in the overlay reads any variable of the process, and the overlay is written from
 a browser session, so the YAML decides which variables it may name: ``overlay_references``
@@ -25,10 +26,12 @@ import hashlib
 import json
 import re
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 
 from .catalogue import SOURCE_SPECS
 from .config import NOTIFIER_SECRET_KEYS, ConfigError, unlisted_overlay_references
+from .secrets_store import read_records, secrets_path, updated_records, write_records
 from .state import describe_schema, save_json, serialize_json, state_lock
 
 #: The schema tag the stored document declares.
@@ -290,7 +293,14 @@ class StaleSettings(ConfigError):
     """The overlay changed between the revision a save was rendered from and the save itself."""
 
 
-def save_settings(path: Path, settings: dict, *, now: int, expected_revision: int | None = None) -> dict:
+def save_settings(
+    path: Path,
+    settings: dict,
+    *,
+    now: int,
+    expected_revision: int | None = None,
+    secrets: Mapping[str, Mapping[str, str]] | None = None,
+) -> dict:
     """Validate, then atomically write the overlay; returns the stored document.
 
     The shape is checked first, so a literal secret cannot be written even by a caller that skipped
@@ -300,6 +310,12 @@ def save_settings(path: Path, settings: dict, *, now: int, expected_revision: in
     rendered from; a document that has moved on raises :class:`StaleSettings` and is left byte-identical.
     ``None`` keeps the unconditional write, still serialised by the lock. The lock is independent of the
     state lock, so a save still lands while a pass is running.
+
+    ``secrets`` holds the credentials entered with this save, by notifier id and key; the overlay carries the marker
+    in their place. ``secrets.json`` is written first. A crash between the two writes then leaves either a new value
+    for an unchanged destination, or a record that does not match the old overlay, which counts as missing. The
+    other order would leave an overlay pointing at a new destination beside the old values. Every save also removes
+    the records no notifier uses. A damaged ``secrets.json`` is replaced only when a credential is entered.
     """
     validate_settings(settings)
     with state_lock(path):
@@ -323,6 +339,11 @@ def save_settings(path: Path, settings: dict, *, now: int, expected_revision: in
                 f"the overlay would be {len(payload.encode('utf-8'))} bytes, more than the {MAX_SETTINGS_BYTES} "
                 "the reader accepts; shorten a value"
             )
+        secrets_file = secrets_path(path)
+        records, damage = read_records(secrets_file)
+        updated = updated_records(records, settings, secrets or {}, now=now)
+        if secrets or (not damage and updated != records):
+            write_records(secrets_file, updated)
         save_json(path, document)
         return document
 
