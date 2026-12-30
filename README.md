@@ -84,6 +84,21 @@ variables or a `${NAME_FILE}` reference to a file, never from committed files.
 including Podman (the quadlet at `deploy/podman/advisory-radar.container`) and
 Kubernetes.
 
+## Let your AI agent set it up
+
+Paste this prompt into Claude Code, Codex CLI, OpenCode, or Cursor to have your agent install and
+verify `advisory-radar` step by step:
+
+> Read `docs/agent-setup.md` from a pinned release tag (for example `v0.8.0`) or a verified local
+> clone of `https://github.com/mikomiel/advisory-radar` and help me install and verify
+> `advisory-radar`. Ask me first about the deployment target (Docker Compose or rootless Podman),
+> release tag, configuration preset and sources, notification channel, secret handling, and web
+> exposure. Never ask me to paste secrets into chat: use `.env` or secret files with mode `600` or
+> container secrets, keep the web UI on loopback unless I confirm a TLS reverse proxy, verify the
+> pinned image attestation, run `advisory-radar check` and health/readiness checks, and verify one
+> source and one notifier only after I approve any real message. Ask before running `sudo` or
+> making host changes.
+
 ## Documentation
 
 - [Configuration](docs/configuration.md) — watchlist, thresholds, routing,
@@ -95,6 +110,7 @@ Kubernetes.
 - [Notifiers](docs/notifiers.md) - the notifier catalogue, the settings form and
   the test message.
 - [Deployment](docs/deployment.md) — compose, Podman, health and metrics.
+- [Agent-assisted setup](docs/agent-setup.md) — interactive install and verification playbook for coding agents.
 - [Features](docs/features.md) — the full capability list and the problem it
   solves.
 - [Screenshots](docs/screenshots.md) — the UI gallery.

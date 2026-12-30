@@ -1,7 +1,8 @@
 # Deployment
 
 advisory-radar ships as one rootless-friendly container that runs as UID 10001.
-Docker Compose and rootless Podman are both supported.
+Docker Compose and rootless Podman are both supported. For an interactive setup guide for a
+coding or operations agent, see [agent-setup.md](agent-setup.md).
 
 CI starts both paths end to end with [`e2e.yml`](../.github/workflows/e2e.yml): one job follows
 the Compose commands below, the other installs the unmodified Podman unit for a rootless user on
