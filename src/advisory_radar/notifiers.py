@@ -35,6 +35,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import ipaddress
 import json
 import logging
@@ -45,7 +46,7 @@ import urllib.parse
 from collections.abc import Callable
 
 from . import messages
-from .http import Http, log_safe
+from .http import Http, log_safe, parse_json
 
 #: The application logger: ``pipeline.attach_redaction`` installs the secret filter on it, and a logger
 #: filter does not reach records created on a child logger, so a notifier must not log through its own.
@@ -246,20 +247,24 @@ _NTFY_MESSAGE_CHARS = 3500
 _NTFY_MESSAGE_BYTES = 4096
 
 
-def _ntfy_message(text: str, link: object) -> str:
-    """``text`` within both ntfy caps, never splitting a character and keeping the advisory link it printed."""
+def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS) -> str:
+    """``text`` within ``chars`` and ntfy's byte cap, never splitting a character and keeping the link it printed.
 
-    def cut(chars: int, size: int) -> str:
-        return text[:chars].encode()[:size].decode(errors="ignore")
+    Pushover passes 1024 characters, which UTF-8 can never carry past the byte cap.
+    """
 
-    kept = cut(_NTFY_MESSAGE_CHARS, _NTFY_MESSAGE_BYTES)
-    if kept == text:
+    def cut(count: int, size: int) -> str:
+        return text[:count].encode()[:size].decode(errors="ignore")
+
+    if cut(chars, _NTFY_MESSAGE_BYTES) == text:
         return text
+    kept = cut(chars - 1, _NTFY_MESSAGE_BYTES - 3) + "…"
     url = link.replace("@", "%40") if isinstance(link, str) else ""  # the spelling ``core._autolink`` prints
     tail = f"…\n{url}"
-    if not url or url not in text or url in kept or len(tail.encode()) > _NTFY_MESSAGE_CHARS:
+    whole = url in kept and not kept.endswith(f"{url}…")  # an ellipsis right behind it would join the link
+    if not url or url not in text or whole or len(tail.encode()) > chars:
         return kept
-    head = cut(_NTFY_MESSAGE_CHARS - len(tail), _NTFY_MESSAGE_BYTES - len(tail.encode()))
+    head = cut(chars - len(tail), _NTFY_MESSAGE_BYTES - len(tail.encode()))
     return head[: text.index(url)] + tail  # no half a URL before the whole one
 
 
@@ -314,7 +319,7 @@ class NtfyNotifier:
         payload = {
             "topic": self.topic,
             "title": title[:250],
-            "message": _ntfy_message(to_plain(entry["body"]).lstrip("\n") or title, entry.get("link")),
+            "message": _fit_message(to_plain(entry["body"]).lstrip("\n") or title, entry.get("link")),
             "priority": self.priority,
             "tags": [entry["tag"]],
         }
@@ -344,6 +349,73 @@ class GotifyNotifier:
                 "extras": {"client::display": {"contentType": "text/markdown"}},
             },
         )
+
+
+class PushoverNotifier:
+    """Pushover's message API: the application token and the user or group key travel in the JSON body."""
+
+    _URL = "https://api.pushover.net/1/messages.json"
+
+    def __init__(self, notifier_id: str, token: str, key: str, priority: object = 0) -> None:
+        self.id = notifier_id
+        self.token = token
+        self.key = key
+        # Compared as text: an environment expansion yields a string, and ``int()`` would accept 1.5 and ``true``.
+        # The value is not echoed, because it may come from the environment.
+        if str(priority).strip() not in {"-2", "-1", "0", "1"}:
+            raise ValueError(
+                f"pushover notifier {notifier_id!r}: priority must be an integer from -2 to 1 "
+                "(2 is emergency priority, which needs receipt handling and is not supported)"
+            )
+        self.priority = int(str(priority))
+
+    def send(self, entry: dict, http: Http) -> int:
+        title = to_plain(entry["title"])
+        link = _safe_click_url(entry.get("link"))
+        payload = {
+            "token": self.token,
+            "user": self.key,
+            "title": title[:250],
+            # The API refuses an empty message.
+            "message": _fit_message(to_plain(entry["body"]).strip() or title, link, 1024),
+            "priority": self.priority,
+        }
+        if link is not None and len(link) <= 512:
+            payload["url"] = link
+            payload["url_title"] = "Advisory"
+        status, _, body = http("POST", self._URL, {"Content-Type": "application/json"}, json.dumps(payload).encode())
+        # A 200 whose body was lost or is not JSON still counts: sending again would repeat the alert.
+        answer = parse_json(body) if status == 200 else None
+        if isinstance(answer, dict) and answer.get("status") != 1:
+            raise RuntimeError("Pushover did not accept the message (HTTP 200 without status 1)")
+        return status
+
+
+class SlackWebhookNotifier:
+    """A Slack incoming webhook: vendor text goes only into ``plain_text`` objects and the escaped fallback."""
+
+    def __init__(self, notifier_id: str, url: str) -> None:
+        self.id = notifier_id
+        self.url = url
+        if url and not str(url).lower().startswith("https://"):
+            raise ValueError(f"slack_webhook notifier {notifier_id!r}: url must be an https URL")
+
+    def send(self, entry: dict, http: Http) -> int:
+        def plain(text: str, limit: int) -> dict:
+            return {"type": "plain_text", "text": text[:limit], "emoji": False}
+
+        title = to_plain(entry["title"])
+        blocks = [
+            {"type": "header", "text": plain(title, 150)},
+            {"type": "section", "text": plain(to_plain(entry["body"]).strip() or title, 3000)},
+        ]
+        if (link := _safe_click_url(entry.get("link"))) is not None:
+            # The guard already refuses ``<``, ``>`` and ``|``, so the URL cannot end the link early.
+            text = f"<{html.escape(link, quote=False)}|Advisory>"
+            if len(text) <= 3000:  # Slack refuses the whole message for an oversized block
+                blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
+        payload = {"text": html.escape(title, quote=False), "mrkdwn": False, "blocks": blocks}
+        return _post_json(http, self.url, {}, payload)
 
 
 def _smtp_header_value(value: object, name: str) -> str:
@@ -483,6 +555,8 @@ NOTIFIER_BUILDERS = {
         password=cfg.get("password"),
     ),
     "gotify": lambda cfg, env: GotifyNotifier(cfg["id"], cfg["url"], cfg["token"], int(cfg.get("priority", 5))),
+    "pushover": lambda cfg, env: PushoverNotifier(cfg["id"], cfg["token"], cfg["key"], cfg.get("priority", 0)),
+    "slack_webhook": lambda cfg, env: SlackWebhookNotifier(cfg["id"], cfg["url"]),
     "smtp": lambda cfg, env: SmtpNotifier(
         cfg["id"],
         cfg["host"],
