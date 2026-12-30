@@ -3499,7 +3499,8 @@ def reevaluate(
         if judged_by.level_rule != entry_thresholds.level_rule:
             entry["rule_changed"] = True  # For the dashboard's notice; it leaves with the entry.
         evidence = reason in ("kev", "ssvc") and _rank(level) > told
-        if judged_by.level_rule != entry_thresholds.level_rule and level == "critical" and cve in unscored_before:
+        rule_changed = judged_by.snapshot()[3:] != entry["thresholds"][3:]  # The rule or its login setting.
+        if rule_changed and level == "critical" and cve in unscored_before:
             # An upgrade changes the rule everywhere, and a first score can arrive in the same look. That is news.
             evidence = _rank(level) > told
         in_panel = entry["level"] == "suppressed" and _in_panel(state, cve)
