@@ -415,7 +415,7 @@ def test_confirming_sends_one_real_message_through_the_running_notifier_and_show
     assert [item["url"] for item in page.sent] == [ENV["OPS_HOOK"]]
     payload = json.loads(page.sent[0]["body"])
     assert payload["topic"] == "advisories" and payload["title"] == TEST_TITLE
-    assert TEST_BODY in payload["message"]
+    assert TEST_BODY.replace("**", "") in payload["message"]
     assert "200" in response.text and "Accepted" in response.text
     assert "OPS-HOOK-VALUE" not in response.text, "the expanded destination is never shown"
 

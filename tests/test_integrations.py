@@ -11,8 +11,20 @@ import urllib.parse
 import pytest
 from fastapi.testclient import TestClient
 
-from advisory_radar.http import RedactFilter
-from advisory_radar.notifiers import GotifyNotifier, MatrixWebhookNotifier, NtfyNotifier, WebhookNotifier
+from advisory_radar import core, delivery
+from advisory_radar.http import RedactFilter, log_safe
+from advisory_radar.notifiers import (
+    AppriseNotifier,
+    DiscordWebhookNotifier,
+    GotifyNotifier,
+    LogNotifier,
+    MatrixWebhookNotifier,
+    NtfyNotifier,
+    SmtpNotifier,
+    WebhookNotifier,
+    delivery_test_entry,
+    to_plain,
+)
 from advisory_radar.runtime import Runtime
 from advisory_radar.sources import ChangedetectionSource, WebhookSource, webhook_item_from_payload
 from advisory_radar.web import create_app
@@ -232,7 +244,7 @@ def test_notifier_payload_shapes():
     published = json.loads(ntfy_call[3])
     assert ntfy_call[1] == "https://ntfy.example" and published["title"] == "CRITICAL: X"
     assert published["topic"] == "alerts" and published["priority"] == 3
-    assert published["message"] == "- **Severity:** CVSS 9.8"
+    assert published["message"] == "- Severity: CVSS 9.8"
     assert published["click"] == "https://v.example"
     assert "Authorization" not in ntfy_call[2]
     gotify_call = next(c for c in calls if "gotify" in c[1])
@@ -942,3 +954,159 @@ def test_a_webhook_signing_secret_reaches_the_built_notifier(tmp_path):
     timestamp = headers["X-ADR-Timestamp"].encode("ascii")
     expected = "sha256=" + hmac.new(b"s3cret-value", timestamp + b"." + body, hashlib.sha256).hexdigest()
     assert hmac.compare_digest(headers["X-ADR-Signature"], expected)
+
+
+# --- plain text on the channels that show Markdown raw (issue #273) ---
+
+_HOSTILE = "lib_foo [docs](https://evil.example.com) <tag> & @everyone https://bad.example.com 漏洞"
+_PLAIN = "lib_foo [docs](https:\u200b//evil.example.com) <tag> & @\u200beveryone https:\u200b//bad.example.com 漏洞"
+_ADVISORY = "https://vendor.example.com/adv/CVE-2099-0001_x"
+_PLAIN_TITLE = f"WARNING: {_PLAIN}"
+_PLAIN_BODY = f"\n- Severity: high\n- IDs: CVE-2099-0001\n\n> {_PLAIN}\n\nAction: patch\n\n- Advisory: {_ADVISORY}"
+
+
+def _hostile_entry() -> dict:
+    title, body = core.render(
+        "warning", _HOSTILE, ["CVE-2099-0001"], "high", "", _ADVISORY, _HOSTILE, None, "", action="**Action:** patch"
+    )
+    return {"kind": "new", "tag": "warning", "title": title, "body": body, "ids": ["CVE-2099-0001"], "link": _ADVISORY}
+
+
+def _sent_json(notifier, entry: dict) -> dict:
+    calls: list = []
+    assert notifier.send(entry, recording_http(calls)) == 204
+    return json.loads(calls[0][3])
+
+
+def _sent_mail(monkeypatch, entry: dict):
+    import smtplib
+
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def send_message(self, message):
+            sent.append(message)
+            return {}
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    notifier = SmtpNotifier("m", "smtp.example.com", 25, "a@example.com", ["b@example.com"], None, None, False, False)
+    assert notifier.send(entry, recording_http([])) == 200
+    return sent[0]
+
+
+def test_ntfy_sends_plain_text():
+    payload = _sent_json(NtfyNotifier("n", "https://ntfy.example.com", "alerts"), _hostile_entry())
+    assert payload["title"] == _PLAIN_TITLE
+    assert payload["message"] == _PLAIN_BODY.lstrip("\n")
+    assert payload["click"] == _ADVISORY
+
+
+def test_smtp_sends_plain_subject_and_body(monkeypatch):
+    message = _sent_mail(monkeypatch, _hostile_entry())
+    assert message["Subject"] == _PLAIN_TITLE
+    assert message.get_content() == _PLAIN_BODY + "\n"
+
+
+def test_log_writes_plain_text(caplog):
+    with caplog.at_level(logging.INFO, logger="advisory_radar"):
+        assert LogNotifier("s").send(_hostile_entry(), recording_http([])) == 200
+    expected = f"log notifier s: [warning] {log_safe(_PLAIN_TITLE)} {log_safe(_PLAIN_BODY)}"
+    assert caplog.records[-1].getMessage() == expected
+
+
+def test_gotify_sends_a_plain_title_and_the_markdown_body():
+    entry = _hostile_entry()
+    payload = _sent_json(GotifyNotifier("g", "https://gotify.example.com", "tok"), entry)
+    assert payload["title"] == _PLAIN_TITLE
+    assert payload["message"] == entry["body"]
+
+
+def test_discord_parses_no_mentions():
+    entry = _hostile_entry()
+    payload = _sent_json(DiscordWebhookNotifier("d", "https://discord.example.com/hook"), entry)
+    assert payload == {"content": f"**{entry['title']}**{entry['body']}", "allowed_mentions": {"parse": []}}
+
+
+def test_markdown_channel_payloads_are_byte_identical():
+    entry = _hostile_entry()
+    title, body = entry["title"], entry["body"]
+    expected = [
+        (
+            AppriseNotifier("a", "https://apprise.example.com", "alerts", "pw"),
+            {"title": title, "body": body, "tag": "warning", "format": "markdown"},
+        ),
+        (
+            WebhookNotifier("w", "https://hook.example.com", secret=WEBHOOK_SECRET, clock=lambda: 1),
+            {
+                "title": title,
+                "body": body,
+                "tag": "warning",
+                "kind": "new",
+                "ids": ["CVE-2099-0001"],
+                "link": _ADVISORY,
+                "source": "",
+            },
+        ),
+        (
+            MatrixWebhookNotifier("x", "https://matrix.example.com/hook"),
+            {"msgtype": "m.text", "text": f"**{title}**\n{body}"},
+        ),
+    ]
+    for notifier, payload in expected:
+        calls: list = []
+
+        def http(method, url, headers, body, calls=calls):
+            calls.append(body)
+            return 200, {}, b""  # Apprise reads a 204 as "nothing configured"
+
+        assert notifier.send(entry, http) == 200
+        assert calls == [json.dumps(payload).encode()]
+
+
+@pytest.mark.parametrize(
+    ("entry", "title", "body"),
+    [
+        (
+            delivery.digest_message([_hostile_entry()]),
+            "WARNING: digest of 1 advisory",
+            f"\n- {_PLAIN_TITLE} (CVE-2099-0001)",
+        ),
+        (
+            delivery_test_entry("en"),
+            "WARNING: advisory-radar test notification",
+            "\n- Severity: test\n- Note: if you read this, delivery works.",
+        ),
+    ],
+    ids=["digest", "test-message"],
+)
+def test_digest_and_test_message_are_plain(monkeypatch, entry, title, body):
+    message = _sent_mail(monkeypatch, entry)
+    assert message["Subject"] == title
+    assert message.get_content() == body + "\n"
+
+
+def test_to_plain_is_one_pass_and_drops_the_backslash_a_cut_left():
+    assert to_plain(core.neutralise(r"a\*b **c** <https://x.example.com> d\://e")) == (
+        "a\\*b **c** <https:\u200b//x.example.com> d\\:\u200b//e"
+    )
+    assert to_plain("- **x https\\:/…**") == "- x https:/…"
+    assert to_plain("- **x \\…**") == "- x …"
+
+
+@pytest.mark.parametrize("filler", ["x", "漏"])
+def test_ntfy_cuts_by_bytes_and_keeps_the_advisory_link(filler):
+    entry = {"title": "T", "body": f"\n{filler * 3600}\n- <{_ADVISORY}>", "tag": "warning", "link": _ADVISORY}
+    message = _sent_json(NtfyNotifier("n", "https://ntfy.example.com", "alerts"), entry)["message"]
+    assert len(message.encode()) <= 4096
+    assert message.startswith(filler * 100)
+    assert message.endswith(f"…\n{_ADVISORY}")
+    assert "\ufffd" not in message

@@ -38,6 +38,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import re
 import socket
 import time
 import urllib.parse
@@ -74,6 +75,27 @@ def _signature(secret: str, timestamp: str, body: bytes) -> str:
     return "sha256=" + hmac.new(secret.encode("utf-8"), material, hashlib.sha256).hexdigest()
 
 
+#: One token of the Markdown ``core.render`` writes: an escaped URL scheme, a lone backslash left where a digest
+#: line was cut, an escaped character, our own ``<https://…>`` autolink, or a bold marker.
+_MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<(https://[^<>\s\\]*)>|\*\*")
+
+
+def to_plain(text: str) -> str:
+    """The queued Markdown as plain text, for a channel that shows it raw.
+
+    One left-to-right pass, so an escaped character is never read again as markup. A feed-supplied scheme gets a
+    zero-width space, so a client that links bare URLs does not make a vendor's URL live; our own autolink becomes
+    a normal URL. The ``> `` quote prefix and the zero-width space after ``@`` stay.
+    """
+
+    def plain(match: re.Match) -> str:
+        if match[0] == "\\://":
+            return ":\u200b//"
+        return match[1] or match[2] or ""
+
+    return _MARKUP.sub(plain, text)
+
+
 class AppriseNotifier:
     """An Apprise API gateway: POST /notify/<key> as the key's login."""
 
@@ -106,7 +128,8 @@ class DiscordWebhookNotifier:
 
     def send(self, entry: dict, http: Http) -> int:
         content = f"**{entry['title']}**{entry['body']}"
-        return _post_json(http, self.url, {}, {"content": content[:1900]})
+        # The zero-width space after ``@`` already breaks mentions; this tells Discord to parse none at all.
+        return _post_json(http, self.url, {}, {"content": content[:1900], "allowed_mentions": {"parse": []}})
 
 
 class LogNotifier:
@@ -118,9 +141,8 @@ class LogNotifier:
     def send(self, entry: dict, http: Http) -> int:
         # Title and body are feed text. ``log_safe`` keeps the record on one line and is the escaped spelling
         # ``RedactFilter`` knows; ``%r`` would quote-escape a credential into a spelling it does not.
-        LOG.info(
-            "log notifier %s: [%s] %s %s", self.id, entry["tag"], log_safe(entry["title"]), log_safe(entry["body"])
-        )
+        title, body = to_plain(entry["title"]), to_plain(entry["body"])
+        LOG.info("log notifier %s: [%s] %s %s", self.id, entry["tag"], log_safe(title), log_safe(body))
         return 200
 
 
@@ -219,6 +241,28 @@ def _safe_click_url(link: object) -> str | None:
         return link
 
 
+#: ntfy's documented message limit is in bytes; the character limit is the older, narrower cap.
+_NTFY_MESSAGE_CHARS = 3500
+_NTFY_MESSAGE_BYTES = 4096
+
+
+def _ntfy_message(text: str, link: object) -> str:
+    """``text`` within both ntfy caps, never splitting a character and keeping the advisory link it printed."""
+
+    def cut(chars: int, size: int) -> str:
+        return text[:chars].encode()[:size].decode(errors="ignore")
+
+    kept = cut(_NTFY_MESSAGE_CHARS, _NTFY_MESSAGE_BYTES)
+    if kept == text:
+        return text
+    url = link.replace("@", "%40") if isinstance(link, str) else ""  # the spelling ``core._autolink`` prints
+    tail = f"…\n{url}"
+    if not url or url not in text or url in kept or len(tail.encode()) > _NTFY_MESSAGE_CHARS:
+        return kept
+    head = cut(_NTFY_MESSAGE_CHARS - len(tail), _NTFY_MESSAGE_BYTES - len(tail.encode()))
+    return head[: text.index(url)] + tail  # no half a URL before the whole one
+
+
 def _non_blank_optional(value: str | None, name: str, notifier_id: str) -> str | None:
     if value is None:
         return None
@@ -266,10 +310,11 @@ class NtfyNotifier:
         # JSON publishing, not Title/X-Title headers: http.client encodes header values as Latin-1, so an em
         # dash or CJK title in a header fails on every retry and the message parks. The JSON body is UTF-8.
         headers = {"Authorization": self._authorization} if self._authorization is not None else {}
+        title = to_plain(entry["title"])
         payload = {
             "topic": self.topic,
-            "title": entry["title"][:250],
-            "message": (entry["body"].lstrip("\n") or entry["title"])[:3500],
+            "title": title[:250],
+            "message": _ntfy_message(to_plain(entry["body"]).lstrip("\n") or title, entry.get("link")),
             "priority": self.priority,
             "tags": [entry["tag"]],
         }
@@ -293,7 +338,7 @@ class GotifyNotifier:
             self.url,
             {"X-Gotify-Key": self.token},
             {
-                "title": entry["title"],
+                "title": to_plain(entry["title"]),
                 "message": entry["body"],
                 "priority": self.priority,
                 "extras": {"client::display": {"contentType": "text/markdown"}},
@@ -361,12 +406,12 @@ class SmtpNotifier:
         from email.message import EmailMessage
 
         message = EmailMessage()
-        message["Subject"] = entry["title"]
+        message["Subject"] = to_plain(entry["title"])
         message["From"] = self.from_addr
         message["To"] = ", ".join(self.to)
         message["Date"] = email.utils.formatdate(localtime=True)
         message["Message-ID"] = email.utils.make_msgid()
-        message.set_content(entry["body"])
+        message.set_content(to_plain(entry["body"]))
 
         # A validating context: without it smtplib does not check the server's certificate, and an
         # interception would hand over the configured credentials and silently swallow the message.

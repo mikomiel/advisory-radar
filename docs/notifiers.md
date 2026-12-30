@@ -22,6 +22,10 @@ unique across sources and notifiers, and a notifier is built when it is enabled.
 any notifier key on any type and the builder ignores the keys it does not read, so the page shows only the keys
 of the type you chose.
 
+`ntfy`, `smtp` and `log` show text as it arrives, so they get the message with the Markdown removed, and so does
+the `gotify` title. A URL that came from feed text gets a zero-width space after its `:`, so a client does not
+make it a link; the advisory link stays a normal URL. The other channels get the Markdown.
+
 ## Adding a notifier from the web UI
 Open `/config#notifiers`. The table there lists every type with what it needs; **Add** opens a form for that
 type alone, with its required keys marked, one input for each reference key, and a note for each YAML-only key.
@@ -83,9 +87,14 @@ notifiers:
     key: ${APPRISE_KEY}
 ```
 
+A persistent configuration (the saved URLs behind the key) must tag its URLs with both `critical` and `warning`.
+The request is tagged with the message's severity, and Apprise delivers a tagged request only to URLs that carry
+that tag. An untagged URL receives nothing.
+
 ## discord_webhook
-Posts the bold title and the body to the channel webhook, cut to 1900 characters. The webhook URL is itself the
-credential, so it is a reference.
+Posts the bold title and the body to the channel webhook, cut to 1900 characters, with
+`allowed_mentions: {parse: []}` so that no text pings anyone. The webhook URL is itself the credential, so it is a
+reference.
 
 ```yaml
 notifiers:
@@ -112,7 +121,10 @@ notifiers:
 ```
 
 ## matrix_webhook
-Posts `{msgtype: m.text, text}` with the bold title and the body, cut to 4000 characters.
+Posts `{msgtype: m.text, text}` with the bold title and the body, cut to 4000 characters. A Matrix Hookshot
+generic webhook does not take the type from that `msgtype`: it posts `m.notice` unless a transformation function
+sets another type. Many clients do not announce notices, so set `m.text` in a transformation function if an alert
+has to notify.
 
 ```yaml
 notifiers:
@@ -124,7 +136,8 @@ notifiers:
 ## ntfy
 Publishes UTF-8 JSON to the server root with the `topic` in the document. `url` is the server, `priority` runs
 from 1 to 5 and defaults to 3. `message` sends the body without repeating `title` (falling back to `title` when
-the body is empty). `click` is included only for a public `https://` link that passes the notification URL guard
+the body is empty). Both are sent as plain text. `message` is cut to 3500 characters and 4096 UTF-8 bytes without
+splitting a character, and a cut keeps the advisory link. `click` is included only for a public `https://` link that passes the notification URL guard
 (ASCII host, no userinfo or percent-encoded authority, no control/whitespace/markup characters, not a
 single-label host, an IP literal including shorthand/hex/octal IPv4, or `internal`/`local`/`localhost`/`home.arpa`
 and their subdomains, and not listed in `hidden_source_hosts`).
@@ -161,7 +174,7 @@ notifiers:
 
 ## gotify
 Posts to `<url>/message` with the application `token` sent in the `X-Gotify-Key` header (never in the URL query
-string). `priority` defaults to 5.
+string). `priority` defaults to 5. `title` is sent as plain text and `message` as Markdown.
 
 ```yaml
 notifiers:
@@ -177,7 +190,7 @@ Sends one mail through `smtplib`, setting `Date` and `Message-ID` headers and lo
 delivery errors. `to` takes one address, a comma-separated string, or a YAML list of addresses; empty values and
 CR/LF characters in `from` or `to` are refused. `use_tls: true`, the default,
 upgrades the connection with STARTTLS (port 587 is the default); `implicit_tls: true` is TLS from the first byte,
-for port 465. The server certificate is always validated. `username` and `password` are optional, and a login is
+for port 465. Subject and body are sent as plain text. The server certificate is always validated. `username` and `password` are optional, and a login is
 attempted only when `username` is set. Only `password` is a reference key: `host`, `port` and the TLS flags are
 plain keys, which is why the overlay pins them to the YAML when the YAML owns the password.
 
@@ -195,8 +208,8 @@ notifiers:
 ```
 
 ## log
-Writes each message to the application log at INFO level and delivers nothing, so a shadow run can record what
-would have been sent.
+Writes each message as plain text to the application log at INFO level and delivers nothing, so a shadow run can
+record what would have been sent.
 
 ```yaml
 notifiers:
