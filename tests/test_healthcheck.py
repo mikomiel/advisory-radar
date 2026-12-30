@@ -730,6 +730,61 @@ def test_test_notify_uses_shared_delivery_test_entry(tmp_path, monkeypatch):
     assert sent and sent[0]["title"] == "shared-test-title"
 
 
+@pytest.mark.parametrize(
+    ("apprise_status", "expected_status", "expected_code"),
+    [(204, 0, 1), (200, 200, 0), (503, 503, 1), (None, 0, 1)],
+)
+def test_test_notify_attempts_remaining_notifiers(tmp_path, caplog, apprise_status, expected_status, expected_code):
+    cfg_path = write_config(
+        tmp_path,
+        8080,
+        notifiers=(
+            "notifiers:\n  - id: apprise\n    type: apprise\n    url: ${APPRISE_URL}\n"
+            "    key: ${APPRISE_KEY}\n    password: ${APPRISE_PASSWORD}\n"
+            "  - id: later\n    type: discord_webhook\n    url: ${LATER_URL}\n"
+        ),
+    )
+    env = {
+        "APPRISE_URL": "https://apprise.example.net",
+        "APPRISE_KEY": "fixture-key",
+        "APPRISE_PASSWORD": "fixture-password",
+        "LATER_URL": "https://discord.example.net/hook",
+    }
+    sent = []
+
+    def fake_http(method, url, headers, body):
+        if url.startswith(env["APPRISE_URL"]):
+            sent.append("apprise")
+            if apprise_status is None:
+                raise RuntimeError(f"synthetic transport failure: {env['APPRISE_PASSWORD']}")
+            return apprise_status, {}, b""
+        assert url == env["LATER_URL"]
+        sent.append("later")
+        return 204, {}, b""
+
+    with caplog.at_level(logging.INFO, logger="advisory_radar"):
+        code = cli.main(["--config", str(cfg_path), "test-notify"], env=env, http=fake_http)
+
+    assert code == expected_code
+    assert sent == ["apprise", "later"]
+    assert f"test-notify: apprise={expected_status}, later=204" in caplog.text
+    if apprise_status == 204:
+        assert "notifier apprise raised RuntimeError" in caplog.text
+        assert "HTTP 204" in caplog.text
+    if apprise_status is None:
+        assert "synthetic transport failure: [redacted]" in caplog.text
+    assert not any(value in caplog.text for value in env.values())
+
+
+def test_test_notify_no_notifiers_returns_failure(tmp_path):
+    cfg_path = write_config(tmp_path, 8080)
+
+    def never_send(*args):
+        pytest.fail("empty notifier list must not send")
+
+    assert cli.main(["--config", str(cfg_path), "test-notify"], env={}, http=never_send) == 1
+
+
 _RP, _AT = "ADVISORY_RADAR_ROOT_PATH", "ADVISORY_RADAR_AUTH_TOKEN"
 
 

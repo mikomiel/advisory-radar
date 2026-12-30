@@ -564,7 +564,14 @@ def main(
             return _check(args.config, runtime, environment, clock=clock)
         if args.command == "test-notify":
             entry = notifiers.delivery_test_entry(runtime.cfg.language)
-            statuses = [notifier.send(entry, http) for notifier in runtime.notifiers]
+            statuses = []
+            for notifier in runtime.notifiers:
+                try:
+                    status = notifier.send(entry, http)
+                except Exception as exc:  # report a failed test without skipping later destinations
+                    LOG.error("notifier %s raised %s: %s", notifier.id, type(exc).__name__, exc)
+                    status = 0
+                statuses.append(status)
             LOG.info(
                 "test-notify: %s", ", ".join(f"{n.id}={s}" for n, s in zip(runtime.notifiers, statuses, strict=True))
             )
