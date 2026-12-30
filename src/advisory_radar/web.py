@@ -2788,6 +2788,11 @@ def create_app(
     page = _page_for(prefix)
     RedirectResponse = _redirect_for(prefix)  # noqa: N806
 
+    def _drop_legacy_cookie(resp) -> None:
+        if prefix:
+            sec = not _insecure_cookies(env)
+            resp.delete_cookie("advisory_radar_session", path="/", httponly=True, samesite="lax", secure=sec)
+
     bare_config = not isinstance(runtime, Runtime)
     if bare_config:
         # The environment is kept: a bare Config's document is already expanded, but a form value the operator
@@ -3058,6 +3063,7 @@ def create_app(
                 secure=not _insecure_cookies(env),
                 path=prefix or "/",
             )
+            _drop_legacy_cookie(response)
             return response
         throttle.failed(peer)
         return page(
@@ -3080,6 +3086,7 @@ def create_app(
             secure=not _insecure_cookies(env),
             path=prefix or "/",
         )
+        _drop_legacy_cookie(response)
         return response
 
     @app.get("/", response_class=HTMLResponse)

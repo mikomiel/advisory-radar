@@ -2833,9 +2833,10 @@ def test_dashboard_single_pass_counts_match_inbox_filters(tmp_path):
     assert pending_n == 3 and today_n == 1
 
 
-_UNPREFIXED_RE = re.compile(r"\s(?:href|action|formaction)=['\"]/(?!/)(?!radar(?:/|['\"?#]))")
-_BLOCK_RE = re.compile(r"<(style|code|pre)\b[^>]*>.*?</\1>", re.I | re.S)
-_ATTR_RE = re.compile(r"""(?:href|action|formaction)=['"]/""")
+_U_RE = re.compile(r"\s(?:href|action|formaction)=['\"]/(?!/)(?!radar(?:/|['\"?#]))")
+_B_RE = re.compile(r"<(style|code|pre)\b[^>]*>.*?</\1>", re.I | re.S)
+_A_RE = re.compile(r"""(?:href|action|formaction)=['"]/""")
+_RP, _RC = "ADVISORY_RADAR_ROOT_PATH", r"Path=/(?:;|$)"
 
 
 def _root_path_app(tmp_path: Path, env: dict[str, str]):
@@ -2853,19 +2854,22 @@ def _root_path_app(tmp_path: Path, env: dict[str, str]):
     return create_app(rt, full, clock=lambda: float(now))
 
 
-def test_root_path_unset_preserves_html_byte_for_byte(tmp_path):
+def _hc(resp, pat, gone):
+    return any(re.search(pat, h) and (("Max-Age=0" in h) == gone) for h in resp.headers.get_list("set-cookie"))
+
+
+def test_root_path_unset_html(tmp_path):
     from advisory_radar.web import _prefix_html
 
     assert _prefix_html("<a href='/alerts'>A</a>", "") == "<a href='/alerts'>A</a>"
-    envs = ({}, {"ADVISORY_RADAR_ROOT_PATH": ""}, {"ADVISORY_RADAR_ROOT_PATH": "/"})
-    cs = [TestClient(_root_path_app(tmp_path / f"p{i}", e)) for i, e in enumerate(envs)]
+    cs = [TestClient(_root_path_app(tmp_path / f"p{i}", e)) for i, e in enumerate(({}, {_RP: ""}, {_RP: "/"}))]
     assert cs[0].get("/login").text == cs[1].get("/login").text == cs[2].get("/login").text
-    cs[0].post("/login", data={"token": TOKEN}, follow_redirects=False)
+    assert len(cs[0].post("/login", data={"token": TOKEN}, follow_redirects=False).headers.get_list("set-cookie")) == 1
     assert "<code>/webhooks/&lt;id&gt;</code>" in cs[0].get("/config?add_source=webhook").text
 
 
 @pytest.mark.parametrize("raw_prefix", ["/radar", "/radar/"])
-def test_root_path_prefixes_ui_redirects_cookies_and_keeps_probes_open(tmp_path, raw_prefix):
+def test_root_path_ui_cookies_probes(tmp_path, raw_prefix):
     import asyncio
 
     import httpx
@@ -2873,24 +2877,25 @@ def test_root_path_prefixes_ui_redirects_cookies_and_keeps_probes_open(tmp_path,
     from advisory_radar.config import _RESERVED_ROOT_SEGMENTS
     from advisory_radar.web import _advisory_token
 
-    app = _root_path_app(tmp_path, {"ADVISORY_RADAR_ROOT_PATH": raw_prefix})
+    app = _root_path_app(tmp_path, {_RP: raw_prefix})
     served = {r.path.split("/", 2)[1] for r in app.routes if getattr(r, "path", "").startswith("/") and len(r.path) > 1}
     assert served <= _RESERVED_ROOT_SEGMENTS
-    c = TestClient(app, root_path="/radar")
-    r = c.get("/", follow_redirects=False)
+    c, nr = TestClient(app, root_path="/radar"), {"follow_redirects": False}
+    r = c.get("/", **nr)
     assert r.status_code == 303 and r.headers["location"] == "/radar/login"
     html = c.get("/login").text
-    assert 'action="/radar/login"' in html and "href='/radar/'" in html and not _UNPREFIXED_RE.search(html)
-    r = c.post("/login", data={"token": TOKEN}, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/radar/" and "Path=/radar" in r.headers["set-cookie"]
+    assert 'action="/radar/login"' in html and "href='/radar/'" in html and not _U_RE.search(html)
+    r = c.post("/login", data={"token": TOKEN}, **nr)
+    assert r.status_code == 303 and r.headers["location"] == "/radar/"
+    assert _hc(r, r"Path=/radar", False) and _hc(r, _RC, True)
     tok = _advisory_token("CVE-2026-001")
-    assert c.get("/alerts", follow_redirects=False).status_code == 303
+    assert c.get("/alerts", **nr).status_code == 303
     csrf = ""
     pages = f"/ /inbox /alerts /advisories/{tok} /config /sources /watchlist /inventory /parked /runs /thresholds"
     for route in pages.split():
-        b = c.get(f"/radar{route}", follow_redirects=False)
-        assert b.status_code == 200 and not _UNPREFIXED_RE.search(b.text), route
-        assert all(not _ATTR_RE.search(m.group(0)) for m in _BLOCK_RE.finditer(b.text)), route
+        b = c.get(f"/radar{route}", **nr)
+        assert b.status_code == 200 and not _U_RE.search(b.text), route
+        assert all(not _A_RE.search(m.group(0)) for m in _B_RE.finditer(b.text)), route
         if route == "/alerts":
             assert f"href='/radar/advisories/{tok}'" in b.text and "href='/radar/alerts?" in b.text
         if route == "/config":
@@ -2899,9 +2904,15 @@ def test_root_path_prefixes_ui_redirects_cookies_and_keeps_probes_open(tmp_path,
     assert "<code>/radar/webhooks/&lt;id&gt;</code>" in c.get("/radar/config?add_source=webhook").text
     probe = c.post("/radar/config/sources/probe", data={"csrf": csrf, "id": "wh"}).text
     assert "<code>/radar/webhooks/wh</code>" in probe
-    out = c.post("/radar/logout", data={"csrf": csrf}, follow_redirects=False)
+    out = c.post("/radar/logout", data={"csrf": csrf}, **nr)
     assert out.status_code == 303 and out.headers["location"] == "/radar/login"
-    assert "Path=/radar" in out.headers["set-cookie"] and "Max-Age=0" in out.headers["set-cookie"]
+    assert _hc(out, r"Path=/radar", True) and _hc(out, _RC, True)
+    up = TestClient(_root_path_app(tmp_path / "leg", {}))
+    up.post("/login", data={"token": TOKEN}, **nr)
+    pc = TestClient(app, root_path="/radar", cookies=up.cookies)
+    uc = CSRF_RE.search(pc.get("/radar/config").text).group(1)
+    assert pc.post("/radar/logout", data={"csrf": uc}, **nr).status_code == 303
+    assert pc.get("/radar/", **nr).status_code == 303
 
     async def probes():
         t = httpx.ASGITransport(app=app, root_path="/radar")
@@ -2913,10 +2924,10 @@ def test_root_path_prefixes_ui_redirects_cookies_and_keeps_probes_open(tmp_path,
     assert all(TestClient(app).get(p).status_code == 200 for p in ("/healthz", "/readyz", "/metrics"))
 
 
-def test_root_path_state_unavailable_json_and_retry_after(tmp_path, monkeypatch):
+def test_root_path_outage_503(tmp_path, monkeypatch):
     from advisory_radar.storage import JsonStore, StoreUnavailable
 
-    env = {"ADVISORY_RADAR_ROOT_PATH": "/ops/radar", "ADVISORY_RADAR_WEBHOOK_SECRET": WEBHOOK_SECRET}
+    env = {_RP: "/ops/radar", "ADVISORY_RADAR_WEBHOOK_SECRET": WEBHOOK_SECRET}
     c = TestClient(_root_path_app(tmp_path, env), root_path="/ops/radar")
     ck = c.post("/login", data={"token": TOKEN}, follow_redirects=False).cookies["advisory_radar_session"]
     monkeypatch.setattr(JsonStore, "load", lambda _s: (_ for _ in ()).throw(StoreUnavailable("down")))
