@@ -1,6 +1,7 @@
 {
   "schema": "security-watchlist.v1",
   "debian_source_packages": [
+    "apache2",
     "ca-certificates",
     "composer",
     "curl",
@@ -32,13 +33,13 @@
       "domains": ["helpx.adobe.com"]
     },
     {
-      "id": "php",
+      "id": "php-core",
       "aliases": ["php-fpm", "php 8"],
       "domains": ["php.net"]
     },
     {
-      "id": "composer",
-      "aliases": ["getcomposer"],
+      "id": "composer-tool",
+      "aliases": ["composer/composer", "getcomposer"],
       "domains": ["getcomposer.org"]
     },
     {
@@ -73,7 +74,7 @@
     },
     {
       "id": "linux-edge",
-      "aliases": ["linux kernel", "openssl", "openssh", "curl"],
+      "aliases": ["linux kernel", "openssl", "openssh"],
       "domains": ["debian.org", "openssl.org", "openssh.com"]
     }
   ]

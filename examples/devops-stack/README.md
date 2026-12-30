@@ -39,6 +39,8 @@ Starter configuration for teams operating Linux hosts, OpenSSH, OpenSSL, systemd
    - Restart with `docker compose up -d` and rerun `docker compose exec advisory-radar advisory-radar check`.
 
 Notes:
+- Sources: Debian DSA (including `apache2` and the `linux` kernel package), nginx news, GitLab patch releases, the official Kubernetes CVE feed and Red Hat CSAF.
+- No dedicated source: `terraform`, `traefik`, `forgejo`. Terraform, Traefik, Forgejo and Gitea have no usable security feed, so this preset covers them only when another source's advisory names them (for `traefik` also a Debian DSA for a listed package).
 - `redhat-csaf` is high-volume; keep `poll_interval: 15m` if you keep it, or remove it if you only run Debian/Ubuntu.
 - `watchlist.json` scopes Debian DSA advisories to explicit packages (no `"*"` wildcard). Add or remove entries on `/watchlist`.
 - `quiet_hours: 22:00-07:00` holds warnings only; critical advisories are never held.

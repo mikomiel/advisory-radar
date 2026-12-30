@@ -11,13 +11,17 @@ operator turns it on.
 """
 
 import re
+from fnmatch import fnmatchcase
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from advisory_radar import core
 from advisory_radar.config import config_from_document, load_config, load_document
+from advisory_radar.feeds import parse_rss
 from advisory_radar.runtime import Runtime
 from advisory_radar.watchlist import load_policy
 from advisory_radar.web import create_app
@@ -133,7 +137,7 @@ def test_preset_single_notifier_without_routes(preset, notifier_id):
 
 @pytest.mark.parametrize(("preset", "expected_products"), [("magento-agency", 11), ("devops-stack", 13)])
 def test_preset_watchlist_installed_before_first_pass_scopes_queue(preset, expected_products, tmp_path, capsys):
-    from advisory_radar import cli, core, pipeline
+    from advisory_radar import cli, pipeline
     from advisory_radar import state as state_mod
 
     cfg_path = EXAMPLES / preset / "config.yml"
@@ -191,3 +195,90 @@ def test_preset_watchlist_installed_before_first_pass_scopes_queue(preset, expec
     queued_ids = [cve for entry in saved["pending"] for cve in entry.get("cves", ())]
     assert "CVE-2026-99991" not in queued_ids
     assert "CVE-2026-99992" in queued_ids
+
+
+#: Debian source packages whose name is neither the product id nor one of its aliases.
+PRODUCT_PACKAGES = {
+    "composer-tool": "composer",
+    "docker-engine": "docker.io",
+    "linux-edge": "linux",
+    "linux-kernel": "linux",
+}
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+def test_every_preset_product_has_a_source_or_package_rule_or_is_noted(preset):
+    cfg_path = EXAMPLES / preset / "config.yml"
+    cfg = load_config(cfg_path, _dummy_env(cfg_path))
+    policy = load_policy(EXAMPLES / preset / "watchlist.json")
+    readme = (EXAMPLES / preset / "README.md").read_text(encoding="utf-8")
+    note = next(line for line in readme.splitlines() if line.startswith("- No dedicated source:"))
+    noted = set(re.findall(r"`([a-z0-9-]+)`", note))
+    hosts = [urlsplit(source["url"]).hostname for source in cfg.sources]
+
+    for product in policy.products:
+        names = (product.id, *product.aliases, PRODUCT_PACKAGES.get(product.id, ""))
+        packaged = any(fnmatchcase(name, pattern) for name in names for pattern in policy.debian_source_packages)
+        sourced = any(host == domain or host.endswith("." + domain) for host in hosts for domain in product.domains)
+        built_in = cfg.adobe_commerce and product.id in ("magento", "adobe-commerce")
+        assert packaged or sourced or built_in or product.id in noted, f"{preset}: nothing can match {product.id}"
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+def test_preset_watches_apache2(preset):
+    policy = load_policy(EXAMPLES / preset / "watchlist.json")
+    item = core.Item("g", "DSA-9999-1 apache2 - security update", "https://lists.debian.org/x", "", None, ())
+    assert core.filter_reason(item, policy) == ""
+
+
+@pytest.mark.parametrize(
+    ("preset", "source_id", "feed_title", "title", "link", "product"),
+    [
+        (
+            "devops-stack",
+            "gitlab-patch-releases",
+            "GitLab Patch Releases",
+            "GitLab Patch Release: 99.0.1",
+            "https://docs.gitlab.com/releases/patches/patch-release-gitlab-99-0-1-released/",
+            "gitlab",
+        ),
+        (
+            "devops-stack",
+            "kubernetes-cve",
+            "Kubernetes Vulnerability Announcements - CVE Feed",
+            "CVE-2099-0001: synthetic issue",
+            "https://github.example.com/kubernetes/issues/1",
+            "kubernetes",
+        ),
+    ],
+)
+def test_preset_feed_items_match_their_product(preset, source_id, feed_title, title, link, product):
+    cfg_path = EXAMPLES / preset / "config.yml"
+    cfg = load_config(cfg_path, _dummy_env(cfg_path))
+    assert [source["type"] for source in cfg.sources if source["id"] == source_id] == ["rss"]
+    body = (
+        f'<rss version="2.0"><channel><title>{feed_title}</title><item><title>{title}</title>'
+        f"<link>{link}</link><guid>g</guid></item></channel></rss>"
+    ).encode()
+    [item] = core._items(parse_rss(body))
+    assert product in core.matched_products(item, load_policy(EXAMPLES / preset / "watchlist.json"))
+
+
+@pytest.mark.parametrize(
+    ("preset", "text", "expected"),
+    [
+        ("devops-stack", "Red Hat Enterprise Linux security update", ()),
+        ("devops-stack", "Linux kernel privilege escalation", ("linux-kernel",)),
+        ("devops-stack", "Flaw in a docker image of another tool", ()),
+        ("devops-stack", "Docker Desktop escape", ("docker-engine",)),
+        ("devops-stack", "runc container breakout", ("docker-engine",)),
+        ("magento-agency", "Flaw in a PHP library and the email composer of a CMS", ()),
+        ("magento-agency", "curl plugin of another product", ()),
+        ("magento-agency", "composer/composer command injection", ("composer-tool",)),
+        ("magento-agency", "PHP 8.4 parser flaw", ("php-core",)),
+    ],
+)
+def test_preset_aliases_are_narrow(preset, text, expected):
+    policy = load_policy(EXAMPLES / preset / "watchlist.json")
+    item = core.Item("g", text, "https://vendor.example.com/a", "", None, ())
+    assert core.matched_products(item, policy) == expected

@@ -39,6 +39,8 @@ Starter configuration for agencies running Magento Open Source or Adobe Commerce
    - Restart with `docker compose up -d` and rerun `docker compose exec advisory-radar advisory-radar check`.
 
 Notes:
+- `php-releases` items link to their php.net release page, and the CVEs are read from the php.net ChangeLog. Debian DSA rules cover `apache2`.
+- No dedicated source: `opensearch`. It is covered only when another source's advisory names it.
 - `adobe_commerce: true` enables built-in Adobe Commerce bulletins (`source: adobe-commerce`, `products: [magento, adobe-commerce]`).
 - `watchlist.json` scopes Debian DSA advisories to explicit packages (no `"*"` wildcard). Add or remove entries on `/watchlist`.
 - `quiet_hours: 22:00-07:00` holds warnings only; critical advisories are never held.
