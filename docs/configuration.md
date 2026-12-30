@@ -53,8 +53,8 @@ scheme scans the whole URL.
 
 Typed options accept environment-expanded strings without echoing invalid values in `ConfigError`:
 
-- **Booleans** (`sources[].enabled`, `notifiers[].enabled`, `routes[].match.kev`, `digest`,
-  `adobe_commerce`, `allow_private_sources`): real booleans or the documented spellings
+- **Booleans** (`sources[].enabled`, `sources[].follow_next_url`, `notifiers[].enabled`, `routes[].match.kev`,
+  `digest`, `adobe_commerce`, `allow_private_sources`): real booleans or the documented spellings
   `true`/`yes`/`on`/`1` and `false`/`no`/`off`/`0`/empty. Disabled entries (including
   `enabled: "${ENABLE_FEED:-false}"`) still skip expanding their other `${...}` references.
 - **Integers** (`web.port` in `1..65535`, `inventory.max_age_days` in `1..3650`): real integers

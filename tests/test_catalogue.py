@@ -109,6 +109,24 @@ def test_json_feed_pagination_option_is_validated_and_built(tmp_path):
         load_config(path, {})
 
 
+def test_lenient_load_treats_an_unresolved_follow_next_url_as_false(tmp_path):
+    path = config_file(
+        tmp_path,
+        [
+            {
+                "id": "vendor",
+                "type": "rss",
+                "url": "https://feeds.example.net/feed.json",
+                "follow_next_url": "${FOLLOW_NEXT}",
+            }
+        ],
+    )
+    assert load_config(path, {}, lenient=True).sources[0]["follow_next_url"] is False
+    assert load_config(path, {"FOLLOW_NEXT": "true"}, lenient=True).sources[0]["follow_next_url"] is True
+    with pytest.raises(config.ConfigError, match="FOLLOW_NEXT"):
+        load_config(path, {})
+
+
 def test_sources_list_needs_neither_config_nor_secrets(tmp_path, capsys):
     code = cli.main(["sources", "list"], env={})
     assert code == 0
