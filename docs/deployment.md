@@ -179,6 +179,15 @@ them, the `healthcheck` command and
 a `/data` owned by UID 10001. Releases up to 0.3.1 have neither, so run a later release or
 build this checkout (`docker build -t ghcr.io/mikomiel/advisory-radar:latest .`).
 
+**Check for updates.** `advisory-radar --version` prints the running version. `advisory-radar
+check-update` asks GitHub Releases for the newest stable release and prints whether an update is
+available (`--json` emits one deterministic JSON line for an update agent or script). It reads no
+configuration, secret or state, changes nothing, and is opt-in: neither startup nor a pass calls it.
+Run it in the running container, for example
+`docker compose exec advisory-radar advisory-radar check-update` or
+`podman exec advisory-radar advisory-radar check-update`. Exit `0` means the check completed (even
+when an update is available); exit `1` means the check itself failed; exit `2` is a usage error.
+
 **Pin a release.** With `latest`, any pull can change the application, so pin the tag you
 have read the notes for ([CHANGELOG.md](../CHANGELOG.md)). In Compose set
 `ADVISORY_RADAR_TAG=X.Y.Z` in `.env`; in the quadlet set
