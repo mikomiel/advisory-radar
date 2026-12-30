@@ -135,7 +135,7 @@ def test_preset_single_notifier_without_routes(preset, notifier_id):
     assert not enabled_cfg.default_notifiers
 
 
-@pytest.mark.parametrize(("preset", "expected_products"), [("magento-agency", 11), ("devops-stack", 13)])
+@pytest.mark.parametrize(("preset", "expected_products"), [("magento-agency", 12), ("devops-stack", 14)])
 def test_preset_watchlist_installed_before_first_pass_scopes_queue(preset, expected_products, tmp_path, capsys):
     from advisory_radar import cli, pipeline
     from advisory_radar import state as state_mod
@@ -199,6 +199,7 @@ def test_preset_watchlist_installed_before_first_pass_scopes_queue(preset, expec
 
 #: Debian source packages whose name is neither the product id nor one of its aliases.
 PRODUCT_PACKAGES = {
+    "apache-httpd": "apache2",
     "composer-tool": "composer",
     "docker-engine": "docker.io",
     "linux-edge": "linux",
