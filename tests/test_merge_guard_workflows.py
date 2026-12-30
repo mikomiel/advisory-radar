@@ -59,13 +59,18 @@ def test_the_legacy_automation_is_removed():
     for path in (GITHUB / "workflows").glob("*.yml"):
         assert "MERGE_GUARD_ACTIVE" not in path.read_text(), path.name
     for name, job_id in MERGE_GUARD.items():
-        assert "if" not in workflow(name)["jobs"][job_id], name
+        if job_id == "merge":
+            assert workflow(name)["jobs"][job_id]["if"] == (
+                "github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule'"
+            ), name
+        else:
+            assert "if" not in workflow(name)["jobs"][job_id], name
 
 
 @pytest.mark.parametrize(
     ("name", "job_id", "mode", "sources", "permissions", "cron"),
     [
-        ("merge-guard-review.yml", "gate", "review", ["ci", "e2e", "review relay"], REVIEW, "*/5 * * * *"),
+        ("merge-guard-review.yml", "gate", "review", ["ci", "e2e", "review relay"], REVIEW, "7 * * * *"),
         ("merge-guard-merge.yml", "merge", "merge", ["merge-guard review"], MERGE, "17,47 * * * *"),
     ],
 )
@@ -79,7 +84,9 @@ def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(name, job_
     assert document["concurrency"]["cancel-in-progress"] is False
     assert set(document["jobs"]) == {job_id} | ({"release"} if mode == "merge" else set())
     job = document["jobs"][job_id]
-    assert set(job) == {"runs-on", "timeout-minutes", "steps"} | ({"outputs"} if mode == "merge" else set())
+    assert set(job) == {"runs-on", "timeout-minutes", "steps"} | (
+        {"if", "outputs"} if mode == "merge" else set()
+    )
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["timeout-minutes"] <= 10
     checkout, execute = job["steps"]
