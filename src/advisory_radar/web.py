@@ -5331,11 +5331,17 @@ def create_app(
                 missing = missing if updated["enabled"] else []
                 if missing:
                     return refuse_notifier(request, form, f"{identifier} ({spec.kind}) needs {', '.join(missing)}.")
-                if spec.kind == "ntfy":
+                # Judge what the loader will see: the merge carries a YAML credential dropped above back in.
+                merged = {**{key: entry[key] for key in spec.secret_keys if key in entry}, **updated}
+                credentials = ("token", "username", "password")
+                # The loader does not build a disabled entry, so one this save leaves as it was is not judged.
+                if spec.kind == "ntfy" and (
+                    updated["enabled"] or any(merged.get(key) != entry.get(key) for key in credentials)
+                ):
                     has_token, has_username, has_password = (
-                        updated.get(key) is not None
-                        and (bool(updated[key].strip()) if isinstance(updated[key], str) else True)
-                        for key in ("token", "username", "password")
+                        merged.get(key) is not None
+                        and (bool(merged[key].strip()) if isinstance(merged[key], str) else True)
+                        for key in credentials
                     )
                     if has_token and (has_username or has_password):
                         return refuse_notifier(
@@ -5381,16 +5387,35 @@ def create_app(
         configured = base.get("routes")
         rows = max(ROUTE_FORM_ROWS, len(configured)) if isinstance(configured, list) else ROUTE_FORM_ROWS
         routes = []
+        drawn = []  # every row in its place, so that a refused form keeps each row beside its stored rule
+        secrets = secret_values(runtime.cfg)
+        unshowable = ""
         for index in range(1, rows + 1):
             prefix = f"route:{index}"
             match = {}
+            stored = configured[index - 1] if isinstance(configured, list) and index <= len(configured) else None
+            stored = stored.get("match") if isinstance(stored, dict) else None
+            stored = stored if isinstance(stored, dict) else {}
+            # The inputs show redacted text: an untouched one keeps the stored value, any other use is refused.
+            for key in ("source", "product", "ids", "min_cvss", "epss_gte"):
+                value = first(form, f"{prefix}:{key}").strip()
+                written = str(stored.get(key, ""))
+                shown = pipeline.redact(written, secrets)
+                if shown != written and value == shown.strip():
+                    match[key] = stored[key]
+                elif "[redacted]" in value and value != written:
+                    unshowable = unshowable or (
+                        f"routes[{index}]: match.{key} holds [redacted], the text shown in place of a secret; "
+                        "type the real value or reload the page"
+                    )
+                    match[key] = value
             for key in ("source", "tag", "product", "ids"):
                 value = first(form, f"{prefix}:{key}").strip()
                 if value:
-                    match[key] = value
+                    match.setdefault(key, value)
             for key in ("min_cvss", "epss_gte"):
                 value = first(form, f"{prefix}:{key}").strip()
-                if not value:
+                if not value or key in match:
                     continue
                 try:
                     match[key] = float(value)
@@ -5410,9 +5435,9 @@ def create_app(
             if inv:
                 match["inventory"] = inv
             selected = [value for value in form.get(f"{prefix}:notifiers", []) if value]
-            if not match and not selected:
-                continue  # an entirely empty row is not a rule
-            routes.append({"match": match, "notifiers": selected})
+            drawn.append({"match": match, "notifiers": selected})
+            if match or selected:  # an entirely empty row is not a rule
+                routes.append(drawn[-1])
         default = [value for value in form.get("default", []) if value]
         if default and not routes:
             return page(
@@ -5433,13 +5458,15 @@ def create_app(
         else:
             overlay.pop("routes", None)
             overlay.pop("default", None)
-        return commit_overlay(
-            request,
-            overlay,
-            refuse=lambda m: render_config(
-                request, draft_section="routes", draft_routes=(routes, default), problem=m, status_code=400
-            ),
-        )
+
+        def refuse(message: str) -> HTMLResponse:
+            return render_config(
+                request, draft_section="routes", draft_routes=(drawn, default), problem=message, status_code=400
+            )
+
+        if unshowable:
+            return refuse(unshowable)
+        return commit_overlay(request, overlay, refuse=refuse)
 
     @app.post("/reload", dependencies=[Depends(require_csrf)])
     def reload_configuration(request: Request):

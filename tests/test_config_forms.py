@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from advisory_radar import core, messages
 from advisory_radar.catalogue import NOTIFIER_SPECS, SOURCE_SPECS
 from advisory_radar.runtime import Runtime
+from advisory_radar.settings import save_settings
 from advisory_radar.state import state_lock
 from advisory_radar.web import create_app
 
@@ -1393,3 +1394,116 @@ def test_url_secret_names_fails_closed_for_authority_delimiters_in_defaults(url,
     from advisory_radar.config import _url_secret_names
 
     assert _url_secret_names(url) == expected
+
+
+# --- the ntfy credential check judges the entry the loader sees (#285) ---------------------------------
+
+NTFY = "sources: []\nnotifiers:\n  - id: ops\n    type: ntfy\n    url: ${OPS_HOOK}\n    topic: advisories\n"
+
+
+@pytest.mark.parametrize(
+    ("yaml_keys", "fields"),
+    [
+        ("    token: ${NEW_TOKEN}\n", {}),
+        ("    token: literal-token\n", {}),
+        ("    username: radar\n    password: ${NEW_PASSWORD}\n", {"field:ops:username": "radar"}),
+        ("    username: radar\n    password: literal-password\n", {"field:ops:username": "radar"}),
+        ("    username: radar\n    password: ${UNSET:-literal-password}\n", {"field:ops:username": "radar"}),
+    ],
+)
+def test_ntfy_row_saves_another_field_beside_yaml_owned_credentials(tmp_path, yaml_keys, fields):
+    page = Page(tmp_path, body=NTFY + yaml_keys + REFERENCES)
+    before = page.runtime.notifiers[0]._authorization
+    response = page.post("/config/notifiers", **{"enabled:ops": "1", "field:ops:topic": "alerts", **fields})
+    assert response.status_code == 303, response.text
+    assert page.runtime.notifiers[0].topic == "alerts"
+    assert page.runtime.notifiers[0]._authorization == before and before
+    assert "literal-" not in page.overlay_file.read_text()
+    assert "literal-" not in page.get().text
+
+
+def test_ntfy_row_keeps_an_overlay_owned_reference(tmp_path):
+    page = Page(tmp_path, body=NTFY + REFERENCES)
+    entry = {"id": "ops", "type": "ntfy", "url": "${OPS_HOOK}", "topic": "a", "token": "${NEW_TOKEN}"}
+    save_settings(page.overlay_file, {"notifiers": [entry]}, now=NOW)
+    page.runtime.reload(blocking=True)
+    response = page.post("/config/notifiers", **{"enabled:ops": "1", "field:ops:topic": "alerts"})
+    assert response.status_code == 303, response.text
+    assert page.overlay()["notifiers"][0]["token"] == "${NEW_TOKEN}"
+
+
+def test_ntfy_row_beside_a_literal_yaml_token_refuses_a_username_as_the_loader_would(tmp_path):
+    page = Page(tmp_path, body=NTFY + "    token: literal-token\n" + REFERENCES)
+    fields = {"enabled:ops": "1", "field:ops:topic": "alerts", "field:ops:username": "radar"}
+    response = page.post("/config/notifiers", **fields)
+    assert response.status_code == 400
+    assert "ops (ntfy): configure either token or username/password, not both." in response.text
+    assert "literal-token" not in response.text and not page.overlay_file.exists()
+
+
+def test_an_untouched_disabled_ntfy_row_does_not_block_the_form(tmp_path):
+    body = NTFY + "    enabled: false\n    username: radar\n" + REFERENCES
+    page = Page(tmp_path, body=body)
+    response = page.post("/config/notifiers", **{"field:ops:topic": "alerts", "field:ops:username": "radar"})
+    assert response.status_code == 303, response.text
+
+
+# --- the routes form never saves its redacted display text (#285) ---------------------------------------
+
+
+def _routed(key: str, value: str) -> str:
+    return CONFIG + f"routes:\n  - match: {{{key}: {value}}}\n    notifiers: [ops]\n"
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "secret"),
+    [
+        ("source", "HOOK-KEY-VALUE", "HOOK-KEY-VALUE"),
+        ("product", "x-HOOK-KEY-VALUE", "HOOK-KEY-VALUE"),
+        ("ids", "HOOK-KEY-VALUE*", "HOOK-KEY-VALUE"),
+        ("min_cvss", "7.125", "7.125"),
+        ("epss_gte", "0.4375", "0.4375"),
+    ],
+)
+def test_saving_a_redacted_route_field_keeps_the_stored_value(tmp_path, key, value, secret):
+    page = Page(tmp_path, body=_routed(key, value), extra_env={"HOOK_KEY": secret})
+    before = page.runtime.cfg.routes
+    text = page.get().text
+    assert secret not in text
+    shown = html.unescape(re.search(rf"name='route:1:{key}'[^>]*? value='([^']*)'", text).group(1))
+    assert "[redacted]" in shown
+    response = page.post("/config/routes", **{f"route:1:{key}": shown, "route:1:notifiers": "ops"})
+    assert response.status_code == 303, response.text
+    assert page.runtime.cfg.routes == before
+    assert "[redacted]" not in page.overlay_file.read_text()
+    assert secret not in page.get().text
+
+
+@pytest.mark.parametrize(("row", "typed"), [(1, "[redacted]-edited"), (2, "[redacted]")])
+def test_display_text_that_matches_no_stored_route_value_is_refused(tmp_path, row, typed):
+    page = Page(tmp_path, body=_routed("source", "HOOK-KEY-VALUE"))
+    response = page.post("/config/routes", **{f"route:{row}:source": typed, f"route:{row}:notifiers": "ops"})
+    assert response.status_code == 400
+    assert f"routes[{row}]: match.source holds [redacted]" in response.text
+    assert "HOOK-KEY-VALUE" not in response.text and not page.overlay_file.exists()
+
+
+def test_a_refused_routes_form_keeps_each_row_beside_its_stored_rule(tmp_path):
+    second = "  - match: {source: SMTP-PASSWORD-VALUE}\n    notifiers: [mail]\n"
+    page = Page(tmp_path, body=_routed("source", "HOOK-KEY-VALUE") + second)
+    typed = {"route:2:source": "[redacted]", "route:2:min_cvss": "abc", "route:2:notifiers": "mail"}
+    refused = page.post("/config/routes", **typed)  # row 1 is cleared
+    assert refused.status_code == 400
+    sources = re.findall(r"name='route:(\d+):source'[^>]*? value='([^']+)'", refused.text)
+    assert sources == [("2", "[redacted]")]
+    response = page.post("/config/routes", **{**typed, "route:2:min_cvss": "9"})
+    assert response.status_code == 303, response.text
+    rule = {"match": {"source": "SMTP-PASSWORD-VALUE", "min_cvss": 9.0}, "notifiers": ["mail"]}
+    assert page.overlay()["routes"] == [rule]
+
+
+def test_a_redacted_route_field_can_be_replaced(tmp_path):
+    page = Page(tmp_path, body=_routed("source", "HOOK-KEY-VALUE"))
+    response = page.post("/config/routes", **{"route:1:source": "nodejs", "route:1:notifiers": "ops"})
+    assert response.status_code == 303, response.text
+    assert page.overlay()["routes"][0]["match"] == {"source": "nodejs"}
