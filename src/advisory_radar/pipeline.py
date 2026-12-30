@@ -16,7 +16,7 @@ from .http import Http, RedactFilter, log_safe, urllib_http
 from .kev import load_kev
 from .notifiers import build_notifier
 from .plugins import Source, SourceWindow
-from .sources import build_source
+from .sources import KevReading, KevSource, build_source
 from .state import LockBusy, SourceError
 from .storage import Store, StoreUnavailable
 
@@ -105,7 +105,7 @@ def _adobe_turn(
 
 
 #: Top-level state maps owned per source id by ``source.commit(state)`` (feed validators and poll cursors).
-_SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf")
+_SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf", "kev")
 
 
 def _drop_removed_sources(
@@ -154,7 +154,7 @@ def _fetch_due(record: object, now: int, interval: int) -> bool:
     window. A successful attempt becomes due once its age reaches the interval.
     """
     health = record if isinstance(record, dict) else {}
-    if health.get("ok") is not True:
+    if health.get("ok") is not True or health.get("off"):
         return True
     at = health.get("at")
     if not isinstance(at, int) or isinstance(at, bool):
@@ -168,7 +168,15 @@ def _epoch(value: object) -> int:
 
 
 def _record_health(
-    state: dict, source_id: str, now: int, *, ok: bool, items: int = 0, error: str = "", answered: bool = False
+    state: dict,
+    source_id: str,
+    now: int,
+    *,
+    ok: bool,
+    items: int = 0,
+    error: str = "",
+    answered: bool = False,
+    off: str = "",
 ) -> None:
     """Record this window's outcome for one source; the last success survives a later failure.
 
@@ -178,18 +186,22 @@ def _record_health(
     so is a window with problems (``answered``), which is red and so never sets ``ok_at``; a fetch that raised is
     neither. ``_last_success`` falls back to it for a source that has answered but never cleanly.
     The error text is the message a human needs, and the caller redacts it before it is stored.
+    ``off`` is why the configuration leaves the source nothing to do: no fault, but no answer either, so it sets
+    neither ``ok_at`` nor ``first_at``, and the reason is shown where an error would be.
     """
     health = state.setdefault("source_health", {})
     previous = health.get(source_id)
     previous = previous if isinstance(previous, dict) else {}
-    ok_at = now if ok else previous.get("ok_at", 0)
+    succeeded = ok and not off
+    ok_at = now if succeeded else previous.get("ok_at", 0)
     health[source_id] = {
         "at": now,
         "ok": ok,
         "ok_at": ok_at if isinstance(ok_at, int) and not isinstance(ok_at, bool) else 0,
-        "first_at": _epoch(previous.get("first_at")) or (now if ok or answered else 0),
+        "first_at": _epoch(previous.get("first_at")) or (now if succeeded or answered else 0),
         "items": items,
-        "error": error,
+        "error": off or error,
+        **({"off": True} if off else {}),
     }
 
 
@@ -233,6 +245,45 @@ def _namespaced(item: core.Item, source_id: str) -> core.Item:
     dropped silently.
     """
     return replace(item, guid=f"{source_id}:{item.guid}")
+
+
+def _adobe_follows(state: dict) -> frozenset[str]:
+    """The CVEs for which the Adobe Commerce pass still owes a message when one enters KEV.
+
+    It writes one follow-up per bulletin: only while the bulletin is in Adobe's list and is on record as not exploited.
+    """
+    adobe = state.get("adobe")
+    adobe = adobe if isinstance(adobe, dict) else {}
+    seen, window = adobe.get("seen"), adobe.get("window")
+    if not isinstance(seen, dict) or not isinstance(window, list):
+        return frozenset()
+    return frozenset(
+        cve
+        for apsb in window
+        if isinstance(record := seen.get(apsb), dict) and record.get("exploited") is False
+        for cve in record.get("cves") or ()
+    )
+
+
+def fetch_once(cfg: Config, source: Source, http: Http, now: int) -> SourceWindow:
+    """One read of a source outside a pass, for ``sources test`` and the probe: empty state, nothing written."""
+    if isinstance(source, KevSource):
+        policy = watchlist.load_policy(watchlist.active_path(cfg.watchlist_path, cfg.state_path))
+        today = now // core.DAY
+        source.reading = KevReading(policy, today)
+        if policy.products:
+            added: dict[str, int] = {}
+            rows: dict[str, dict[str, str]] = {}
+            cves, known = load_kev(
+                http,
+                cfg.state_path.with_name(KEV_CACHE_NAME),
+                save=False,
+                added=added,
+                rows=rows,
+                since=today - core.KEV_SWEEP_DAYS,
+            )
+            source.reading = KevReading(policy, today, cves, known, added, rows, probe=True)
+    return source.fetch(http, {})
 
 
 def _source_windows(state: dict) -> dict:
@@ -352,8 +403,20 @@ def _run_pass(
     # every pass and leave nothing for the re-scores and the drain behind it. It gets a share of what the stage has
     # left; a download that outlasts it is a failed fetch like any other, and ``load_kev`` uses the cached copy.
     kev_added: dict[str, int] = {}
+    kev_sources = [source for source in sources if isinstance(source, KevSource)]
+    kev_rows: dict[str, dict[str, str]] | None = {} if kev_sources and policy.products else None
     with upstream.at_most(KEV_SHARE):
-        kev, kev_known = load_kev(upstream, cfg.state_path.with_name(KEV_CACHE_NAME), save=not dry_run, added=kev_added)
+        kev, kev_known = load_kev(
+            upstream,
+            cfg.state_path.with_name(KEV_CACHE_NAME),
+            save=not dry_run,
+            added=kev_added,
+            rows=kev_rows,
+            since=now // core.DAY - core.KEV_SWEEP_DAYS,
+        )
+    for source in kev_sources:
+        covered = _adobe_follows(state) if cfg.adobe_commerce else frozenset()
+        source.reading = KevReading(policy, now // core.DAY, kev, kev_known, kev_added, kev_rows or {}, covered)
     intel = core.Intel(upstream, cache, clock, sleep, nvd_key=cfg.nvd_api_key, remaining=upstream.remaining)
     # Re-evaluate before classification: both share one NVD budget, and a busy news day must not starve a due
     # watch of the measurement that could escalate it. A watch created later this pass is evaluated next pass.
@@ -407,8 +470,8 @@ def _run_pass(
             # a source with carried candidates still joins the fairness rotation.
             LOG.debug("source %s: not due until %ds after its last fetch", source.id, interval)
             continue
-        if source.kind != "webhook" and upstream.expired():
-            # The fetch stage is over. A webhook source reads no network, so the budget cannot help it; this one
+        if source.kind not in ("webhook", "kev") and upstream.expired():
+            # The fetch stage is over. These two kinds read no network here, so the budget cannot help them; this one
             # is deferred whole, with no health recorded, and the next pass reads it first.
             deferred_ids.append(source.id)
             continue
@@ -443,6 +506,7 @@ def _run_pass(
             window.truncated,
             window.host,
             window.problems,
+            window.off,
         )
         previous = stored_windows.get(source.id)
         # Only a source that knows its own page size can prove it returned a complete window (a FreshRSS
@@ -500,6 +564,9 @@ def _run_pass(
         turn = int(state.get("classify_turn", 0)) % len(units)
         units = units[turn:] + units[:turn]
         state["classify_turn"] = turn + 1
+        # A feed that names the same CVE in this pass says more than the catalogue row, so its item goes first. A row
+        # an earlier pass had to carry keeps its place in the rotation: busy feeds must not hold it back again.
+        units.sort(key=lambda unit: unit[0].kind == "kev" and not carried.get(unit[0].id))
 
     # What the state already owns, read once: an out-of-scope webhook retry must not record a disposition for
     # an identifier that a queued or parked message owns and will report itself.
@@ -538,6 +605,8 @@ def _run_pass(
         # The policy may have changed while these waited: scope applies at classification time, not arrival.
         earlier = [item for item in earlier if core.passes_filter(item, policy)]
         trusted = {item.guid for item in earlier}
+        if source.kind == "kev":
+            trusted.update(item.guid for item in items)  # its cursor decided that they are news, not their age
         if earlier:
             known = {item.guid for item in items}
             items = [item for item in earlier if item.guid not in known] + items
@@ -579,6 +648,18 @@ def _run_pass(
             # Once the pass budget is spent the rest is carried to the next pass rather than looked up.
             out_of_time=intel.out_of_time,
         )
+        if source.kind == "kev" and window is not None:
+            # A CVE already on record gets no item. The sweep above reports it, but not when the record is younger
+            # than the addition (a new feed's backlog, or a row that was listed late): that is this call.
+            core.sweep_kev(
+                state,
+                {item.explicit[0]: item.published // core.DAY for item in window.items},
+                now,
+                thresholds=cfg.thresholds,
+                source_thresholds=cfg.source_thresholds,
+                fresh=True,
+                **language_kwargs,
+            )
         if left:
             carried[source.id] = [core.item_to_state(item) for item in left]
             if intel.out_of_time():
@@ -597,7 +678,7 @@ def _run_pass(
                 LOG.error("source %s: %s", source.id, log_safe(error))
                 _record_health(state, source.id, now, ok=False, items=len(window.items), error=error, answered=True)
             else:
-                _record_health(state, source.id, now, ok=True, items=len(window.items))
+                _record_health(state, source.id, now, ok=True, items=len(window.items), off=window.off)
         # A source that tracks a cursor advances it only now: the same write carries the candidates, so a crash
         # between fetch and classification cannot skip an advisory forever.
         commit = getattr(source, "commit", None)

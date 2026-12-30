@@ -237,6 +237,8 @@ class Item:
     title_key: str = ""
     summary_key: str = ""
     text_fields: tuple[tuple[str, str], ...] = ()
+    #: Products are matched on the title alone: the summary, link and source of a KEV row name other products.
+    title_only: bool = False
 
 
 def _normalise_id(match: str) -> str:
@@ -361,14 +363,20 @@ def _matches_product(text: str, host: str, product) -> bool:
     return False
 
 
+def _scope_of(item: Item) -> tuple[str, str]:
+    """The link host and the text that a product, wanted or excluded, is matched against."""
+    if getattr(item, "title_only", False):  # a parsed ``FeedEntry`` is filtered too and has no such field
+        return "", item.title
+    return _host(item.link), f"{item.title} {item.summary} {item.source_title}"
+
+
 def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     """The ids of the configured watchlist products this item matches, sorted.
 
     The one implementation of a product match: ``passes_filter`` uses it for scope, and ``classify_new``
     records the result on the queued message so routing can match on it later.
     """
-    host = _host(item.link)
-    text = f"{item.title} {item.summary} {item.source_title}"
+    host, text = _scope_of(item)
     return tuple(sorted(product.id for product in policy.products if _matches_product(text, host, product)))
 
 
@@ -382,8 +390,7 @@ def filter_reason(item: Item, policy: Policy) -> str:
     dropped, and nginx.org mixes news with security notes. The one implementation of the decision, so the
     page that explains a scope cannot disagree with the pass that applies it.
     """
-    host = _host(item.link)
-    text = f"{item.title} {item.summary} {item.source_title}"
+    host, text = _scope_of(item)
     by_id = {product.id: product for product in policy.products}
     for excluded in policy.excluded_products:
         product = by_id.get(excluded)
@@ -2711,6 +2718,7 @@ def sweep_kev(
     thresholds: Thresholds,
     source_thresholds: Mapping[str, Thresholds] | None = None,
     language: str = DEFAULT_LANGUAGE,
+    fresh: bool = False,
 ) -> None:
     """Queue one escalation for each CVE on record that was added to KEV on or after the day it was first seen.
 
@@ -2722,6 +2730,9 @@ def sweep_kev(
     Nothing is marked when a message is queued. The delivery events are the record of what was told (``_tells_kev``),
     and a message in the queue or the parked list still owes its own. A message the operator dropped before any channel
     accepted it told nobody: its CVE is owed again a day later, as a dropped escalation of a watched CVE is.
+
+    ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
+    when its CVE went on record after ``dateAdded``, and all of them are queued, because no later pass offers them.
     """
     deliveries = state.get("deliveries")
     deliveries = deliveries if isinstance(deliveries, dict) else {}
@@ -2731,7 +2742,7 @@ def sweep_kev(
         if not isinstance(record, dict) or record.get("outcome") == "filtered":
             continue
         # The first sight is when the first message was queued: quiet hours may have held it past the addition.
-        if now // DAY - day <= KEV_SWEEP_DAYS and day >= seen_claim_time(record, deliveries) // DAY:
+        if now // DAY - day <= KEV_SWEEP_DAYS and (fresh or day >= seen_claim_time(record, deliveries) // DAY):
             owed[cve] = day
     if not owed:
         return
@@ -2752,7 +2763,8 @@ def sweep_kev(
             if _tells_kev(event, cve, owed[cve], rules(cve, event)):
                 del owed[cve]
     # Oldest addition first: it is the next one to leave the window.
-    for cve in sorted(owed, key=lambda cve: (owed[cve], cve))[:KEV_SWEEP_PER_PASS]:
+    limit = len(owed) if fresh else KEV_SWEEP_PER_PASS
+    for cve in sorted(owed, key=lambda cve: (owed[cve], cve))[:limit]:
         record = state["seen"][cve]
         reference = record.get("delivery")
         first = deliveries.get(reference) if isinstance(reference, str) else None
@@ -2782,8 +2794,8 @@ def sweep_kev(
             feed_host="",
             language=language,
         )
-    if len(owed) > KEV_SWEEP_PER_PASS:
-        LOG.info("kev: %d more late addition(s) wait for the next pass", len(owed) - KEV_SWEEP_PER_PASS)
+    if len(owed) > limit:
+        LOG.info("kev: %d more late addition(s) wait for the next pass", len(owed) - limit)
 
 
 # --------------------------------------------------------------------------
@@ -3201,6 +3213,8 @@ def item_to_state(item: Item) -> dict:
         row["summary_key"] = item.summary_key
     if item.text_fields:
         row["text_fields"] = dict(item.text_fields)
+    if item.title_only:
+        row["title_only"] = True
     return row
 
 
@@ -3244,6 +3258,7 @@ def item_from_state(row: object) -> Item:
         str(data.get("source_title", "")),
         str(data.get("source_url", "")),
         **stored_text_keys(data),
+        title_only=data.get("title_only") is True,
     )
 
 

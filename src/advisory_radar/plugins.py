@@ -28,6 +28,9 @@ class SourceWindow:
     #: What the source could not read in this window, one line each. The items above are real and are classified;
     #: a non-empty tuple turns the source's health red and fails the pass, so a partial read is never silent.
     problems: tuple[str, ...] = ()
+    #: Why the source is switched off by the rest of the configuration, or "". It read nothing: that is no fault, and
+    #: it is not an empty window either, so health and ``sources test`` say it.
+    off: str = ""
 
 
 class Source(Protocol):

@@ -175,7 +175,8 @@ image as verified.
    ```
 
    This fetches one source, prints at most five items and its truncation flag, and commits no state
-   and sends no notification. A `webhook` source checks configuration only and prints no items.
+   and sends no notification. A `webhook` source checks configuration only and prints no items. A `kev`
+   source exits non-zero and says it is off until the watchlist has products.
 
 7. **Enable and test notifications only with explicit approval.** The example's Discord notifier
    ships disabled. Set the channel's secret, remove `enabled: false` from the chosen entry (and set

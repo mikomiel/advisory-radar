@@ -10,13 +10,16 @@ from __future__ import annotations
 import email.utils
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
-from advisory_radar import core, enrichment
-from advisory_radar.config import DEFAULT_THRESHOLDS
+from advisory_radar import cli, core, enrichment
+from advisory_radar.config import DEFAULT_THRESHOLDS, load_config
 from advisory_radar.state import save_state
+from advisory_radar.web import create_app
 from test_pass_budget import NOW, Clock, Net, config, prepare, run, signed_in, stored
 from test_web import make_app_client
 
@@ -1079,3 +1082,326 @@ def test_the_docs_describe_the_drain_the_window_and_the_gauges():
         assert phrase in configuration
     for name in ("advisory_radar_enrichment_cves", "advisory_radar_enrichment_oldest_age_seconds"):
         assert name in deployment
+
+
+class Catalogue(Listed):
+    """``Listed`` whose catalogue is a mutable list of whole rows, with the validator a real server sends."""
+
+    def __init__(self, clock: Clock) -> None:
+        super().__init__(clock)
+        self.rows = [kev_row("CVE-2020-0001", 900)]
+        self.solicited: list[bool] = []
+
+    def __call__(self, method, url, headers, body):
+        if url != core.KEV_URL:
+            return super().__call__(method, url, headers, body)
+        payload = json.dumps({"vulnerabilities": self.rows}).encode()
+        etag = str(hash(payload))
+        self.solicited.append("If-None-Match" in headers)
+        if self.kev_status == 200 and headers.get("If-None-Match") == etag:
+            return 304, {}, b""
+        return self.kev_status, {"ETag": etag}, payload
+
+    def kinds(self) -> list[tuple[str, str, list[str]]]:
+        return [(post["kind"], post["tag"], post["ids"]) for post in self.posts]
+
+
+def kev_row(cve: str, age: int, product: str = "Widget", **fields: object) -> dict:
+    """A synthetic catalogue row added ``age`` days before NOW."""
+    return {
+        "cveID": cve,
+        "dateAdded": time.strftime("%Y-%m-%d", time.gmtime(NOW - age * DAY)),
+        "vendorProject": "Acme",
+        "product": product,
+        "vulnerabilityName": f"Acme {product} Injection Vulnerability",
+        "shortDescription": f"Acme {product} has a flaw.",
+        "requiredAction": "Apply the update.",
+        **fields,
+    }
+
+
+def products(tmp_path: Path, *names: str, excluded: tuple[str, ...] = ()) -> None:
+    """The watchlist: one product per name, and the packaged ``*`` Debian pattern, which is no product."""
+    rows = [{"id": name.lower(), "aliases": [name], "domains": []} for name in names]
+    document = {
+        "schema": "security-watchlist.v1",
+        "debian_source_packages": ["*"],
+        "excluded_products": list(excluded),
+        "products": rows,
+    }
+    (tmp_path / "watchlist.json").write_text(json.dumps(document))
+
+
+def kev_setup(tmp_path: Path, *names: str, feeds: tuple[str, ...] = (), first: bool = True, **state):
+    """(cfg, net, clock) of an installation with a ``kev`` source, after its first pass unless ``first`` is false."""
+    prepare(tmp_path, seeded=dict.fromkeys(feeds, True), **state)
+    products(tmp_path, *names)
+    config(tmp_path, ids=feeds or ("a",))
+    path = tmp_path / "config.yml"
+    text = path.read_text()
+    if not feeds:
+        text = text.replace("  - id: a\n    type: rss\n    url: https://a.example.com/feed\n", "")
+    path.write_text(text.replace("sources:\n", "sources:\n  - id: cisa\n    type: kev\n", 1))
+    cfg = load_config(path, {})
+    clock = Clock()
+    net = Catalogue(clock)
+    if first:
+        assert run(cfg, net, clock) == 0
+        assert net.posts == []
+    return cfg, net, clock
+
+
+def test_a_new_kev_row_of_a_listed_product_is_one_critical_message(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    net.rows += [kev_row(LATE, 0), kev_row("CVE-2099-1002", 0, "Gadget")]
+    for _ in range(4):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert net.kinds() == [("new", "critical", [LATE])], "the other row names no listed product"
+    [post] = net.posts
+    assert "Acme Widget: Acme Widget Injection Vulnerability" in post["title"].replace("\\", "")
+    assert f"<https://www.cve.org/CVERecord?id={LATE}>" in post["body"], "the link passes the message guard"
+    [event] = stored(tmp_path)["deliveries"].values()
+    assert (event["source_id"], event["products"]) == ("cisa", ["widget"])
+    assert len(net.solicited) == 5, "one catalogue request per pass"
+    assert "CVE-2099-1002" not in stored(tmp_path)["seen"], "a row out of scope claims nothing"
+
+
+def test_only_the_names_of_a_kev_row_match_a_product(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "PHP", "KEV", "CISA")
+    text = "A flaw in a PHP application."
+    net.rows += [kev_row(LATE, 0, "Webmail", shortDescription=text, requiredAction=text)]
+    assert run(cfg, net, clock) == 0
+    assert net.posts == []
+    # The same holds for an excluded product, and for the products a message is routed by.
+    products(tmp_path, "Webmail", "PHP", excluded=("php",))
+    net.rows += [kev_row("CVE-2099-1002", 0, "Webmail", shortDescription=text)]
+    assert run(cfg, net, clock) == 0
+    assert [event["products"] for event in stored(tmp_path)["deliveries"].values()] == [["webmail"]]
+
+
+def test_the_first_kev_read_sends_nothing_and_hides_no_vendor_advisory(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget", feeds=("a",), first=False)
+    net.rows += [kev_row(LATE, 0), kev_row("CVE-2099-1002", 20)]
+    assert run(cfg, net, clock) == 0
+    assert net.posts == [] and stored(tmp_path)["seen"] == {}
+    net.feeds["https://a.example.com/feed"] = advisory("widget", [LATE])
+    assert run(cfg, net, clock) == 0
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
+@pytest.mark.parametrize("record", [on_record(200), on_record(200, "backlog")])
+def test_a_cve_on_record_gets_the_escalation_and_no_second_advisory(tmp_path, record):
+    cfg, net, clock = kev_setup(tmp_path, "Widget", **record)
+    net.rows.append(kev_row(LATE, 0))
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert net.kinds() == [("escalation", "critical", [LATE])]
+
+
+@pytest.mark.parametrize("turn", [0, 1])
+def test_a_feed_item_and_a_kev_row_in_one_pass_are_one_message(tmp_path, turn):
+    cfg, net, clock = kev_setup(tmp_path, "Widget", feeds=("a",))
+    state = stored(tmp_path)
+    state["classify_turn"] = turn  # whichever of the two the rotation would start with
+    save_state(cfg.state_path, state)
+    net.rows.append(kev_row(LATE, 0))
+    net.feeds["https://a.example.com/feed"] = advisory("GHSA-aaaa-bbbb-cccc widget", [LATE])
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+    assert len(net.posts) == 1
+    [event] = stored(tmp_path)["deliveries"].values()
+    assert (event["kind"], event["tag"], event["source_id"]) == ("new", "critical", "a")
+
+
+def test_a_vendor_advisory_after_the_kev_message_is_not_sent_again(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget", feeds=("a",))
+    net.rows.append(kev_row(LATE, 0))
+    assert run(cfg, net, clock) == 0
+    net.feeds["https://a.example.com/feed"] = advisory("widget", [LATE])
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
+def test_a_backlog_record_of_the_same_pass_does_not_swallow_a_new_kev_row(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget", feeds=("a",))
+    net.rows.append(kev_row(LATE, 2))  # listed two days after its dateAdded
+    net.feeds["https://a.example.com/feed"] = advisory("widget", [LATE], hours=24 * 60)  # history at first sight
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert net.kinds() == [("escalation", "critical", [LATE])]
+
+
+@pytest.mark.parametrize("days", [9, 25])
+def test_a_kev_row_added_while_no_pass_ran_is_reported_once(tmp_path, days):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    net.rows.append(kev_row(LATE, -1))  # the day after the last pass
+    clock.advance(days * DAY)
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert net.kinds() == [("new", "critical", [LATE])]
+    assert len(stored(tmp_path)["kev"]["cisa"]["known"]) == 0, "the cursor holds the rows of the last week only"
+
+
+def test_a_kev_source_enabled_again_reports_what_it_missed(tmp_path):
+    """Its health record is gone by then, so the age rule alone would call the row history and claim its id."""
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    net.rows.append(kev_row(LATE, -1))
+    clock.advance(12 * DAY)
+    assert run(replace(cfg, sources=()), net, clock) == 0
+    assert net.posts == [] and "cisa" not in stored(tmp_path)["source_health"]
+    assert run(cfg, net, clock) == 0
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
+def test_a_gap_longer_than_thirty_days_says_that_rows_were_skipped(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    net.rows += [kev_row(LATE, -1), kev_row("CVE-2099-1002", -39)]
+    clock.advance(40 * DAY)
+    assert run(cfg, net, clock) == 1
+    assert "not read for 40 days" in stored(tmp_path)["source_health"]["cisa"]["error"]
+    assert run(cfg, net, clock) == 0
+    assert net.kinds() == [("new", "critical", ["CVE-2099-1002"])]
+
+
+def test_a_kev_source_without_products_is_off_and_says_so(tmp_path, capsys):
+    cfg, net, clock = kev_setup(tmp_path, first=False)
+    net.rows.append(kev_row(LATE, 0))
+    assert run(cfg, net, clock) == 0, "a source that is off is no failed pass"
+    state = stored(tmp_path)
+    health = state["source_health"]["cisa"]
+    assert health["off"] is True and "watchlist has no products" in health["error"] and health["ok_at"] == 0
+    assert net.posts == [] and "kev" not in state
+    assert "rows" not in json.loads((tmp_path / "kev.json").read_text()), "the cache does not grow for it"
+
+    calls = len(net.calls) + len(net.solicited)
+    assert cli.main(["--config", str(tmp_path / "config.yml"), "sources", "test", "cisa"], env={}, http=net) == 1
+    assert "off: the watchlist has no products" in capsys.readouterr().out
+    assert len(net.calls) + len(net.solicited) == calls, "it fetches nothing"
+
+    token = "secret-token-0123456789abcdef"
+    client = TestClient(create_app(cfg, {"ADVISORY_RADAR_AUTH_TOKEN": token}, clock=clock))
+    signed_in(client, token)
+    page = client.get("/sources?state=off").text
+    assert "<b>cisa</b>" in page and "off: the watchlist has no products" in page
+    assert "<b>cisa</b>" not in client.get("/sources?state=unhealthy").text
+    assert 'source_up{source="cisa"}' not in client.get("/metrics").text
+
+    products(tmp_path, "Widget")
+    assert run(cfg, net, clock) == 0
+    assert net.posts == [], "the first read with products is a first read"
+    assert "off" not in stored(tmp_path)["source_health"]["cisa"]
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_an_unreadable_catalogue_fails_the_source_and_loses_nothing(tmp_path, cached):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    before = stored(tmp_path)["kev"]
+    if not cached:
+        (tmp_path / "kev.json").unlink()
+    net.rows.append(kev_row(LATE, 0))
+    net.kev_status = 503
+    assert run(cfg, net, clock) == 1
+    state = stored(tmp_path)
+    assert state["source_health"]["cisa"]["ok"] is False
+    assert "KEV catalogue could not be read" in state["source_health"]["cisa"]["error"]
+    assert state["kev"] == before and net.posts == []
+    net.kev_status = 200
+    clock.advance(DAY)
+    assert run(cfg, net, clock) == 0
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
+def test_a_product_added_later_does_not_replay_kev_rows(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    net.rows.append(kev_row(LATE, 0, "Gadget"))
+    assert run(cfg, net, clock) == 0
+    products(tmp_path, "Widget", "Gadget")
+    net.rows.append(kev_row("CVE-2099-1002", 0, "Gadget"))
+    assert run(cfg, net, clock) == 0
+    assert net.kinds() == [("new", "critical", ["CVE-2099-1002"])]
+
+
+def test_a_kev_row_waits_in_the_cache_for_a_source_that_was_not_due(tmp_path):
+    """The catalogue answers 304 when the source is read, so the row has to come from ``kev.json``."""
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    cfg = replace(cfg, source_intervals={"cisa": DAY})
+    net.rows.append(kev_row(LATE, 0))
+    clock.advance(3600)
+    assert run(cfg, net, clock) == 0
+    assert net.posts == [], "not due yet"
+    clock.advance(DAY)
+    assert run(cfg, net, clock) == 0
+    assert net.solicited[-1] is True
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
+def test_a_kev_cache_an_earlier_release_wrote_is_fetched_whole_for_the_source(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    net.rows.append(kev_row(LATE, 0))
+    without = replace(cfg, sources=())
+    assert run(without, net, clock) == 0  # the new catalogue is cached without rows, as an earlier release does
+    assert "rows" not in json.loads((tmp_path / "kev.json").read_text())
+    assert run(cfg, net, clock) == 0
+    assert net.solicited[-1] is False
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
+def test_a_kev_row_without_its_names_is_a_problem_until_it_has_them(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    net.rows.append(kev_row(LATE, 0, vendorProject="", product=None, vulnerabilityName=""))
+    assert run(cfg, net, clock) == 1
+    assert LATE in stored(tmp_path)["source_health"]["cisa"]["error"]
+    net.rows[-1] = kev_row(LATE, 0)
+    assert run(cfg, net, clock) == 0
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
+@pytest.mark.parametrize(("enabled", "exploited", "sent"), [(True, False, 0), (True, True, 1), (False, False, 1)])
+def test_a_kev_row_is_left_to_the_adobe_pass_only_while_that_owes_a_message(
+    tmp_path, monkeypatch, enabled, exploited, sent
+):
+    """A bulletin already reported as exploited, for another of its CVEs, gets no second follow-up."""
+    record = {"cves": ["CVE-2099-1002", LATE], "at": NOW - DAY, "exploited": exploited}
+    adobe = {"window": ["APSB99-01"], "seen": {"APSB99-01": record}}
+    cfg, net, clock = kev_setup(tmp_path, "Widget", adobe=adobe)
+    monkeypatch.setattr(core, "adobe_pass", lambda *args, **kwargs: True)
+    net.rows.append(kev_row(LATE, 0))
+    assert run(replace(cfg, adobe_commerce=enabled), net, clock) == 0
+    assert len(net.posts) == sent
+
+
+def test_a_product_added_after_the_source_was_off_brings_back_no_row(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    products(tmp_path)
+    net.rows.append(kev_row(LATE, 0))
+    assert run(cfg, net, clock) == 0
+    products(tmp_path, "Widget")
+    clock.advance(DAY)
+    for _ in range(2):
+        assert run(cfg, net, clock) == 0
+    assert net.posts == []
+
+
+def test_probing_a_kev_source_lists_recent_rows_in_scope_and_writes_nothing(tmp_path, capsys):
+    cfg, net, clock = kev_setup(tmp_path, "Widget", first=False)
+    net.rows += [kev_row(LATE, 3), kev_row("CVE-2099-1002", 3, "Gadget"), kev_row("CVE-2099-1003", 40)]
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    command = ["--config", str(tmp_path / "config.yml"), "sources", "test", "cisa"]
+    assert cli.main(command, env={}, http=net, clock=clock) == 0
+    printed = capsys.readouterr().out
+    assert LATE in printed and "1 item(s); truncated: no" in printed
+    net.kev_status = 503
+    assert cli.main(command, env={}, http=net, clock=clock) == 1
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+def test_a_carried_kev_item_keeps_its_title_only_match():
+    item = core.Item(LATE, "Acme Widget", "", "PHP", 1, (LATE,), title_only=True)
+    assert core.item_from_state(core.item_to_state(item)) == item
+    assert "title_only" not in core.item_to_state(replace(item, title_only=False))

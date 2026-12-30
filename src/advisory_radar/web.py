@@ -744,14 +744,17 @@ def _age_text(seconds: int) -> str:
 
 
 def _source_health_state(record: object, interval: object, now: int) -> str:
-    """One source's health as /sources and the dashboard both read it: ok, failing, stale or never.
+    """One source's health as /sources and the dashboard both read it: ok, failing, stale, off or never.
 
     ``stale`` is a recorded success older than two fetch intervals: the interval decides when the next fetch
     is due, so two missed windows mean nothing is polling, not that the feed is down. A source with no
-    interval is fetched every pass, so only its recorded outcome is judged.
+    interval is fetched every pass, so only its recorded outcome is judged. ``off`` is a source that the rest of
+    the configuration leaves nothing to do (``SourceWindow.off``): not a fault, and not an answer.
     """
     if not isinstance(record, dict) or not record:
         return "never"
+    if record.get("off") is True:
+        return "off"
     if record.get("ok") is not True:
         return "failing"
     at = record.get("at")
@@ -2005,6 +2008,10 @@ def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None, *,
         "reference, and a url that embeds a variable is set in the YAML file. An address on a private network is "
         "refused unless the YAML sets <code>allow_private_sources</code>.</p>"
         if "url" in keys
+        else "<p class='muted small'>This type needs no address: it reads the CISA KEV catalogue that every pass "
+        "downloads, and reports the new rows that name a product on your <a href='/watchlist'>watchlist</a>. "
+        "Without products there it is off.</p>"
+        if spec.kind == "kev"
         else "<p class='muted small'>This type has no address to read: items are pushed to "
         f"<code>{esc(prefix)}/webhooks/&lt;id&gt;</code>, so the id is what names it.</p>"
     )
@@ -3138,7 +3145,7 @@ def create_app(
                 runtime.cfg.source_intervals.get(str(source.get("id", ""))),
                 now,
             )
-            != "ok"
+            not in ("ok", "off")
         )
         rows = inbox_rows(state, now=now, quiet_hours=runtime.cfg.quiet_hours)
         today = _day_text(now)
@@ -4464,21 +4471,25 @@ def create_app(
                 f"<code>{esc(prefix)}/webhooks/{identifier}</code> with the bearer secret.",
                 "warning",
             )
-        url = expanded.get("url")
-        if not isinstance(url, str) or not url:
-            return False, _notice("This source has no url to fetch.", "critical")
-        scheme = _url_scheme(url)
-        if not scheme:
-            return False, _notice("That url cannot be read as a URL.", "critical")
-        if scheme not in ("http", "https"):
-            return False, _notice("Only http and https URLs can be fetched.", "critical")
-        if adding and not runtime.cfg.allow_private_sources and private_destination(url, resolve):
-            return False, _notice(esc(PRIVATE_SOURCE_REFUSAL), "critical")
+        if kind != "kev":  # its one address is CISA's and is not configured
+            url = expanded.get("url")
+            if not isinstance(url, str) or not url:
+                return False, _notice("This source has no url to fetch.", "critical")
+            scheme = _url_scheme(url)
+            if not scheme:
+                return False, _notice("That url cannot be read as a URL.", "critical")
+            if scheme not in ("http", "https"):
+                return False, _notice("Only http and https URLs can be fetched.", "critical")
+            if adding and not runtime.cfg.allow_private_sources and private_destination(url, resolve):
+                return False, _notice(esc(PRIVATE_SOURCE_REFUSAL), "critical")
         try:
-            window = build_source(expanded, runtime.environment).fetch(http, {})
+            source = build_source(expanded, runtime.environment)
+            window = pipeline.fetch_once(runtime.cfg, source, http, int(clock()))
         except Exception as exc:  # a probe reports every failure the pass would meet, and never a traceback
             message = pipeline.redact(f"{type(exc).__name__}: {exc}", secrets)
             return False, _notice(esc(message), "critical")
+        if window.off:
+            return False, _notice(esc(sentence(window.off)), "warning")
         return True, probe_window(window, secrets)
 
     def probe_result(request: Request, form: dict[str, list[str]], *, active: str) -> HTMLResponse:
@@ -6519,7 +6530,7 @@ def create_app(
             badge = f" {_badge('added', 'neutral')}" if identifier in added_ids else ""
             # The same read the dashboard counts with: a filter and the number that led here cannot disagree.
             state = _source_health_state(record, runtime.cfg.source_intervals.get(identifier), now)
-            if wanted == "unhealthy" and state == "ok":
+            if wanted == "unhealthy" and state in ("ok", "off"):
                 continue
             if wanted and wanted != "unhealthy" and state != wanted:
                 continue
@@ -6527,6 +6538,7 @@ def create_app(
                 "never": "<span class='muted small'>not polled yet</span>",
                 "failing": _badge("failing", "critical"),
                 "stale": _badge("stale", "warning"),
+                "off": _badge("off", "neutral"),
                 "ok": _badge("ok", "ok"),
             }[state]
             error = pipeline.redact(str(record.get("error") or ""), secret_values(runtime.cfg))
@@ -6565,7 +6577,7 @@ def create_app(
         filter_form = (
             "<form class='toolbar' method='get' action='/sources'>"
             "<label>State<select name='state'>"
-            + "".join(state_option(value) for value in ("", "ok", "failing", "stale", "never", "unhealthy"))
+            + "".join(state_option(value) for value in ("", "ok", "failing", "stale", "off", "never", "unhealthy"))
             + "</select></label>"
             "<div class='toolbar-actions'><button class='btn btn-primary'>Filter</button>"
             "<a class='btn btn-quiet' href='/sources'>Reset</a></div></form>"
@@ -6777,7 +6789,7 @@ def create_app(
         # (``tenant-${X}``) is a naming choice its author publishes in routes and logs as well. The charset is
         # ``[A-Za-z0-9._-]+``, so a value never needs escaping, and the label set is bounded by the configuration
         # rather than by anything a feed says. A source nobody has polled yet has no sample: absent is honest
-        # there, where 0 would claim it failed.
+        # there, where 0 would claim it failed. The same goes for one that is off.
         raw_health = state.get("source_health")
         health = raw_health if isinstance(raw_health, dict) else {}
         configured = [str(source.get("id", "")) for source in runtime.cfg.sources]
@@ -6789,7 +6801,7 @@ def create_app(
             samples = []
             for identifier in configured:
                 record = health.get(identifier)
-                if not isinstance(record, dict):
+                if not isinstance(record, dict) or record.get("off") is True:
                     continue
                 value = int(bool(record.get(key))) if key == "ok" else _number(record.get(key))
                 samples.append(f'advisory_radar_{name}{{source="{identifier}"}} {value}')
