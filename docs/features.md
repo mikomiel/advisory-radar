@@ -3,7 +3,7 @@
 
 Vendor security feeds are noisy; the interesting question is "does this affect
 what I run, and how badly". advisory-radar answers it per CVE (CVSS, EPSS,
-KEV, SSVC), suppresses the noise below the floor, escalates when a watched CVE
+KEV, SSVC), records low-risk noise without a message, escalates when a watched CVE
 turns critical, and never re-sends what you already received.
 
 ## Capabilities
@@ -14,6 +14,8 @@ turns critical, and never re-sends what you already received.
   (optionally signed), SMTP, and `log` (writes each message to the application log and delivers
   nothing, for a shadow run); digests per routing group and local quiet hours for non-critical
   messages
+- A [level rule](configuration.md#level-rule) that keeps critical for a remote takeover risk or known exploitation, and
+  records what can only stop a service, or has a low impact, without a message; `level_rule: cvss` decides by the score
 - Severity decision per CVE with a 14-day re-evaluation window and one escalation per level. A new CVE
   without a score is measured again [every 2 hours for 3 days](configuration.md#a-cve-without-a-score),
   then daily. After the

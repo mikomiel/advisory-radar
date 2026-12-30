@@ -54,7 +54,7 @@ scheme scans the whole URL.
 Typed options accept environment-expanded strings without echoing invalid values in `ConfigError`:
 
 - **Booleans** (`sources[].enabled`, `sources[].follow_next_url`, `notifiers[].enabled`, `routes[].match.kev`,
-  `digest`, `adobe_commerce`, `allow_private_sources`): real booleans or the documented spellings
+  `digest`, `adobe_commerce`, `allow_private_sources`, `include_login_required`): real booleans or the documented spellings
   `true`/`yes`/`on`/`1` and `false`/`no`/`off`/`0`/empty. Disabled entries (including
   `enabled: "${ENABLE_FEED:-false}"`) still skip expanding their other `${...}` references.
 - **Integers** (`web.port` in `1..65535`, `inventory.max_age_days` in `1..3650`): real integers
@@ -113,10 +113,67 @@ matched, and is the same match and the same reason the pass uses. It judges the 
 as typed — a webhook entry is judged on exactly that text, while a feed normalises its own
 titles and summaries first, so a copied title can differ by spacing.
 
+## Level rule
+
+Each CVE gets a level: critical, warning or suppressed (recorded and watched, no message). Two rules exist.
+`takeover` is the default, for an installation that existed before it too:
+
+```yaml
+level_rule: takeover           # or cvss, the rule of earlier releases
+include_login_required: false  # true: a takeover that needs a login can be critical too
+```
+
+Both keys are global and are read from `config.yml` only. `/config` and `/thresholds` show the rule in force.
+
+Under `takeover` the first row that matches decides:
+
+| What is known about the CVE | Level |
+|---|---|
+| It is in the CISA KEV catalogue, or CISA records active exploitation (SSVC) | critical |
+| A vector of any provider has `AV:N`, `PR:N`, `UI:N` and a high impact on confidentiality or integrity, with a score of 8.0 or more | critical |
+| CISA rates it Automatable `yes` and Technical Impact `total` (SSVC) | critical |
+| With `include_login_required`: the same vector but `PR:L`, with a score of 9.0 or more | critical |
+| Its CVSS is at or above `critical_cvss` and its EPSS is at or above `critical_epss` | critical |
+| It has no score, a lookup failed or the KEV catalogue could not be read | warning |
+| Any other vector states a high impact on confidentiality or integrity, or CISA rates the Technical Impact `total` | warning |
+| Its CVSS is below `suppress_below_cvss` | suppressed |
+| Every vector could be read and none states a high impact on confidentiality or integrity: it can only stop a service, or its impact is low | suppressed |
+| Anything else, such as a score without a vector | warning |
+
+- High impact is `C:H` or `I:H` in CVSS 3.x, and `VC:H`, `VI:H`, `SC:H` or `SI:H` in CVSS 4.0. Providers can disagree:
+  one vector is enough for critical, and one is enough to prevent suppression.
+- 8.0 and 9.0 in the vector rows are fixed. `critical_cvss` does not move them; it moves only the EPSS row.
+- A vector without its own score (GHSA/OSV) uses the CVSS score that is in use for the CVE.
+- A truncated, contradictory or CVSS 2.0 vector counts as unknown, so it never leads to suppression by impact.
+- An advisory without a CVE id is judged by the vector of its GHSA record and the score of its severity label (HIGH
+  counts as 8.9). Without a vector the numbers under [Risk thresholds](#risk-thresholds) decide.
+- An Adobe Commerce bulletin is a vendor patch day that you asked for. This rule neither suppresses nor raises it.
+
+The advisory page says why an advisory was suppressed, for example `denial of service only` or `low impact`.
+
+**The trade-off.** The rule sends more criticals than the old one, because its bar is 8.0 and not 9.0, and fewer
+warnings. It is not a prediction: in a sample of the CVEs that the KEV catalogue gained in 2026, about half match it
+from the score alone. The others are sent as a warning, or recorded, and are raised to critical
+when their exploitation is confirmed.
+
+**The old rule.** `level_rule: cvss` restores the levels and texts of earlier releases: critical is a CVSS at or above
+`critical_cvss` with a remote, unauthenticated, no-interaction vector or with a high EPSS, and only a CVSS below
+`suppress_below_cvss` is suppressed.
+
+A change of the rule, an upgrade included, sends nothing by itself. Each watched CVE is judged once under the new rule
+without a message. The exceptions are news: KEV, active exploitation, and a first score that makes the CVE critical
+still escalate. After that, new evidence under the same rule, such as a
+first score or a new vector, raises a CVE once. After an upgrade the dashboard shows a notice while a CVE that the old
+rule judged is still watched, for 14 days as a rule. It goes away at once when `config.yml` states `level_rule`.
+
+**Going back to an earlier release.** It refuses these two keys, so remove them from `config.yml` first. It reads the
+rule recorded with a watched CVE as its default thresholds. With default thresholds it can therefore send a warning for
+a watched CVE that this rule suppressed and its own rule would have sent.
+
 ## Risk thresholds
 
-Three numbers decide a level. They can be changed on `/config`, or written in a
-`thresholds` block in `config.yml`:
+Three numbers complete the [level rule](#level-rule). Under `level_rule: cvss` they decide alone. They can be changed
+on `/config`, or written in a `thresholds` block in `config.yml`:
 
 ```yaml
 thresholds:                 # these are the defaults
@@ -124,6 +181,8 @@ thresholds:                 # these are the defaults
   critical_epss: 0.10       # 0 < x <= 1
   suppress_below_cvss: 4.0  # 0 <= x <= critical_cvss
 ```
+
+Under `level_rule: cvss`:
 
 - **critical** — the CVE is in the CISA KEV catalog, CISA records active exploitation
   (SSVC), or its CVSS is at or above `critical_cvss` with a remote, unauthenticated,
@@ -185,12 +244,14 @@ you were told keeps that level, the message that told it and the watch window as
 it neither lowers the level nor lengthens the window. One at that level or above updates the
 entry. Neither lowers what the numbers in force make of the CVE.
 
-`/thresholds`, linked from `/config`, previews one advisory: give it a CVSS, an EPSS, its
-KEV and SSVC state, an inventory verdict (`applies`, `not_affected`, `unknown`), a source, a
-product and the advisory's identifiers, and it shows the level, the reason, the exact metrics
+`/thresholds`, linked from `/config`, previews one advisory: give it a CVSS, its vector (under
+`level_rule: takeover`), an EPSS, its KEV and SSVC state, an inventory verdict (`applies`,
+`not_affected`, `unknown`), a source, a product and the advisory's identifiers, and it shows the level, the reason, the exact metrics
 line and note the message would carry, and which route and notifiers would receive it. It
 judges the advisory with the previewed source's own block when it has one, says which numbers
 it used, and reads the live configuration without writing anything, so the link can be shared.
+Under `takeover` it judges that one vector and assumes that no other provider gave one, and that
+CISA gave no Automatable or Technical Impact value.
 A route that matches on identifiers needs them: without one the page says the destination
 cannot be predicted rather than guessing. A numeric or `kev` predicate needs the advisory's
 CVE id for the same reason: the classifier records a score per CVE it judged, so an
@@ -944,15 +1005,16 @@ The advisory page (`/advisories/<id>`) lists what each provider said about a CVE
   first seen after that read is `not measured`
 - the CWE ids, and the affected versions as the CNA wrote them
 
-`not measured` means that no value is known. It never means a low value. No rule reads these details: the levels are
-decided as described under [Risk thresholds](#risk-thresholds).
+`not measured` means that no value is known. It never means a low value. The [level rule](#level-rule) `takeover` reads
+the vectors and the SSVC values.
 
 The values come from the last lookup that every provider answered in full. A later lookup that fails keeps them and
 their time. They are kept while the CVE is watched or its message is queued. State from an earlier release has no such
 details: they read `not measured` until the next ordinary lookup of the CVE. The text kept per CVE is bounded: 16
 vectors, 16 CWE ids and 300 characters per text.
 
-In the state document, and so in `/api/state`, these are additive keys: `evidence` in an entry of `cache`, and
+In the state document, and so in `/api/state`, these are additive keys: `evidence` in an entry of `cache`,
+`rule_changed` in an entry of `watch` that another level rule judged before, and
 `kev_listed` (`at`, when the catalogue was read, and `listed`, each identifier on record with the day it was added).
 
 ### After the window: late KEV additions
