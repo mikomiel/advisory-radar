@@ -106,12 +106,47 @@ def _adobe_turn(
 
 #: Top-level state maps owned per source id by ``source.commit(state)`` (feed validators and poll cursors).
 _SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf")
+#: How the health error of a source stopped by a window gap starts; ``in_window_gap`` reads it back.
+GAP_ERROR_PREFIX = "window gap:"
+
+
+def in_window_gap(state: Mapping, source_id: str) -> bool:
+    """Whether the source's last outcome is a window gap that nobody has accepted yet."""
+    health = state.get("source_health")
+    record = health.get(source_id) if isinstance(health, dict) else None
+    windows = state.get("windows")
+    return (
+        isinstance(record, dict)
+        and str(record.get("error", "")).startswith(GAP_ERROR_PREFIX)
+        and isinstance(windows, dict)
+        and source_id in windows
+    )
+
+
+def accept_gap(store: Store, source_id: str, now: int) -> bool:
+    """The operator accepts what one source's window gap lost; False, with nothing written, when it has no gap.
+
+    The stored window is dropped, so the next pass adopts the current one and classifies it as usual. The feed
+    record goes with it: a ``304`` against its validators would hide that window. Health stays, so what was
+    published since the last successful read is still news. The caller holds the store's lock.
+    """
+    state = store.load()
+    if state is None or not in_window_gap(state, source_id):
+        return False
+    state["windows"].pop(source_id)
+    feeds_state = state.get("feeds")
+    if isinstance(feeds_state, dict):
+        feeds_state.pop(source_id, None)
+    state.setdefault("accepted_gaps", {})[source_id] = now
+    store.save(state)
+    LOG.info("source %s: window gap accepted; the next pass adopts the current window", log_safe(source_id))
+    return True
 
 
 def _drop_removed_sources(
     state: dict, declared_ids: Collection[str], enabled_ids: Collection[str], *, complete: bool
 ) -> None:
-    """Discard a removed source's unclassified work, validators, cursors and health record.
+    """Discard a removed source's unclassified work, validators, cursors, window and health record.
 
     The first three have to go together. Dropping the carry while keeping the validators lets a re-added source
     with an unchanged feed answer ``304`` on its next read, so the candidates just discarded could not be
@@ -136,7 +171,7 @@ def _drop_removed_sources(
     else:
         for stale in [source_id for source_id in carried if source_id not in declared_ids]:
             carried.pop(stale, None)
-        for stored in (state.get(key) for key in _SOURCE_COMMIT_KEYS):
+        for stored in (state.get(key) for key in (*_SOURCE_COMMIT_KEYS, "windows", "accepted_gaps")):
             if isinstance(stored, dict):
                 for stale in [source_id for source_id in stored if source_id not in declared_ids]:
                     stored.pop(stale, None)
@@ -443,9 +478,11 @@ def _run_pass(
         if window.truncated and previous and not set(previous) & {item.guid for item in window.items}:
             LOG.error(
                 "source %s: window gap: the window is full (%d entries) and shares none with the previous "
-                "pass; items may have been missed. Keeping the last trusted window and deferring this source",
+                "pass; items may have been missed. Keeping the last trusted window and deferring this source. "
+                "To accept the loss, use Accept gap on /sources or run: advisory-radar accept-gap %s",
                 source.id,
                 len(window.items),
+                source.id,
             )
             # Fail closed: do not adopt a window we cannot trust. The next pass compares against the same
             # trusted window, so a genuinely recovered export clears the gap and a damaged one keeps failing.
@@ -456,8 +493,9 @@ def _run_pass(
                 now,
                 ok=False,
                 error=(
-                    "window gap: the window is full and shares no entry with the previous pass; "
-                    "the source is deferred until it answers a complete window"
+                    f"{GAP_ERROR_PREFIX} the window is full and shares no entry with the previous pass; the source "
+                    "is deferred until it shares one again. To accept the loss, use Accept gap on /sources or run: "
+                    f"advisory-radar accept-gap {source.id}"
                 ),
             )
             continue
