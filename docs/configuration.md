@@ -559,7 +559,8 @@ directory of `state_path` or of the configuration file, and not contain the dire
 `latest` (single newest `*.json` file); `merge` opts in to combining every non-hidden `*.json` file
 in `dir` incrementally into one inventory, failing closed if any file is corrupt, unreadable, a
 symlink, non-regular, or pushes directory or raw total entry limits over their bounds, and retrying
-on the next pass if directory membership changes mid-merge. With the shipped compose file `/data`
+on the next pass if directory membership changes mid-merge. A merge is
+[as old as its least recently changed file](inventory.md#the-age-of-a-merge). With the shipped compose file `/data`
 is the data volume, so `/data/inventory` is a directory of that volume. Without `dir`, an upload on
 `/inventory` is the only way in. Formats, limits and the meaning of each result are in
 [inventory.md](inventory.md).

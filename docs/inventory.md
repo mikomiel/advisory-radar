@@ -31,7 +31,8 @@ Two ways in, both through the same code:
   file the last pass handled, so an unchanged file does not undo a later upload. With
   `inventory.mode: merge`, all non-hidden `*.json` files in `inventory.dir` are merged into one
   inventory instead, failing closed if any file is invalid, unreadable, a symlink, non-regular, or
-  pushes the directory or raw totals past their limits.
+  pushes the directory or raw totals past their limits. A merge is
+  [as old as its oldest file](#the-age-of-a-merge).
 
 advisory-radar never runs a scanner, never opens a repository or a container image, and needs no
 Docker socket. Run the scanner where the code or the image is (in CI, or from cron on the build
@@ -109,7 +110,7 @@ installed version.
   version for that component.
 - **Staleness.** After `inventory.max_age_days` (default 30) the inventory can no longer clear an
   advisory: "not affected" becomes "unknown (stale)". An "applies" stays "applies" and says how old
-  the inventory is.
+  the inventory is. A merge is [as old as its oldest file](#the-age-of-a-merge).
 - **Reachability** from a scan is shown beside an "applies" as extra evidence: "called", "not
   called", or "unknown" when the scan carries no call analysis for it (a language the scanner could
   not analyse stays unknown, never "not called"). It never turns an "applies" into "not affected"
@@ -119,6 +120,35 @@ installed version.
 
 `/alerts` gets an **Inventory** filter (`inventory=applies`, `not_affected` or `unknown`) while an
 inventory exists. It selects by this evidence and combines with the other filters.
+
+### The age of a merge
+
+The age of an inventory counts from its import. With `inventory.mode: merge` it counts from the
+time the least recently changed file got its present content, so a host whose job stopped is not
+made to look new by the hosts that still write. **One such file makes the merge old: past
+`inventory.max_age_days`, the "not affected" results of every host become "unknown (stale)"**, not
+only those of the host that stopped. `/inventory` names that file (the first by name when several
+are equally old), and so does the evidence row of an advisory. Repair its job, or remove the file
+if the host is gone.
+
+- "Content" is the SHA-256 of the file, not its modification time. A job that rewrites or copies an
+  identical file does not refresh it, and a renamed file keeps its time. A job whose output is
+  byte-for-byte the same on every run therefore grows old; an SBOM or scan that records when it was
+  made changes each time.
+- A time is taken when a pass first reads the content, whatever the file's modification time says.
+  A pass that finds a symlink or an unreadable file in the directory records nothing.
+- A removed file no longer counts. After a merge only the files present are remembered, so one that is
+  removed and put back after a pass has merged without it counts as new. A file that a refused pass
+  caught half-written keeps its time.
+- The times are in the state document (`inventory_drop.files`). An older release or `latest` mode drops
+  them when it imports a file. Without them, on the first pass after an upgrade, after a return to
+  `merge` or after the state is lost, a file counts from the
+  last import from the directory. After an upgrade with unchanged files that is the time of the last
+  merge, so a file that had stopped changing before it is noticed `inventory.max_age_days` after that
+  merge at the latest. If files changed between the upgrade and that pass, they cannot be told apart
+  and all get the older time until each changes again.
+- An older release reads the newer `inventory.json` but ignores these times and counts from the
+  import.
 
 ## Routing on inventory evidence
 
@@ -181,7 +211,7 @@ aliases. Five consequences:
 
 `/inventory` shows what is stored: format, file name (its last path segment only), SHA-256, size,
 import time, whether it came from the upload or the drop directory, the time the document states
-about itself, the number of components, findings and skipped entries, whether the inventory claims to
+about itself, for a merge the file with the oldest data, the number of components, findings and skipped entries, whether the inventory claims to
 list everything (an SBOM) or only what a scan found, and its age. It also shows the form that
 replaces it and the state of the drop directory: the last file looked at and its outcome.
 
@@ -246,5 +276,5 @@ text-only matching; the recorded advisory data stays in the state and is ignored
 ## Keeping it fresh
 
 Write the scan or the SBOM on a schedule shorter than `inventory.max_age_days`, for example from the
-pipeline that builds the image, and drop it where the pass reads it. The page shows the age and turns
-it into a warning once the inventory is stale.
+pipeline that builds the image, and drop it where the pass reads it. In `merge` mode every file needs
+that schedule. The page shows the age and turns it into a warning once the inventory is stale.
