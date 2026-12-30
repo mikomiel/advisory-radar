@@ -319,3 +319,4 @@ Ask before any service-affecting action, and follow the track's steps in
 | Inbound `POST /webhooks/<id>` returns `404` | Webhook ingestion is not configured, or `source_id` is not a configured webhook source | Configure `ADVISORY_RADAR_WEBHOOK_SECRET` or its `_FILE` form with at least 24 characters, and use a configured webhook source id. |
 | Inbound `POST /webhooks/<id>` returns `401` | The `Authorization: Bearer <secret>` header is missing or does not match | Send the configured webhook secret as the Bearer token. |
 | Inbound `POST /webhooks/<id>` returns `503` | A pass holds the state lock or the state store is unavailable | Retry later as the response says; inspect the pass logs and state store. |
+| Inbound `POST /webhooks/<id>` returns `429` | The webhook source inbox already holds 500 queued entries waiting for a pass | Retry after the next pass as the `Retry-After: 60` header says; check why passes are not draining the inbox. |

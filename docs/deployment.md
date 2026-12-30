@@ -308,12 +308,12 @@ container runtime keeps as the health log (`State.Health` in `docker inspect` an
 `podman inspect`).
 
 The probe sends no credential and ignores proxy variables, and it only ever talks to the
-loopback address of its own container. It reads nothing but that file: it expands no
-`${VARIABLE}`, opens no `${VARIABLE_FILE}` secret, does not merge the settings saved in the
-web UI (they cannot change `web.port`, which is bound when the process starts) and validates
-no other setting. The service checks its own configuration when it starts, so a
-`${VARIABLE}` that only a notifier needs, or a value that the UI has replaced, cannot turn a
-running service unhealthy.
+loopback address of its own container. It reads only `web.port` from the configuration file:
+it expands `${NAME}` and `${NAME:-default}` on that value, and a `${NAME_FILE}` reference reads
+the file that environment variable names. It does not merge the settings saved in the web UI
+(they cannot change `web.port`, which is bound when the process starts) and validates no other
+setting. The service checks its own configuration when it starts, so a `${VARIABLE}` that only
+a notifier needs, or a value that the UI has replaced, cannot turn a running service unhealthy.
 
 It is a liveness check: it passes while the process answers HTTP. `/readyz` is the check for
 whether passes keep finishing (see [Monitoring](#monitoring-beszel-and-friends)). Run it by
