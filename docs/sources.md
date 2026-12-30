@@ -1,5 +1,5 @@
 # Sources
-Six source types are built in, and the table below is the whole catalogue: a
+Seven source types are built in, and the table below is the whole catalogue: a
 **required** key has no default, an **optional** one may be left out. The same
 catalogue is on the `/sources` page of the web UI and in
 `advisory-radar sources list`, which needs no config file.
@@ -11,7 +11,8 @@ a problem was printed, or when the fetch failed. It sends no notification and wr
 state, so it is safe to run while the service is polling. A `webhook` source is read from an
 empty inbox, so it prints no items: the command checks configuration, not intake. A `kev`
 source prints the rows of the last 30 days that name a watched product. While the watchlist
-has no products it prints that the source is off, and exits non-zero.
+has no products it prints that the source is off, and exits non-zero. An `nvd_recent` source does the
+same with the CVEs of the last three days, and waits a few seconds before each request, as NVD asks.
 
 The same probe is a button. `/config#sources` can add a source without touching the file,
 and every type in the table below can be added there. The section lists each type with what
@@ -72,7 +73,7 @@ feed is dated the same way on every host.
 Every source may carry `interval: 30m` (the same `<n><s|m|h>` spelling as
 `poll_interval`, and at most `168h`, seven days, for both, so a typo cannot park the scheduler)
 to be fetched at its own pace; without one it follows the global
-interval. The interval throttles the fetch only: re-evaluation, escalation and delivery
+interval, except an `nvd_recent` source, which is read every two hours. The interval throttles the fetch only: re-evaluation, escalation and delivery
 still run for every source on every pass, so a slow feed never delays an alert. A fetch
 that fails is retried on the next pass instead of waiting out the interval, so one
 transient error cannot become an outage. `interval` is accepted by every kind in
@@ -152,13 +153,14 @@ from.
 | `webhook` | Items pushed to this instance's `/webhooks/<id>` endpoint (or `<prefix>/webhooks/<id>` behind `ADVISORY_RADAR_ROOT_PATH`), read from the state inbox. | — | `tag`, `enabled` |
 | `csaf` | A vendor's CSAF 2.0 provider directory, read through its `changes.csv`; each new or revised advisory becomes one item of vendor statements. | `url` | `enabled` |
 | `kev` | New rows of the CISA KEV catalogue that name a product on your watchlist; off while the watchlist has no products. | - | `enabled` |
+| `nvd_recent` | CVEs newly published in the NVD whose affected data names a product on your watchlist; off while the watchlist has no products. | - | `enabled` |
 
 An accepted key is not always read by every kind: `tag` scopes a
 changedetection.io poll to one watch tag and the other kinds ignore it, so the
 column is only meaningful there; `user` names the FreshRSS account; `interval`
 thins that source's polling; and `enabled: false` keeps an entry in the file
 without building it. Disabling is not removing: a disabled source keeps the work it already
-captured -- carried candidates, feed validators and changedetection.io, CSAF and KEV cursors -- and
+captured -- carried candidates, feed validators and changedetection.io, CSAF, KEV and NVD cursors -- and
 resumes from them when it is enabled again, while deleting the entry discards that stored work deliberately,
 cursors included, so a re-added source is read afresh. A declared id that cannot be resolved (its
 `${NAME}` reference has no value) keeps stored work rather than assuming removal, because the pass
@@ -406,6 +408,75 @@ of a bulletin that is not yet reported as exploited is left to the KEV follow-up
 `advisory_radar_source_up` and in the exit code of the pass, also when a cached copy exists. The next good
 read reports the rows that were added in between. A row out of scope that lacks one of its three names, and
 rows with no usable `dateAdded`, are reported as problems.
+
+## Recent NVD records
+
+An `nvd_recent` source asks the CVE API 2.0 of the National Vulnerability Database (NVD) for the CVEs
+published since the last read, and reports those whose structured `affected` data names a product on your
+[watchlist](configuration.md#watchlist). It is for products that have no feed of their own.
+
+**It is new, and not recommended yet.** It can be noisy: a product name is also part of the names of
+add-ons and other tools. On 2026-12-30 the watchlist `wordpress`, `nginx`, `gitlab` matched 7 of the 1,956
+CVEs of three days, and all 7 were in a plugin or another tool, none in the three products. A later change
+of the level rule, which sends remote takeover flaws at once and keeps the rest quieter, is meant to reduce the
+messages. To try the source without disturbing anyone, use the [`log` notifier](notifiers.md#log) or a
+[route](configuration.md#routing) of its own:
+
+```yaml
+sources:
+  - id: nvd-recent
+    type: nvd_recent
+```
+
+**Which records match.** Products, and excluded products, are matched as whole words with the vendor, the
+product and the package name of each affected product. Here a space, a hyphen and an underscore are alike, so
+`node-exporter` finds "Node Exporter". Each affected product is judged on its own: an excluded one does not hide
+a watched one of the same CVE. The description, CPE names, module names and the `domains` of a product are not
+used. Rejected records are left out.
+
+**The Linux kernel is left out.** A record names it as the vendor and product "Linux". There were 308 such CVEs
+in the same three days, and the advisories of your distribution cover them. A product `linux` on your watchlist
+does not bring them back. It matches other products with that word in the name, such as "Red Hat Enterprise
+Linux 9".
+
+**What an item says.** The title is the matched vendor and product and the start of the description, the summary is
+the first 500 characters of the description, the link is the NVD detail page, and the date is when NVD
+published the CVE. The severity is looked up as for every other item.
+
+**When it is off.** Without products on the watchlist the source sends no request, and says so as a `kev` source
+does.
+
+**Which records are new.** The first read sends nothing and does not put the CVE ids on record, so a later vendor
+advisory for one of them is still sent. NVD filters by the time it added a CVE. Every later read starts one day
+before the last one, so a record that NVD lists late is found, and records already judged are skipped. A
+product that you add to the watchlist later gets new records only. One read covers at most three days. After a
+longer gap each pass reads the next part, and the source is down with `behind: read up to ...` until it has
+caught up; nothing is skipped. An `interval` above 48h always makes such a gap, so keep it shorter.
+
+**The limit of this.** A read is by publication time, not by modification time. A CVE without any product name is read
+again for a day and then reported as a problem with its id, because it could not be matched. A product name
+that NVD adds or corrects later, for a CVE that already named a product, is not seen.
+
+**One message for one CVE.** A CVE that a feed has delivered is not sent again, and when both name it in the same
+pass, the feed's item is sent. When NVD came first, a later advisory that names only that CVE is a
+duplicate. An advisory that also names an identifier not on record, such as a GHSA id, is still sent, as for
+every source. The Adobe Commerce bulletins (`adobe_commerce: true`) are not compared: a CVE of a bulletin that also
+matches your watchlist is sent by both.
+
+**Requests.** The source is read every two hours, the pace NVD asks automated clients to keep, unless the entry has its
+own `interval`. One read is normally one request of a few megabytes, and a page holds 2,000 records. It uses
+`nvd_api_key` and the pace between requests that the severity lookups use, but not their allowance of requests per pass, and it may
+spend at most half of the time the source fetches have left ([the pass budget](configuration.md#the-pass-budget)).
+
+**What fails.** Any answer but a complete one is a failed read: the source is down in `/sources`, in
+`advisory_radar_source_up` and in the exit code of the pass, nothing of that read is used, and the next pass
+reads the same time again. NVD answers a rejected API key with `HTTP 404 (Invalid apiKey.)`. A record without a usable
+CVE id or date is reported as a problem once and the others are read.
+
+**Notice.** The [NVD terms of use](https://nvd.nist.gov/developers/terms-of-use) ask services that use the API to
+display this notice, which `/sources` shows as well:
+
+> This product uses the NVD API but is not endorsed or certified by the NVD.
 
 ## Inbound webhook payloads
 

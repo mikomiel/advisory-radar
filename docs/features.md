@@ -8,7 +8,7 @@ turns critical, and never re-sends what you already received.
 
 ## Capabilities
 
-- Configurable source plugins: RSS/Atom/JSON Feed, FreshRSS (GReader API), changedetection.io (API poll + inbound webhook), generic inbound webhook, CSAF 2.0 provider directories (schema-checked vendor statements, first provider Red Hat), new CISA KEV rows for the products on your watchlist; vendor enrichment for Debian DSA, php.net ChangeLog, Node.js security blog, Adobe APSB bulletins
+- Configurable source plugins: RSS/Atom/JSON Feed, FreshRSS (GReader API), changedetection.io (API poll + inbound webhook), generic inbound webhook, CSAF 2.0 provider directories (schema-checked vendor statements, first provider Red Hat), new CISA KEV rows for the products on your watchlist, newly published NVD records for them (new, can be noisy); vendor enrichment for Debian DSA, php.net ChangeLog, Node.js security blog, Adobe APSB bulletins
 - Enrichment plugins: CVE.org, NVD, FIRST EPSS, CISA KEV, OSV, Debian security tracker
 - Notifier plugins: Discord webhook, Matrix (Hookshot), ntfy, Gotify, Apprise, generic webhook
   (optionally signed), SMTP, and `log` (writes each message to the application log and delivers

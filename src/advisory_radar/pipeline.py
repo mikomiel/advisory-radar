@@ -10,13 +10,13 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 
 from . import applicability, core, enrichment, inventory, retention, watchlist
-from .budget import CLASSIFY_STAGE, FETCH_STAGE, KEV_SHARE, BudgetedHttp, PassBudget
+from .budget import CLASSIFY_STAGE, FETCH_STAGE, KEV_SHARE, NVD_SHARE, BudgetedHttp, PassBudget
 from .config import Config, secret_values
 from .http import Http, RedactFilter, log_safe, urllib_http
 from .kev import load_kev
 from .notifiers import build_notifier
 from .plugins import Source, SourceWindow
-from .sources import KevReading, KevSource, build_source
+from .sources import KevReading, KevSource, NvdReading, NvdRecentSource, build_source
 from .state import LockBusy, SourceError
 from .storage import Store, StoreUnavailable
 
@@ -105,7 +105,11 @@ def _adobe_turn(
 
 
 #: Top-level state maps owned per source id by ``source.commit(state)`` (feed validators and poll cursors).
-_SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf", "kev")
+_SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf", "kev", "nvd_recent")
+
+#: Sources that list CVEs from a catalogue. Their cursor decides what is news, and a feed that names the same CVE goes
+#: first.
+_CATALOGUE_KINDS = ("kev", "nvd_recent")
 
 
 def _drop_removed_sources(
@@ -283,6 +287,10 @@ def fetch_once(cfg: Config, source: Source, http: Http, now: int) -> SourceWindo
                 since=today - core.KEV_SWEEP_DAYS,
             )
             source.reading = KevReading(policy, today, cves, known, added, rows, probe=True)
+    elif isinstance(source, NvdRecentSource):
+        policy = watchlist.load_policy(watchlist.active_path(cfg.watchlist_path, cfg.state_path))
+        intel = core.Intel(http, {}, time.time, time.sleep, nvd_key=cfg.nvd_api_key)
+        source.reading = NvdReading(policy, now, intel.nvd, probe=True)
     return source.fetch(http, {})
 
 
@@ -418,6 +426,9 @@ def _run_pass(
         covered = _adobe_follows(state) if cfg.adobe_commerce else frozenset()
         source.reading = KevReading(policy, now // core.DAY, kev, kev_known, kev_added, kev_rows or {}, covered)
     intel = core.Intel(upstream, cache, clock, sleep, nvd_key=cfg.nvd_api_key, remaining=upstream.remaining)
+    for source in sources:
+        if isinstance(source, NvdRecentSource):
+            source.reading = NvdReading(policy, now, intel.nvd)
     # Re-evaluate before classification: both share one NVD budget, and a busy news day must not starve a due
     # watch of the measurement that could escalate it. A watch created later this pass is evaluated next pass.
     # Every clause of the decision reads a source's own numbers, so both entry points take the resolved block:
@@ -477,7 +488,8 @@ def _run_pass(
             continue
         refused = upstream.refused
         try:
-            window = source.fetch(upstream, state)
+            with upstream.at_most(NVD_SHARE if source.kind == "nvd_recent" else 1):
+                window = source.fetch(upstream, state)
         except Exception as exc:  # a source fault fails the pass but keeps state
             if upstream.refused > refused:
                 # The budget ended a request of this fetch, so the fault is the budget's and not the source's.
@@ -564,9 +576,9 @@ def _run_pass(
         turn = int(state.get("classify_turn", 0)) % len(units)
         units = units[turn:] + units[:turn]
         state["classify_turn"] = turn + 1
-        # A feed that names the same CVE in this pass says more than the catalogue row, so its item goes first. A row
+        # A feed that names the same CVE in this pass says more than a catalogue row, so its item goes first. A row
         # an earlier pass had to carry keeps its place in the rotation: busy feeds must not hold it back again.
-        units.sort(key=lambda unit: unit[0].kind == "kev" and not carried.get(unit[0].id))
+        units.sort(key=lambda unit: unit[0].kind in _CATALOGUE_KINDS and not carried.get(unit[0].id))
 
     # What the state already owns, read once: an out-of-scope webhook retry must not record a disposition for
     # an identifier that a queued or parked message owns and will report itself.
@@ -605,7 +617,7 @@ def _run_pass(
         # The policy may have changed while these waited: scope applies at classification time, not arrival.
         earlier = [item for item in earlier if core.passes_filter(item, policy)]
         trusted = {item.guid for item in earlier}
-        if source.kind == "kev":
+        if source.kind in _CATALOGUE_KINDS:
             trusted.update(item.guid for item in items)  # its cursor decided that they are news, not their age
         if earlier:
             known = {item.guid for item in items}

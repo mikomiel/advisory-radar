@@ -899,6 +899,7 @@ What bounds the lookups of one pass is therefore explicit, and none of it is a s
 | CVEs re-scored, because they are due | 10 |
 | NVD requests, shared by the re-scores, the drain and the classification | 10 |
 | NVD requests the drain may make of those | 5, so a large advisory cannot leave the new items without a score |
+| Pages of an [`nvd_recent` source](sources.md#recent-nvd-records) | not counted here; at most half of the time the source fetches have left |
 | Candidates classified, per source | 15, each looking up at most 10 CVEs |
 
 **KEV evidence does not wait.** A capped CVE is read against the KEV catalogue on every pass, whatever the budget

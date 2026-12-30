@@ -1,4 +1,4 @@
-"""Built-in source plugins: RSS/Atom, the FreshRSS GReader export, changedetection.io, webhooks, CSAF and CISA KEV."""
+"""Built-in source plugins: RSS/Atom, the FreshRSS export, changedetection.io, webhooks, CSAF, CISA KEV and NVD."""
 
 from __future__ import annotations
 
@@ -6,12 +6,12 @@ import hashlib
 import time
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from . import csaf, feeds, messages
+from . import csaf, feeds, messages, nvd
 from .catalogue import SOURCE_SPECS
 from .config import _bool_option
-from .core import DAY, KEV_SWEEP_DAYS, Item, _host, dsa_id, extract_ids, passes_filter, stored_text_keys
+from .core import DAY, KEV_SWEEP_DAYS, Item, _cap, _host, dsa_id, extract_ids, passes_filter, stored_text_keys
 from .http import Http, header, json_text, parse_json
 from .kev import KEV_ROW_FIELDS
 from .plugins import Source, SourceWindow
@@ -656,17 +656,6 @@ class KevSource:
         self.reading: KevReading | None = None
         self._cursor: dict | None = None
 
-    def _stored(self, state: dict) -> tuple[int, frozenset[str]] | None:
-        group = state.get("kev")
-        stored = group.get(self.id) if isinstance(group, dict) else None
-        if stored is None:
-            return None
-        day = stored.get("day") if isinstance(stored, dict) else None
-        known = stored.get("known") if isinstance(stored, dict) else None
-        if type(day) is not int or not isinstance(known, list) or any(not isinstance(cve, str) for cve in known):
-            raise SourceError(f"the stored KEV cursor of {self.id} is invalid; not starting over")
-        return day, frozenset(known)
-
     def fetch(self, http: Http, state: dict) -> SourceWindow:
         self._cursor = None
         reading = self.reading
@@ -680,7 +669,7 @@ class KevSource:
         problems: list[str] = []
         oldest = reading.today - KEV_SWEEP_DAYS
         undated = reading.cves - reading.added.keys()
-        stored = self._stored(state)
+        stored = _known_cursor(state, "kev", self.id, "day")
         if stored is not None:
             # A clock that stepped back must not hide rows until it has caught up, hence the smaller of the two.
             last, known = min(stored[0], reading.today), stored[1]
@@ -728,15 +717,146 @@ class KevSource:
 
     def commit(self, state: dict) -> None:
         """Advance the cursor only once the pipeline has captured this window's items, as the other sources do."""
-        if self._cursor is None:
-            return
-        group = state.get("kev")
-        group = group if isinstance(group, dict) else {}
-        group.pop(self.id, None)
-        if self._cursor:
-            group[self.id] = self._cursor
-            state["kev"] = group
+        _commit_cursor(state, "kev", self.id, self._cursor)
         self._cursor = None
+
+
+@dataclass(frozen=True)
+class NvdReading:
+    """What an ``nvd_recent`` source reads with: the scope, the time and the paced request (``core.Intel.nvd``)."""
+
+    policy: Policy
+    now: int
+    ask: nvd.Ask
+    #: A read outside a pass: show the matches of the last ``NVD_WINDOW`` instead of starting a cursor.
+    probe: bool = False
+
+
+#: Every read goes back this far behind the last one. The API filters on the time NVD added a CVE, so this covers a
+#: record that shows up late in the answers, a clock that is off, and one whose ``affected`` data comes after it.
+NVD_OVERLAP = DAY
+#: The most one read covers, the overlap included: a page or two, which fits in the smallest pass budget. A longer gap
+#: is caught up over several passes. The API allows 120 days. A read outside a pass covers this much too.
+NVD_WINDOW = 3 * DAY
+NVD_DETAIL = "https://nvd.nist.gov/vuln/detail/"
+NVD_OFF = "off: the watchlist has no products to match new NVD records with; add one on /watchlist"
+
+
+class NvdRecentSource:
+    """The CVEs newly published in the NVD whose ``affected`` data names a watched product.
+
+    State, under ``state["nvd_recent"][id]``: ``until``, the time up to which NVD was read, and ``known``, the CVEs of
+    the last ``NVD_OVERLAP`` before it that were judged, in scope or not. A read starts ``NVD_OVERLAP`` before
+    ``until`` and skips what is known, so a product added later brings nothing back. A CVE for which NVD names no
+    product yet is not known: it is read again until it leaves the overlap, and is then reported as a problem. The
+    first read only records the cursor, and leaves the ids free for a vendor advisory.
+    """
+
+    kind = "nvd_recent"
+
+    def __init__(self, source_id: str) -> None:
+        self.id = source_id
+        self.reading: NvdReading | None = None
+        self._cursor: dict | None = None
+
+    def fetch(self, http: Http, state: dict) -> SourceWindow:
+        self._cursor = None
+        reading = self.reading
+        if reading is None:
+            raise SourceError("the NVD request was not set up")
+        if not reading.policy.products:
+            self._cursor = {}  # forgotten, so that the first read with products is a first read again
+            return SourceWindow(self.id, (), False, _host(NVD_DETAIL), off=NVD_OFF)
+        now = reading.now
+        stored = _known_cursor(state, "nvd_recent", self.id, "until")
+        # A clock that stepped back must not leave a hole, hence the smaller of the two.
+        last, known = (min(stored[0], now), stored[1]) if stored else (now, frozenset())
+        start = last - (NVD_WINDOW if reading.probe else NVD_OVERLAP)
+        end = min(now, start + NVD_WINDOW)
+        records, unusable = nvd.read_published(reading.ask, start, end)
+        items: list[Item] = []
+        judged: list[str] = []
+        unnamed: list[str] = []
+        first = stored is None and not reading.probe
+        for record in records:
+            again = record.published >= end - NVD_OVERLAP  # the next read lists it once more
+            if again and (record.named or first) and not record.rejected:
+                judged.append(record.cve)
+            if first or record.rejected or record.cve in known:
+                continue
+            if record.named:
+                items += _nvd_items(record, reading.policy)
+            elif not again:
+                unnamed.append(record.cve)
+        problems: list[str] = []
+        if end < now:
+            problems.append(f"behind: read up to {time.strftime('%Y-%m-%d %H:%M', time.gmtime(end))} UTC only")
+        # Such a row stays in the overlap for a day and has no id to remember it by, so only more of them is news: a
+        # source with a problem ignores its interval, and would ask for the same megabytes on every pass.
+        if unusable > _number_of_unusable(state, self.id):
+            problems.append(f"{unusable} record(s) without a usable CVE id or date were not read")
+        if unnamed:
+            shown = ", ".join(unnamed[:5]) + (", ..." if len(unnamed) > 5 else "")
+            problems.append(f"NVD named no product for {len(unnamed)} CVE(s) within a day, so not matched: {shown}")
+        self._cursor = {"until": end, "known": sorted(judged), **({"unusable": unusable} if unusable else {})}
+        return SourceWindow(self.id, tuple(items), False, _host(NVD_DETAIL), tuple(problems))
+
+    def commit(self, state: dict) -> None:
+        """Advance the cursor only once the pipeline has captured this window's items, as the other sources do."""
+        _commit_cursor(state, "nvd_recent", self.id, self._cursor)
+        self._cursor = None
+
+
+def _number_of_unusable(state: dict, source_id: str) -> int:
+    count = ((state.get("nvd_recent") or {}).get(source_id) or {}).get("unusable", 0)
+    return count if type(count) is int else 0
+
+
+def _nvd_items(record: nvd.Record, policy: Policy) -> list[Item]:
+    """The item of a CVE, or none when no product it affects is in scope.
+
+    Each affected product is judged on its own, so an excluded one does not hide a watched one of the same CVE.
+    """
+    item = Item(
+        record.cve,
+        "",
+        NVD_DETAIL + record.cve,
+        record.description,
+        record.published,
+        (record.cve,),
+        "NVD",
+        "https://nvd.nist.gov/",
+    )
+    scoped = [(title, names) for title, names in record.affected if passes_filter(replace(item, names=names), policy)]
+    if not scoped:
+        return []
+    title = _cap(scoped[0][0], 100) + (f": {_cap(record.description, 120)}" if record.description else "")
+    return [replace(item, title=title, names="\n".join(names for _, names in scoped))]
+
+
+def _known_cursor(state: dict, group: str, source_id: str, at: str) -> tuple[int, frozenset[str]] | None:
+    """The stored (last read, known CVEs) of a ``kev`` or ``nvd_recent`` source, or None before its first read."""
+    sources = state.get(group)
+    stored = sources.get(source_id) if isinstance(sources, dict) else None
+    if stored is None:
+        return None
+    last = stored.get(at) if isinstance(stored, dict) else None
+    known = stored.get("known") if isinstance(stored, dict) else None
+    if type(last) is not int or not isinstance(known, list) or any(not isinstance(cve, str) for cve in known):
+        raise SourceError(f"the stored {group} cursor of {source_id} is invalid; not starting over")
+    return last, frozenset(known)
+
+
+def _commit_cursor(state: dict, group: str, source_id: str, cursor: dict | None) -> None:
+    """Store a cursor; None leaves the stored one alone, and an empty one forgets it."""
+    if cursor is None:
+        return
+    sources = state.get(group)
+    sources = sources if isinstance(sources, dict) else {}
+    sources.pop(source_id, None)
+    if cursor:
+        sources[source_id] = cursor
+        state[group] = sources
 
 
 class WebhookPayloadRefused(ValueError):
@@ -867,6 +987,7 @@ SOURCE_BUILDERS = {
     "webhook": lambda cfg, env: WebhookSource(cfg["id"]),
     "csaf": lambda cfg, env: CsafSource(cfg["id"], cfg["url"]),
     "kev": lambda cfg, env: KevSource(cfg["id"]),
+    "nvd_recent": lambda cfg, env: NvdRecentSource(cfg["id"]),
 }
 
 
@@ -884,6 +1005,8 @@ __all__ = [
     "FreshRssSource",
     "KevReading",
     "KevSource",
+    "NvdReading",
+    "NvdRecentSource",
     "RssSource",
     "SOURCE_BUILDERS",
     "SOURCE_SPECS",
