@@ -82,7 +82,8 @@ SOURCE_SPECS: dict[str, SourceSpec] = {
     ),
     "webhook": SourceSpec(
         kind="webhook",
-        summary="Items pushed to this instance's /webhooks/<id> endpoint, read from the state inbox.",
+        summary="Items pushed to this instance's /webhooks/<id> endpoint (or <prefix>/webhooks/<id> behind "
+        "ADVISORY_RADAR_ROOT_PATH), read from the state inbox.",
         required=(),
         optional=("tag", "enabled"),
         example={"id": "vendor-webhook", "type": "webhook"},

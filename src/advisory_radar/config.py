@@ -134,6 +134,34 @@ def forwarded_allow_ips(env: Mapping[str, str]) -> list[str]:
     return entries or list(DEFAULT_FORWARDED_ALLOW_IPS)
 
 
+ROOT_PATH_VARIABLE = "ADVISORY_RADAR_ROOT_PATH"
+_RESERVED_ROOT_SEGMENTS = frozenset(
+    {"advisories", "alerts", "api", "config", "healthz", "inbox", "inventory", "login", "logout", "metrics"}
+) | frozenset(
+    {"openapi.json", "parked", "readyz", "reload", "run", "runs", "sources", "thresholds", "watchlist", "webhooks"}
+)
+
+
+def root_path(env: Mapping[str, str]) -> str:
+    """The URL prefix under which the web UI is published, from ``ADVISORY_RADAR_ROOT_PATH``."""
+    raw = env.get(ROOT_PATH_VARIABLE, "")
+    if raw in ("", "/"):
+        return ""
+    if any(ord(ch) <= 0x20 or ord(ch) >= 0x7F for ch in raw):
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: must contain printable ASCII characters without spaces")
+    if not raw.startswith("/"):
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: must start with '/'")
+    if "//" in raw or any(ch in raw for ch in ("?", "#", ":", "\\")) or ".." in raw:
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: {raw!r} is not a valid URL path prefix")
+    trimmed = raw[:-1] if raw.endswith("/") else raw
+    if "." in trimmed.split("/"):
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: {raw!r} must not contain '.' path segments")
+    first = trimmed.split("/", 2)[1]
+    if first in _RESERVED_ROOT_SEGMENTS:
+        raise ConfigError(f"{ROOT_PATH_VARIABLE}: {raw!r} conflicts with built-in route '/{first}'")
+    return trimmed
+
+
 def _expand(
     value: object, env: Mapping[str, str], resolved: list[str] | None = None, *, lenient: bool = False
 ) -> object:

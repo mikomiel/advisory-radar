@@ -147,7 +147,7 @@ from.
 | `rss` | Any RSS 2.0, Atom, RSS 1.0 or JSON Feed URL, or a page that advertises one; JSON Feed pagination is opt-in. | `url` | `tag`, `enabled`, `follow_next_url` |
 | `freshrss` | A FreshRSS shared query, read through its GReader JSON export. | `url`, `token` | `user`, `enabled` |
 | `changedetection` | Poll a changedetection.io instance; every watch whose page changed becomes one item. | `url`, `api_key` | `tag`, `enabled` |
-| `webhook` | Items pushed to this instance's `/webhooks/<id>` endpoint, read from the state inbox. | — | `tag`, `enabled` |
+| `webhook` | Items pushed to this instance's `/webhooks/<id>` endpoint (or `<prefix>/webhooks/<id>` behind `ADVISORY_RADAR_ROOT_PATH`), read from the state inbox. | — | `tag`, `enabled` |
 | `csaf` | A vendor's CSAF 2.0 provider directory, read through its `changes.csv`; each new or revised advisory becomes one item of vendor statements. | `url` | `enabled` |
 
 An accepted key is not always read by every kind: `tag` scopes a
@@ -355,7 +355,7 @@ statements about a CVE already reported is read but does not report it again.
 
 ## Inbound webhook payloads
 
-`/webhooks/<id>` accepts a JSON object in the generic form (`title`, plus
+`/webhooks/<id>` (publicly `<prefix>/webhooks/<id>` behind a prefix-stripping proxy when `ADVISORY_RADAR_ROOT_PATH` is set; loopback stays `/webhooks/<id>`) accepts a JSON object in the generic form (`title`, plus
 `summary`/`text`/`body`, `link`/`url`, `guid`, `source`, `ids`) or the
 changedetection.io native form, recognised by `watch_uuid` or `watch_url`
 (`watch_title`, `watch_url`, `diff`, `ids`). The generic form requires a
