@@ -1,0 +1,269 @@
+{
+  "schema": "product-catalogue.v1",
+  "broad_feed": {"url": "https://github.com/security-advisories.atom", "type": "rss", "security_only": true, "max_age_days": 7},
+  "products": [
+    {"id": "nextcloud", "name": "Nextcloud", "audiences": ["selfhosting"],
+     "aliases": ["nextcloud server"], "domains": ["nextcloud.com"],
+     "debian_packages": [],
+     "feeds": []},
+    {"id": "home-assistant", "name": "Home Assistant", "audiences": ["selfhosting"],
+     "aliases": ["home assistant", "homeassistant"], "domains": ["home-assistant.io"],
+     "debian_packages": [],
+     "feeds": []},
+    {"id": "vaultwarden", "name": "Vaultwarden", "audiences": ["selfhosting"],
+     "aliases": ["dani-garcia/vaultwarden"], "domains": [],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://github.com/dani-garcia/vaultwarden/releases.atom", "type": "rss", "security_only": false, "max_age_days": 180}
+     ]},
+    {"id": "jellyfin", "name": "Jellyfin", "audiences": ["selfhosting"],
+     "aliases": ["jellyfin server"], "domains": ["jellyfin.org"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://github.com/jellyfin/jellyfin/releases.atom", "type": "rss", "security_only": false, "max_age_days": 180}
+     ]},
+    {"id": "immich", "name": "Immich", "audiences": ["selfhosting"],
+     "aliases": ["immich-app"], "domains": ["immich.app"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://github.com/immich-app/immich/releases.atom", "type": "rss", "security_only": false, "max_age_days": 60}
+     ]},
+    {"id": "forgejo", "name": "Gitea / Forgejo", "audiences": ["selfhosting", "devops"],
+     "aliases": ["gitea"], "domains": ["forgejo.org", "gitea.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://blog.gitea.com/rss.xml", "type": "rss", "security_only": false, "max_age_days": 60},
+       {"url": "https://forgejo.org/releases/rss.xml", "type": "rss", "security_only": false, "max_age_days": 60}
+     ]},
+    {"id": "synology", "name": "Synology", "audiences": ["selfhosting"],
+     "aliases": ["diskstation manager"], "domains": ["synology.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://www.synology.com/api/rssfeed/security/en-global", "type": "rss", "security_only": true, "max_age_days": 90}
+     ]},
+    {"id": "qnap", "name": "QNAP", "audiences": ["selfhosting"],
+     "aliases": ["quts hero"], "domains": ["qnap.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://www.qnap.com/en/security-advisory/feed", "type": "rss", "security_only": true, "max_age_days": 120}
+     ]},
+    {"id": "truenas", "name": "TrueNAS", "audiences": ["selfhosting"],
+     "aliases": ["truenas scale"], "domains": ["truenas.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://security.truenas.com/index.xml", "type": "rss", "security_only": true, "max_age_days": 180}
+     ]},
+    {"id": "proxmox", "name": "Proxmox", "audiences": ["selfhosting", "devops"],
+     "aliases": ["proxmox ve"], "domains": ["proxmox.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://forum.proxmox.com/forums/announcements.7/index.rss", "type": "rss", "security_only": false, "max_age_days": 90}
+     ]},
+    {"id": "tailscale", "name": "Tailscale", "audiences": ["selfhosting"],
+     "aliases": ["tailscaled"], "domains": ["tailscale.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://tailscale.com/security-bulletins/index.xml", "type": "rss", "security_only": true, "max_age_days": 120}
+     ]},
+    {"id": "ollama", "name": "Ollama", "audiences": ["ai", "selfhosting"],
+     "aliases": ["ollama/ollama"], "domains": ["ollama.com"],
+     "debian_packages": [],
+     "feeds": []},
+    {"id": "vllm", "name": "vLLM", "audiences": ["ai"],
+     "aliases": ["vllm-project"], "domains": ["vllm.ai"],
+     "debian_packages": [],
+     "feeds": []},
+    {"id": "litellm", "name": "LiteLLM", "audiences": ["ai"],
+     "aliases": ["berriai"], "domains": ["litellm.ai"],
+     "debian_packages": [],
+     "feeds": []},
+    {"id": "langflow", "name": "Langflow", "audiences": ["ai"],
+     "aliases": ["langflow-ai"], "domains": ["langflow.org"],
+     "debian_packages": [],
+     "feeds": []},
+    {"id": "n8n", "name": "n8n", "audiences": ["ai", "selfhosting"],
+     "aliases": ["n8n-io"], "domains": ["n8n.io"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://community.n8n.io/c/security-advisories/40.rss", "type": "rss", "security_only": true, "max_age_days": 90}
+     ]},
+    {"id": "open-webui", "name": "Open WebUI", "audiences": ["ai", "selfhosting"],
+     "aliases": ["open webui", "openwebui"], "domains": ["openwebui.com"],
+     "debian_packages": [],
+     "feeds": []},
+    {"id": "pytorch", "name": "PyTorch", "audiences": ["ai"],
+     "aliases": ["torch ecosystem: pip"], "domains": ["pytorch.org"],
+     "debian_packages": [],
+     "feeds": []},
+    {"id": "hf-transformers", "name": "Transformers (Hugging Face)", "audiences": ["ai"],
+     "aliases": ["huggingface/transformers", "transformers ecosystem: pip"], "domains": [],
+     "debian_packages": [],
+     "feeds": []},
+    {"id": "magento", "name": "Magento / Adobe Commerce", "audiences": ["magento", "ecommerce"],
+     "aliases": ["adobe commerce", "magento 2", "magento open source", "mage-os", "mageos"], "domains": ["magento.com", "experienceleague.adobe.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://github.com/mage-os/mageos-magento2/releases.atom", "type": "rss", "security_only": false, "max_age_days": 120}
+     ]},
+    {"id": "sansec", "name": "Online shop attacks (Sansec research)", "audiences": ["magento", "ecommerce"],
+     "aliases": ["sansec research"], "domains": ["sansec.io"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://sansec.io/atom.xml", "type": "rss", "security_only": true, "max_age_days": 90}
+     ]},
+    {"id": "php-core", "name": "PHP", "audiences": ["magento", "ecommerce", "devops"],
+     "aliases": ["php-fpm", "php 8"], "domains": ["php.net"],
+     "debian_packages": ["php8.*"],
+     "feeds": [
+       {"url": "https://www.php.net/releases/feed.php", "type": "rss", "security_only": true, "max_age_days": 90},
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "composer-tool", "name": "Composer", "audiences": ["magento"],
+     "aliases": ["composer/composer", "getcomposer"], "domains": ["getcomposer.org"],
+     "debian_packages": ["composer"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "opensearch", "name": "OpenSearch", "audiences": ["magento", "devops"],
+     "aliases": ["opensearch-project"], "domains": ["opensearch.org"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://github.com/opensearch-project/OpenSearch/releases.atom", "type": "rss", "security_only": false, "max_age_days": 90}
+     ]},
+    {"id": "elasticsearch", "name": "Elasticsearch / Kibana", "audiences": ["magento", "devops"],
+     "aliases": ["elastic stack", "kibana"], "domains": ["elastic.co"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://discuss.elastic.co/c/announcements/security-announcements/31.rss", "type": "rss", "security_only": true, "max_age_days": 90}
+     ]},
+    {"id": "redis", "name": "Redis / Valkey", "audiences": ["magento", "devops"],
+     "aliases": ["valkey"], "domains": ["redis.io", "valkey.io"],
+     "debian_packages": ["redis", "valkey"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30},
+       {"url": "https://github.com/valkey-io/valkey/releases.atom", "type": "rss", "security_only": false, "max_age_days": 120}
+     ]},
+    {"id": "varnish", "name": "Varnish", "audiences": ["magento"],
+     "aliases": ["varnish cache"], "domains": ["varnish-cache.org"],
+     "debian_packages": ["varnish"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "mariadb", "name": "MariaDB / MySQL", "audiences": ["magento", "devops", "ecommerce"],
+     "aliases": ["mysql"], "domains": ["mariadb.org", "mysql.com"],
+     "debian_packages": ["mariadb*"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "rabbitmq", "name": "RabbitMQ", "audiences": ["magento", "devops"],
+     "aliases": ["rabbitmq-server"], "domains": ["rabbitmq.com"],
+     "debian_packages": ["rabbitmq-server"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "docker-engine", "name": "Docker", "audiences": ["devops", "selfhosting"],
+     "aliases": ["docker engine", "docker desktop", "moby", "containerd", "runc"], "domains": ["docker.com", "containerd.io"],
+     "debian_packages": ["containerd", "docker.io", "runc"],
+     "feeds": [
+       {"url": "https://docs.docker.com/security/security-announcements/index.xml", "type": "rss", "security_only": true, "max_age_days": null},
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "kubernetes", "name": "Kubernetes", "audiences": ["devops"],
+     "aliases": ["k8s", "kubelet", "kube-apiserver"], "domains": ["kubernetes.io"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://kubernetes.io/docs/reference/issues-security/official-cve-feed/feed.xml", "type": "rss", "security_only": true, "max_age_days": 180}
+     ]},
+    {"id": "gitlab", "name": "GitLab", "audiences": ["devops"],
+     "aliases": ["gitlab-ce", "gitlab-ee"], "domains": ["gitlab.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://docs.gitlab.com/releases/patch-releases.xml", "type": "rss", "security_only": false, "max_age_days": 60}
+     ]},
+    {"id": "jenkins", "name": "Jenkins", "audiences": ["devops"],
+     "aliases": ["jenkins plugin"], "domains": ["jenkins.io"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://www.jenkins.io/security/advisories/rss.xml", "type": "rss", "security_only": true, "max_age_days": 90}
+     ]},
+    {"id": "grafana", "name": "Grafana", "audiences": ["devops", "selfhosting"],
+     "aliases": ["grafana enterprise"], "domains": ["grafana.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://grafana.com/security/security-advisories/index.xml", "type": "rss", "security_only": true, "max_age_days": 90}
+     ]},
+    {"id": "nginx", "name": "nginx", "audiences": ["devops", "magento", "selfhosting"],
+     "aliases": ["nginx open source"], "domains": ["nginx.org"],
+     "debian_packages": ["nginx"],
+     "feeds": [
+       {"url": "https://nginx.org/index.rss", "type": "rss", "security_only": true, "max_age_days": 120},
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "apache-httpd", "name": "Apache httpd", "audiences": ["devops", "ecommerce"],
+     "aliases": ["apache http server", "apache2"], "domains": ["httpd.apache.org"],
+     "debian_packages": ["apache2"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "haproxy", "name": "HAProxy", "audiences": ["devops"],
+     "aliases": ["haproxy enterprise"], "domains": ["haproxy.com", "haproxy.org"],
+     "debian_packages": ["haproxy"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30},
+       {"url": "https://www.haproxy.com/feed", "type": "rss", "security_only": false, "max_age_days": 60}
+     ]},
+    {"id": "openssh", "name": "OpenSSH", "audiences": ["devops", "selfhosting", "magento"],
+     "aliases": ["openssh-server"], "domains": ["openssh.com"],
+     "debian_packages": ["openssh"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "openssl", "name": "OpenSSL", "audiences": ["devops", "magento"],
+     "aliases": ["libssl"], "domains": ["openssl.org", "openssl-library.org"],
+     "debian_packages": ["openssl"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "postgresql", "name": "PostgreSQL", "audiences": ["devops", "selfhosting"],
+     "aliases": ["postgres"], "domains": ["postgresql.org"],
+     "debian_packages": ["postgresql*"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "linux-kernel", "name": "Linux kernel", "audiences": ["devops", "selfhosting", "magento"],
+     "aliases": ["linux kernel"], "domains": ["kernel.org"],
+     "debian_packages": ["linux"],
+     "feeds": [
+       {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
+     ]},
+    {"id": "wordpress-core", "name": "WordPress core", "audiences": ["ecommerce"],
+     "aliases": ["wordpress core"], "domains": ["wordpress.org"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://wordpress.org/news/category/security/feed/", "type": "rss", "security_only": true, "max_age_days": 365}
+     ]},
+    {"id": "patchstack", "name": "WordPress plugins (Patchstack research)", "audiences": ["ecommerce"],
+     "aliases": ["patchstack research"], "domains": ["patchstack.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://patchstack.com/feed/1.xml", "type": "rss", "security_only": false, "max_age_days": 60}
+     ]},
+    {"id": "woocommerce", "name": "WooCommerce", "audiences": ["ecommerce"],
+     "aliases": ["woocommerce/woocommerce"], "domains": ["woocommerce.com"],
+     "debian_packages": [],
+     "feeds": []},
+    {"id": "prestashop", "name": "PrestaShop", "audiences": ["ecommerce"],
+     "aliases": ["friendsofpresta"], "domains": ["friendsofpresta.org", "prestashop-project.org"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://security.friendsofpresta.org/feed.xml", "type": "rss", "security_only": true, "max_age_days": 180},
+       {"url": "https://github.com/PrestaShop/PrestaShop/releases.atom", "type": "rss", "security_only": false, "max_age_days": 120}
+     ]},
+    {"id": "shopware", "name": "Shopware", "audiences": ["ecommerce"],
+     "aliases": ["shopware 6"], "domains": ["shopware.com"],
+     "debian_packages": [],
+     "feeds": [
+       {"url": "https://github.com/shopware/shopware/releases.atom", "type": "rss", "security_only": false, "max_age_days": 90}
+     ]}
+  ]
+}

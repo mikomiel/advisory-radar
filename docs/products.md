@@ -1,0 +1,80 @@
+# Products
+
+The product catalogue is a list of products that ships with the program, each with its watchlist
+row and its feeds. The picker on `/watchlist/products` copies what you tick into your own
+watchlist and sources, so you do not have to look up aliases and feed addresses.
+
+## Choose your products
+
+Open `/watchlist` and press **Add products from the catalogue**. Nothing is ticked when the page
+opens. Filter by audience, tick the products you run and press **Add to my list**. An audience is
+only a filter: a product can belong to several, and you can save once per audience.
+
+| Audience | For whom | Start with |
+|---|---|---|
+| Self-hosting | You run applications at home or for a small team. | The applications and the NAS or hypervisor you run, then Docker, the web server and OpenSSH. |
+| AI applications | You run models, agents or AI workflows. | The tools you run yourself. Most of them have no feed of their own, so add the broad source too. |
+| Magento development | You build or maintain Magento, Adobe Commerce or Mage-OS shops. | Magento, PHP, Composer and the services your shops use, and the Sansec research feed. |
+| DevOps | You operate servers, clusters and pipelines. | The base system (Linux kernel, OpenSSH, OpenSSL), then your platform and databases. |
+| Online shops | You run a shop, perhaps with an agency. | The shop platform you use and the research feed about shop attacks. |
+
+Tick what you run and not everything in an audience: each product you do not run only adds noise.
+
+## What a tick adds
+
+- **The product** becomes an ordinary watchlist row, with the Debian source packages it needs.
+- **Its security feeds** become ordinary `rss` sources. The Debian security feed is one source for
+  many products; the package list decides which of its advisories you see.
+- **A feed marked `release news, noisy`** is added only when you tick it. It announces every
+  release, and a release that names no CVE becomes a warning of unknown severity.
+- **The broad source**, `https://github.com/security-advisories.atom`, is added only when you tick
+  it. It covers packages from npm, PyPI, Composer and other ecosystems. It has no product filter,
+  so your watchlist does the filtering. It does not cover appliances, or advisories that a project
+  publishes only on its own pages.
+
+After saving, the rows and the sources belong to you. Edit them on `/watchlist` and
+`/config#sources`; a later version of the program does not change them. A product or a feed that
+you already have is shown as present and is not added again. Products are compared by id and feeds
+by address. A source that you switched off stays off, and the picker says so.
+
+Adobe's own Magento and Adobe Commerce bulletins come from a built-in reader and not from a feed:
+set `adobe_commerce: true` in the YAML file.
+
+A few feeds, such as Docker's, give no date for some entries. The program cannot tell that such an
+entry is old, so a new source of this kind can report old entries once.
+
+## Your first list narrows the scope
+
+Without a watchlist, or with an empty one, every advisory that arrives is judged. **The first
+product you save changes that**: from then on, an advisory that matches no product in your list is
+dropped, also from the sources you already had. Tick everything you want to hear about.
+
+When no list is saved yet, the packaged default accepts every Debian package (`*`). Your first save
+replaces that with the packages of the products you ticked, or keeps `*` if they have none. A `*` that
+is still there when you add your first Debian source gives way to the packages of your products then,
+and the page says so. If you run a product that is not in this catalogue, add its Debian packages on
+`/watchlist`. When a Debian source is already configured, `*` stays, and the picker shows that it is
+there. All other rows, packages and exclusions of a saved list stay, and the picker only adds to it.
+
+## When a save is refused
+
+The watchlist is saved first and the sources second. A page that is out of date, a list larger than
+16 KiB or a refused feed address writes nothing. If the watchlist was saved and the sources were
+not, the page says that step 2 failed. Open the picker again: the products are now shown as
+present, and you can tick their missing feeds.
+
+## What the catalogue does not promise
+
+Coverage is not complete. The catalogue holds a few dozen products, and the picker marks each
+product that has **no feed of its own; found only through a broad source**. Without the broad
+source, such a product brings no alerts at all. A vendor can also publish an advisory that none of
+these feeds carries.
+
+A GitHub workflow of this project reads every catalogue feed once a week and reports redirects,
+errors, empty feeds and feeds without a recent entry in one issue. A feed can therefore be broken
+for up to a week before the project notices, and a correction reaches you only with a new release.
+Your own instance shows the health of the sources you configured on `/sources`.
+
+The catalogue is `src/advisory_radar/products.json`. To propose a product, give its feed address
+and say whether the feed is only about security. `python scripts/check_product_feeds.py` checks
+every feed from your machine and changes nothing.
