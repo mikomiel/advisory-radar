@@ -54,6 +54,7 @@ from .config import (
     env_secret,
     expand_entry,
     load_document,
+    root_path,
     secret_values,
 )
 from .http import Http, RedactFilter, json_text, log_safe, private_destination, resolve_host, urllib_http
@@ -296,6 +297,25 @@ def _nav(active: str) -> str:
     return f"<nav class='links' aria-label='Main'>{''.join(links)}</nav>"
 
 
+_PREFIX_ATTR_RE = re.compile(r"(\s(?:href|action|formaction)=(['\"]))(/(?!/))")
+
+
+def _prefix_html(document: str, prefix: str) -> str:
+    """Prefix root-relative HTML navigation and form URLs when served beneath a subpath."""
+    if not prefix:
+        return document
+    return _PREFIX_ATTR_RE.sub(lambda match: f"{match.group(1)}{prefix}{match.group(3)}", document)
+
+
+def _route_path(request: Request) -> str:
+    """The request path with any ASGI ``root_path`` prefix stripped once."""
+    path = request.scope.get("path", request.url.path)
+    root = request.scope.get("root_path", "").rstrip("/")
+    if root and (path == root or path.startswith(f"{root}/")):
+        return path[len(root) :] or "/"
+    return path
+
+
 def page(
     title: str,
     body: str,
@@ -305,6 +325,7 @@ def page(
     minimal: bool = False,
     status_code: int = 200,
     headers: Mapping[str, str] | None = None,
+    prefix: str = "",
 ) -> HTMLResponse:
     """One page: the shared shell (head, navigation, title, footer) around a page's body.
 
@@ -326,7 +347,25 @@ def page(
         "<span class='probes'><a href='/healthz'>healthz</a><a href='/readyz'>readyz</a>"
         "<a href='/metrics'>metrics</a></span></footer></body></html>"
     )
+    document = _prefix_html(document, prefix)
     return HTMLResponse(document, status_code=status_code, headers=headers)
+
+
+def _page_for(prefix: str) -> Callable[..., HTMLResponse]:
+    if not prefix:
+        return page
+    return lambda *args, **kwargs: page(*args, prefix=prefix, **kwargs)
+
+
+def _redirect_for(prefix: str) -> Callable[..., RedirectResponse]:
+    if not prefix:
+        return RedirectResponse
+
+    def _redirect(url: str, status_code: int = 303, **kwargs) -> RedirectResponse:
+        target = f"{prefix}{url}" if url.startswith("/") and not url.startswith("//") else url
+        return RedirectResponse(target, status_code=status_code, **kwargs)
+
+    return _redirect
 
 
 class Auth:
@@ -2745,6 +2784,10 @@ def create_app(
     constructs the app from an already-loaded config. ``http`` is the transport a source probe uses; it is
     injectable so a test can answer without a network.
     """
+    prefix = root_path(env)
+    page = _page_for(prefix)
+    RedirectResponse = _redirect_for(prefix)  # noqa: N806
+
     bare_config = not isinstance(runtime, Runtime)
     if bare_config:
         # The environment is kept: a bare Config's document is already expanded, but a form value the operator
@@ -2780,11 +2823,11 @@ def create_app(
             finally:
                 pipeline.LOG.removeFilter(created_redactor)
 
-        app = FastAPI(title="advisory-radar", docs_url=None, redoc_url=None, lifespan=_lifespan)
+        app = FastAPI(title="advisory-radar", docs_url=None, redoc_url=None, lifespan=_lifespan, root_path=prefix)
         weakref.finalize(app, pipeline.LOG.removeFilter, created_redactor)
         app.state.detach_redaction = lambda: pipeline.LOG.removeFilter(created_redactor)
     else:
-        app = FastAPI(title="advisory-radar", docs_url=None, redoc_url=None)
+        app = FastAPI(title="advisory-radar", docs_url=None, redoc_url=None, root_path=prefix)
     auth = Auth(token)
 
     def webhook_source_ids() -> set[str]:
@@ -2818,19 +2861,20 @@ def create_app(
             return page(
                 "Error",
                 _notice(esc(exc.detail), "critical"),
-                active=_section(request.url.path),
+                active=_section(_route_path(request)),
                 actions=actions,
                 status_code=exc.status_code,
             )
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
 
     def _state_unavailable(request: Request, exc: SourceError | StoreUnavailable):
+        route = _route_path(request)
         detail = pipeline.redact(str(exc), secret_values(runtime.cfg))
-        LOG.warning("web %s: state unavailable: %s", request.url.path, log_safe(detail))
+        LOG.warning("web %s: state unavailable: %s", route, log_safe(detail))
         authenticated = auth.valid(request)
-        if request.url.path.startswith("/webhooks/"):
+        if route.startswith("/webhooks/"):
             return JSONResponse({"error": "state store is unavailable"}, status_code=503, headers={"Retry-After": "30"})
-        if request.url.path.startswith("/api/"):
+        if route.startswith("/api/"):
             message = detail if authenticated else "state store is unavailable"
             return JSONResponse({"error": "state store is unavailable", "detail": message}, status_code=503)
         actions = sign_out_form(request) if authenticated else ""
@@ -2842,7 +2886,7 @@ def create_app(
         return page(
             "State unavailable",
             _notice(notice, "critical"),
-            active=_section(request.url.path),
+            active=_section(route),
             actions=actions,
             status_code=503,
         )
@@ -3012,6 +3056,7 @@ def create_app(
                 httponly=True,
                 samesite="lax",
                 secure=not _insecure_cookies(env),
+                path=prefix or "/",
             )
             return response
         throttle.failed(peer)
@@ -3033,6 +3078,7 @@ def create_app(
             httponly=True,
             samesite="lax",
             secure=not _insecure_cookies(env),
+            path=prefix or "/",
         )
         return response
 

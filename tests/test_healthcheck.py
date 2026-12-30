@@ -23,7 +23,7 @@ import pytest
 import uvicorn
 
 from advisory_radar import cli, settings
-from advisory_radar.config import ConfigError, load_config
+from advisory_radar.config import ConfigError, load_config, root_path
 from advisory_radar.runtime import Runtime, read_config
 from advisory_radar.web import create_app
 
@@ -728,3 +728,92 @@ def test_test_notify_uses_shared_delivery_test_entry(tmp_path, monkeypatch):
     assert code == 0
     assert called_with == ["en"]
     assert sent and sent[0]["title"] == "shared-test-title"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, ""),
+        ("", ""),
+        ("/", ""),
+        ("/radar", "/radar"),
+        ("/radar/", "/radar"),
+        ("/ops/radar/", "/ops/radar"),
+    ],
+)
+def test_root_path_valid_values(raw, expected):
+    env = {} if raw is None else {"ADVISORY_RADAR_ROOT_PATH": raw}
+    assert root_path(env) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "radar",
+        "https://evil.example",
+        "/radar?x=1",
+        "/radar#x",
+        "/../x",
+        "/./x",
+        "/radar/.",
+        "//evil.example",
+        "/radar//x",
+        "/radar x",
+        "/radar:80",
+        "\\radar",
+        "/radar\\x",
+        "/radar\x00x",
+        "/rad\u00e4r",
+    ],
+)
+def test_root_path_rejects_invalid_values(raw):
+    with pytest.raises(ConfigError) as exc_info:
+        root_path({"ADVISORY_RADAR_ROOT_PATH": raw})
+    if any(ord(ch) <= 0x20 or ord(ch) >= 0x7F for ch in raw):
+        assert raw not in str(exc_info.value)
+
+
+def test_check_validates_root_path(tmp_path, monkeypatch, caplog):
+    _forbid_network(monkeypatch)
+    cfg_path = write_config(tmp_path, 8080)
+    ok = cli.main(["--config", str(cfg_path), "check"], env={"ADVISORY_RADAR_ROOT_PATH": "/ops/radar/"})
+    assert ok == 0
+    for bad in ("/radar?x=1", "/radar\x00x"):
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="advisory_radar"):
+            code = cli.main(["--config", str(cfg_path), "check"], env={"ADVISORY_RADAR_ROOT_PATH": bad})
+        assert code == 1
+        assert_one_plain_error(caplog)
+        assert "\x00" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("", ""), ("/", ""), ("/radar/", "/radar"), ("/ops/radar/", "/ops/radar")],
+)
+def test_run_passes_normalized_root_path_to_uvicorn(tmp_path, monkeypatch, raw, expected):
+    cfg_path = write_config(tmp_path, 8080)
+    started: dict[str, object] = {}
+    monkeypatch.setattr(cli, "install_sighup", lambda _rt: False)
+    monkeypatch.setattr(cli.pipeline, "run_pass", lambda *_a, **_kw: 0)
+    monkeypatch.setattr(uvicorn, "run", lambda _app, **kw: started.update(kw))
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": "a" * 32, "ADVISORY_RADAR_ROOT_PATH": raw}
+    assert cli.main(["--config", str(cfg_path), "run"], env=env) == 0
+    assert started["root_path"] == expected
+
+
+def test_run_rejects_invalid_root_path_before_starting_uvicorn(tmp_path, monkeypatch, caplog):
+    cfg_path = write_config(tmp_path, 8080)
+    called = False
+
+    def fail_run(*_args, **_kwargs):
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(cli.pipeline, "run_pass", fail_run)
+    monkeypatch.setattr(uvicorn, "run", fail_run)
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": "a" * 32, "ADVISORY_RADAR_ROOT_PATH": "/radar?x=1"}
+    with caplog.at_level(logging.ERROR, logger="advisory_radar"):
+        assert cli.main(["--config", str(cfg_path), "run"], env=env) == 1
+    assert not called
+    assert_one_plain_error(caplog)

@@ -248,6 +248,15 @@ A plain-HTTP trial on one machine works with `ADVISORY_RADAR_INSECURE_COOKIES=1`
 (Compose) or in the env file (Podman). Do not keep that setting on an instance anyone else
 can reach.
 
+### Serving under a URL subpath
+
+Set `ADVISORY_RADAR_ROOT_PATH` (for example `/radar`) to publish the UI and cookie under a
+subpath; loopback `/healthz`, `/readyz`, and `/metrics` stay unchanged.
+
+- **Nginx:** `location = /radar { return 301 /radar/; }` and `location /radar/ { proxy_pass http://127.0.0.1:8080/; proxy_set_header Host $host; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto $scheme; }`
+- **Caddy:** `redir /radar /radar/ 301` and `handle_path /radar/* { reverse_proxy 127.0.0.1:8080 }`
+- **Traefik:** route ``PathPrefix(`/radar`)`` with `stripprefix` for `/radar`.
+
 ## Keeping secrets out of .env
 
 A mode 600 `.env` is enough on a host only you use. To keep a secret out of it:
@@ -452,6 +461,7 @@ container needs:
 | `ADVISORY_RADAR_WEBHOOK_SECRET` | Bearer secret of the inbound `/webhooks/<id>` endpoint. Ingestion is off without it. Same 24-character minimum |
 | `ADVISORY_RADAR_WEBHOOK_SECRET_FILE` | Path of a file holding that secret. Same rules as `ADVISORY_RADAR_AUTH_TOKEN_FILE` |
 | `ADVISORY_RADAR_FORWARDED_ALLOW_IPS` | Comma-separated addresses or networks of the reverse proxy whose `X-Forwarded-For` is believed, for the login throttle. Default: loopback only. See below |
+| `ADVISORY_RADAR_ROOT_PATH` | Optional URL path prefix (for example `/radar`) for serving the UI behind a subpath proxy. Loopback `/healthz` stays unchanged |
 | `ADVISORY_RADAR_CONFIG` | Config path (the image sets `/config/config.yml`) |
 | `ADVISORY_RADAR_PUBLIC_HTTPS` | `1` when TLS terminates in front of the container: sends HSTS. Off by default, because a wrong HSTS setting pins a browser to HTTPS |
 | `ADVISORY_RADAR_INSECURE_COOKIES` | `1` only for a plain-HTTP development instance: stops marking the session cookie `Secure` |
