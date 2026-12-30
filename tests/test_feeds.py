@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import time
 
@@ -840,15 +841,14 @@ def test_fetch_any_pages_stops_on_a_first_page_trusted_overlap():
     assert calls == [base], "a first-page overlap is complete; its next_url must not be followed or judged"
 
 
-def test_a_paginated_source_keeps_its_overlap_baseline_across_304():
+def test_a_first_opt_in_poll_answered_304_persists_the_overlap_baseline():
     base = "https://vendor.example.com/feed.json"
     second = base + "?page=2"
-    pages = {base: _json_feed_page(["old-1"]), second: _json_feed_page(["old-1"])}
-    state: dict = {"windows": {"vendor": ["vendor:old-1"]}}  # namespaced previous window fallback
+    state: dict = {
+        "feeds": {"vendor": {"url_digest": hashlib.sha256(base.encode()).hexdigest(), "etag": '"page-1"'}},
+        "windows": {"vendor": ["vendor:old-1"]},
+    }
     source = RssSource("vendor", base, follow_next_url=True)
-    source.fetch(_paged_http(pages, []), state)
-    source.commit(state)
-    assert state["feeds"]["vendor"]["window"] == ["old-1"]
 
     def not_modified(method, url, headers, body):
         assert headers["If-None-Match"] == '"page-1"'
@@ -856,13 +856,14 @@ def test_a_paginated_source_keeps_its_overlap_baseline_across_304():
 
     source.fetch(not_modified, state)
     source.commit(state)
-    assert state["feeds"]["vendor"]["window"] == ["old-1"], "304 keeps both validators and the baseline"
+    assert state["feeds"]["vendor"] == {
+        "url_digest": hashlib.sha256(base.encode()).hexdigest(),
+        "etag": '"page-1"',
+        "window": ["old-1"],
+    }
 
     calls: list[str] = []
-    changed = {
-        base: _json_feed_page(["new-1"], second),
-        second: _json_feed_page(["old-1"], base + "?page=3"),
-    }
+    changed = {base: _json_feed_page(["new-1"], second), second: _json_feed_page(["old-1"], base + "?page=3")}
 
     def http(method, url, headers, body):
         if url == base:
@@ -873,4 +874,17 @@ def test_a_paginated_source_keeps_its_overlap_baseline_across_304():
     window = source.fetch(http, state)
     assert [item.guid for item in window.items] == ["new-1", "old-1"]
     assert window.truncated is False and window.problems == ()
-    assert calls == [base, second], "the preserved baseline stops the walk at page 2"
+    assert calls == [base, second], "the persisted baseline stops the walk at page 2"
+
+
+def test_a_scope_reset_clears_the_baseline_instead_of_reusing_the_old_window():
+    base = "https://vendor.example.com/feed.json"
+    second = base + "?page=2"
+    # This is what ``pipeline._reset_validators_on_policy_change`` leaves behind: feeds cleared, windows kept.
+    state: dict = {"feeds": {}, "windows": {"vendor": ["vendor:old-1"]}}
+    pages = {base: _json_feed_page(["old-1"], second), second: _json_feed_page(["now-in-scope"])}
+    calls: list[str] = []
+    source = RssSource("vendor", base, follow_next_url=True)
+    window = source.fetch(_paged_http(pages, calls), state)
+    assert [item.guid for item in window.items] == ["old-1", "now-in-scope"]
+    assert calls == [base, second], "the full read after a scope change follows next_url into later pages"

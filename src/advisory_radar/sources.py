@@ -81,12 +81,15 @@ class RssSource:
         self._window: list[str] | None = None
 
     def _trusted_guids(self, state: dict, stored: object, same_feed: bool) -> frozenset[str]:
-        if isinstance(stored, dict) and same_feed:
-            window = stored.get("window")
-            if isinstance(window, list):
-                return frozenset(guid for guid in window if isinstance(guid, str))
-        elif stored is not None and not same_feed:
-            return frozenset()  # repointed URL: another feed's guids must not stop this walk
+        if stored is None:
+            return frozenset()  # a policy reset cleared the baseline; state["windows"] is stale then
+        if not isinstance(stored, dict) or not same_feed:
+            return frozenset()  # repointed URL or damaged record: another feed's guids must not stop this walk
+        window = stored.get("window")
+        if isinstance(window, list):
+            return frozenset(guid for guid in window if isinstance(guid, str))
+        # A validators-only record from before follow_next_url was enabled may use the stored previous window
+        # once; the 304 path persists it into the feed record so a later scope reset cannot revive it.
         windows = state.get("windows")
         previous = windows.get(self.id) if isinstance(windows, dict) else None
         if not isinstance(previous, list):
@@ -113,14 +116,14 @@ class RssSource:
                 validators["If-Modified-Since"] = stored["last_modified"]
         problems: tuple[str, ...] = ()
         if self.follow_next_url:
+            trusted = self._trusted_guids(state, stored, same_feed)
             export, fresh, problems = feeds.fetch_any_pages(
-                http,
-                self.url,
-                validators,
-                follow_next=True,
-                trusted_guids=self._trusted_guids(state, stored, same_feed),
+                http, self.url, validators, follow_next=True, trusted_guids=trusted
             )
-            if fresh is not None and not problems and not export.truncated:
+            if fresh is None:
+                if same_feed and not isinstance(stored.get("window"), list) and trusted:
+                    self._window = sorted(trusted)  # first opt-in poll answered 304; keep the fallback baseline
+            elif not problems and not export.truncated:
                 self._window = [entry.guid for entry in export.items]
         else:
             export, fresh = feeds.fetch_any(http, self.url, validators)
@@ -140,7 +143,14 @@ class RssSource:
         fresh, self._store = self._store, None
         pending_window, self._window = self._window, None
         if fresh is None:
-            return  # a 304 carries no validators and must not forget the stored ones or the baseline
+            # A 304 carries no validators and must not forget them. When a validators-only old record had no
+            # pagination window yet, persist the fallback baseline beside them now.
+            feeds_state = state.get("feeds")
+            if pending_window is not None and isinstance(feeds_state, dict):
+                current = feeds_state.get(self.id)
+                if isinstance(current, dict):
+                    feeds_state[self.id] = {**current, "window": pending_window}
+            return
         feeds_state = state.get("feeds")
         feeds_state = feeds_state if isinstance(feeds_state, dict) else {}
         digest = _url_digest(self.url)
