@@ -215,7 +215,12 @@ def digest_message(entries: Sequence[dict], *, language: str = DEFAULT_LANGUAGE)
     while lines and len(_digest_body(lines, omitted, language)) > budget:
         lines.pop()
         omitted += 1
+    # The newest queue time: the same advisories retried give the same value, and an equal text queued later does
+    # not (the ``matrix`` notifier derives its transaction id from it).
+    clocks = (entry.get("queued_at") or entry.get("first_attempt_at") for entry in entries)
+    stamps = [clock for clock in clocks if isinstance(clock, int)]
     return {
+        **({"queued_at": max(stamps)} if stamps else {}),
         "title": title,
         "body": _digest_body(lines, omitted, language),
         "tag": tag,

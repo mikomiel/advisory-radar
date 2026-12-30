@@ -43,6 +43,7 @@ import re
 import socket
 import time
 import urllib.parse
+import uuid
 from collections.abc import Callable
 
 from . import messages
@@ -250,6 +251,8 @@ _NTFY_MESSAGE_BYTES = 4096
 def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS) -> str:
     """``text`` within ``chars`` and ntfy's byte cap, never splitting a character and keeping the link it printed.
 
+    The ``matrix`` notifier cuts with it too.
+
     Pushover passes 1024 characters, which UTF-8 can never carry past the byte cap.
     """
 
@@ -418,6 +421,56 @@ class SlackWebhookNotifier:
         return _post_json(http, self.url, {}, payload)
 
 
+#: Characters of one Matrix message. ``_fit_message`` also caps it at 4096 UTF-8 bytes, so even with every byte
+#: JSON-escaped the request stays far below the 64 KiB event limit.
+_MATRIX_MESSAGE_CHARS = 4000
+
+
+def _matrix_txn_id(entry: dict) -> str:
+    """The transaction id of one message: the same on every retry, so a lost answer does not post it twice.
+
+    Only what delivery never rewrites goes in, not the attempt bookkeeping. The queue time separates equal texts
+    queued at different times. A message with no queue clock, such as a test send, is never the same message
+    twice, so it gets a random part instead.
+    """
+    stamp = entry.get("queued_at") or entry.get("first_attempt_at") or uuid.uuid4().hex
+    identity = [stamp, entry.get("kind"), entry.get("ids"), entry["title"], entry["body"]]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+class MatrixNotifier:
+    """A Matrix room through the client-server API: ``PUT .../rooms/{room}/send/m.room.message/{txnId}``."""
+
+    def __init__(self, notifier_id: str, url: str, token: str, room: str) -> None:
+        # The value is not echoed, because it may come from the environment.
+        if str(room).startswith("#"):
+            raise ValueError(
+                f"matrix notifier {notifier_id!r}: room is an alias; use the room id, which starts with '!'"
+            )
+        if not str(room).startswith("!"):
+            raise ValueError(f"matrix notifier {notifier_id!r}: room must be a room id, which starts with '!'")
+        self.id = notifier_id
+        self.url = f"{url.rstrip('/')}/_matrix/client/v3/rooms/{urllib.parse.quote(str(room), safe='')}"
+        self.token = token
+
+    def send(self, entry: dict, http: Http) -> int:
+        text = f"{to_plain(entry['title'])}\n{to_plain(entry['body']).strip()}".strip()
+        payload = {
+            "msgtype": "m.text",
+            "body": _fit_message(text, entry.get("link"), _MATRIX_MESSAGE_CHARS),
+            # An empty object says that nobody is mentioned, so "@room" in vendor text does not notify the room
+            # (Client-Server API, "User and room mentions").
+            "m.mentions": {},
+        }
+        status, _, _ = http(
+            "PUT",
+            f"{self.url}/send/m.room.message/{_matrix_txn_id(entry)}",
+            {"Content-Type": "application/json", "Authorization": f"Bearer {self.token}"},
+            json.dumps(payload).encode(),
+        )
+        return status
+
+
 def _smtp_header_value(value: object, name: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"smtp {name} must be a string")
@@ -545,6 +598,7 @@ NOTIFIER_BUILDERS = {
     "discord_webhook": lambda cfg, env: DiscordWebhookNotifier(cfg["id"], cfg["url"]),
     "webhook": lambda cfg, env: WebhookNotifier(cfg["id"], cfg["url"], cfg.get("headers") or {}, cfg.get("secret")),
     "matrix_webhook": lambda cfg, env: MatrixWebhookNotifier(cfg["id"], cfg["url"]),
+    "matrix": lambda cfg, env: MatrixNotifier(cfg["id"], cfg["url"], cfg["token"], cfg["room"]),
     "ntfy": lambda cfg, env: NtfyNotifier(
         cfg["id"],
         cfg["url"],

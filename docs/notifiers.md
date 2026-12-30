@@ -1,5 +1,5 @@
 # Notifiers
-Ten notifier types are built in, and the table below is the whole catalogue: a **required** key has no
+Eleven notifier types are built in, and the table below is the whole catalogue: a **required** key has no
 default, an **optional** one may be left out. A **reference** key holds the name of an environment variable,
 written `${NAME}` or `${NAME_FILE}`, and never the secret itself: the settings page accepts nothing else for it,
 and it only names a variable the YAML lists under `overlay_references` (see `configuration.md`, "Which variables
@@ -12,6 +12,7 @@ file; the page says so before anything is submitted. The same catalogue is on th
 | `discord_webhook` | A Discord channel webhook; the message is cut to fit one Discord message. | `url` | `enabled` | `url` | - |
 | `webhook` | Any JSON webhook: the whole structured message is posted, signed when a secret is set. | `url` | `secret`, `headers`, `enabled` | `url`, `secret` | `headers` |
 | `matrix_webhook` | A Matrix Hookshot or Element webhook; the bridge renders the Markdown. | `url` | `enabled` | `url` | - |
+| `matrix` | A Matrix room through the client-server API, sent as unencrypted plain text. | `url`, `token`, `room` | `enabled` | `url`, `token` | - |
 | `ntfy` | An ntfy topic, published through the server's JSON API. | `url`, `topic` | `priority`, `token`, `username`, `password`, `enabled` | `url`, `token`, `password` | - |
 | `gotify` | A Gotify server, posted to `/message` with the application token. | `url`, `token` | `priority`, `enabled` | `url`, `token` | - |
 | `pushover` | Pushover's message API, with an application token and a user or group key. | `token`, `key` | `priority`, `enabled` | `token`, `key` | - |
@@ -24,7 +25,7 @@ unique across sources and notifiers, and a notifier is built when it is enabled.
 any notifier key on any type and the builder ignores the keys it does not read, so the page shows only the keys
 of the type you chose.
 
-`ntfy`, `pushover`, `slack_webhook`, `smtp` and `log` show text as it arrives, so they get the message with the
+`matrix`, `ntfy`, `pushover`, `slack_webhook`, `smtp` and `log` show text as it arrives, so they get the message with the
 Markdown removed, and so does the `gotify` title. A URL that came from feed text gets a zero-width space after its `:`, so a client does not
 make it a link; the advisory link stays a normal URL. The other channels get the Markdown.
 
@@ -133,6 +134,49 @@ notifiers:
   - id: matrix
     type: matrix_webhook
     url: ${MATRIX_WEBHOOK_URL}
+```
+
+## matrix
+Sends to one room with the Matrix
+[client-server API](https://spec.matrix.org/latest/client-server-api/): `PUT
+<url>/_matrix/client/v3/rooms/<room>/send/m.room.message/<txnId>`. `url` is the homeserver base URL and `token` an
+access token, sent only in the `Authorization` header; both are reference keys. `room` is the room id, which starts
+with `!`. A `#alias` is refused. In YAML, quote the room id, because an unquoted `!` starts a tag.
+
+The message is `m.text` with the title and the body as plain text, cut to 4000 characters and 4096 UTF-8 bytes; a
+cut keeps the advisory link. The limit of a whole event is 64 KiB
+([Size limits](https://spec.matrix.org/latest/client-server-api/#size-limits)). There is no formatted body, and
+`m.mentions` is empty, so text from a feed, `@room` included, does not mention anyone
+([User and room mentions](https://spec.matrix.org/latest/client-server-api/#user-and-room-mentions)).
+
+- Use a dedicated bot account, so the token gives access to nothing else, and invite it to the room. The bot has to
+  be joined before it can send.
+- Use an unencrypted room. End-to-end encryption is not supported: in an encrypted room the message would still be
+  sent in clear text, and clients can warn about it or hide it.
+- To get a token, log the bot in once with `POST /_matrix/client/v3/login`
+  ([Login](https://spec.matrix.org/latest/client-server-api/#login)) and keep the `access_token` of the answer, or
+  copy the access token from a client that shows it (Element: **Settings**, **Help & About**). Logging that session
+  out revokes the token.
+- To get the room id, open the room settings (Element: **Advanced**, "Internal room ID").
+
+The `txnId` is a SHA-256 hash of the queued message, so a retry after a lost answer does not post it again. A test
+message gets a new one every time. A digest keeps its id while it covers the same advisories; when a retry covers
+more or fewer, it is a new message and can repeat lines that already arrived. The homeserver recognises a repeated
+id only for the same device and endpoint
+([Transaction identifiers](https://spec.matrix.org/latest/client-server-api/#transaction-identifiers)), so after a
+new login a retry can post twice. It also decides how long it remembers an id, so a parked message that you release
+much later can post again.
+
+This type differs from `matrix_webhook`, which posts to a bridge such as Hookshot, needs no account or room id and
+lets the bridge render the Markdown.
+
+```yaml
+notifiers:
+  - id: matrix-room
+    type: matrix
+    url: ${MATRIX_HOMESERVER_URL}
+    token: ${MATRIX_ACCESS_TOKEN}
+    room: '!abc:example.org'
 ```
 
 ## ntfy

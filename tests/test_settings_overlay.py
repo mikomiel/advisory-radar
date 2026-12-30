@@ -1261,6 +1261,7 @@ NOTIFIER_DESTINATIONS = {
     "discord_webhook": ("url",),
     "webhook": ("url",),
     "matrix_webhook": ("url",),
+    "matrix": ("url",),
     "ntfy": ("url",),
     "gotify": ("url",),
     # Pushover posts to a fixed endpoint, so no key can move its credentials.
@@ -1293,6 +1294,7 @@ OWNED_NOTIFIERS = {
     "discord_webhook": {"type": "discord_webhook", "url": "${N_URL}"},
     "webhook": {"type": "webhook", "url": "${N_URL}", "secret": "${N_SECRET}", "headers": {"X-Key": "${N_HEADER}"}},
     "matrix_webhook": {"type": "matrix_webhook", "url": "${N_URL}"},
+    "matrix": {"type": "matrix", "url": "${N_URL}", "token": "${N_TOKEN}", "room": "!abc:example.org"},
     "ntfy": {"type": "ntfy", "url": "${N_URL}", "topic": "alerts"},
     "gotify": {"type": "gotify", "url": "${N_URL}", "token": "${N_TOKEN}"},
     "slack_webhook": {"type": "slack_webhook", "url": "${N_URL}"},

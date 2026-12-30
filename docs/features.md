@@ -10,7 +10,7 @@ turns critical, and never re-sends what you already received.
 
 - Configurable source plugins: RSS/Atom/JSON Feed, FreshRSS (GReader API), changedetection.io (API poll + inbound webhook), generic inbound webhook, CSAF 2.0 provider directories (schema-checked vendor statements, first provider Red Hat); vendor enrichment for Debian DSA, php.net ChangeLog, Node.js security blog, Adobe APSB bulletins
 - Enrichment plugins: CVE.org, NVD, FIRST EPSS, CISA KEV, OSV, Debian security tracker
-- Notifier plugins: Discord webhook, Slack webhook, Matrix (Hookshot), ntfy, Pushover, Gotify, Apprise, generic webhook
+- Notifier plugins: Discord webhook, Slack webhook, Matrix (client-server API or Hookshot webhook), ntfy, Pushover, Gotify, Apprise, generic webhook
   (optionally signed), SMTP, and `log` (writes each message to the application log and delivers
   nothing, for a shadow run); digests per routing group and local quiet hours for non-critical
   messages
