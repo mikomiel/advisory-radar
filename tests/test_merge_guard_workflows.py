@@ -84,9 +84,7 @@ def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(name, job_
     assert document["concurrency"]["cancel-in-progress"] is False
     assert set(document["jobs"]) == {job_id} | ({"release"} if mode == "merge" else set())
     job = document["jobs"][job_id]
-    assert set(job) == {"runs-on", "timeout-minutes", "steps"} | (
-        {"if", "outputs"} if mode == "merge" else set()
-    )
+    assert set(job) == {"runs-on", "timeout-minutes", "steps"} | ({"if", "outputs"} if mode == "merge" else set())
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["timeout-minutes"] <= 10
     checkout, execute = job["steps"]
