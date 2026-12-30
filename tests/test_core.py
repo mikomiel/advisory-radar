@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from advisory_radar import core
 from advisory_radar.config import DEFAULT_THRESHOLDS
 
@@ -90,6 +92,130 @@ class TestFactsParsing:
             ]
         }
         assert core.nvd_facts(document) == (5.0, False, False)
+
+    def test_disagreeing_vectors_are_all_kept_with_their_providers(self):
+        v31, v40 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N", "CVSS:4.0/AV:L/AC:H/PR:H/UI:N"
+        cna = {
+            "metrics": [
+                {
+                    "cvssV3_1": {"baseScore": 9.8, "vectorString": v31},
+                    "cvssV4_0": {"baseScore": 5.1, "vectorString": v40},
+                }
+            ],
+            "problemTypes": [{"descriptions": [{"cweId": "CWE-79"}, {"cweId": "<b>CWE-1</b>"}, "damaged"]}],
+            "affected": [
+                {
+                    "product": "widget",
+                    "versions": [
+                        {"version": "1.0", "lessThan": "1.2", "status": "affected"},
+                        {"version": "2.0", "status": "unaffected"},
+                    ],
+                }
+            ],
+        }
+        options = [{"Exploitation": "poc"}, {"Technical Impact": "enormous"}]
+        adp = {
+            "providerMetadata": {"shortName": "CISA-ADP"},
+            "metrics": [
+                {"cvssV3_1": {"baseScore": 4.3, "vectorString": v31}},
+                {"other": {"type": "ssvc", "content": {"options": options}}},
+            ],
+        }
+        found = core.cve_org_evidence({"containers": {"cna": cna, "adp": [adp]}})
+        assert sorted(found["cvss"]) == [
+            ["CISA-ADP", "3.1", 4.3, v31],
+            ["CNA", "3.1", 9.8, v31],
+            ["CNA", "4.0", 5.1, v40],
+        ]
+        assert found["ssvc"] == {"Exploitation": "poc"}, "a missing or unknown decision point is no value"
+        assert found["cwe"] == ["CWE-79"] and found["affected"] == "widget 1.0 before 1.2"
+        assert core.cve_org_evidence({}) == {"cvss": [], "ssvc": {}, "cwe": [], "affected": ""}
+
+    def test_nvd_and_osv_evidence_reach_the_cache_without_another_request(self):
+        cve, ghsa, calls = "CVE-2099-0001", "GHSA-aaaa-bbbb-cccc", []
+        vector = "CVSS:4.0/AV:N/AC:L"
+        nvd = {
+            "id": cve,
+            "weaknesses": [{"description": [{"value": "CWE-20"}, {"value": "NVD-CWE-noinfo"}]}],
+            "metrics": {
+                "cvssMetricV31": [
+                    {
+                        "type": "Primary",
+                        "cvssData": {"version": "3.1", "baseScore": 5.0, "vectorString": "CVSS:3.1/AV:L"},
+                    },
+                    {"type": "Secondary", "cvssData": {"version": "3.1", "baseScore": 9.0}},
+                ]
+            },
+        }
+        answers = {
+            core.CVE_ORG_URL: {"cveMetadata": {"cveId": cve}, "containers": {"cna": {}}},
+            core.NVD_URL: {"vulnerabilities": [{"cve": nvd}]},
+            core.EPSS_URL: {"data": [{"cve": cve, "epss": "0.2", "percentile": "0.9", "date": "2099-01-02"}]},
+            core.OSV_URL: {
+                "id": ghsa,
+                "aliases": [cve],
+                "severity": [{"type": "CVSS_V4", "score": vector}],
+                "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-22"]},
+            },
+        }
+
+        def http(method, url, headers, body):
+            calls.append(url)
+            return 200, {}, json.dumps(next(v for k, v in answers.items() if url.startswith(k))).encode()
+
+        cache: dict = {}
+        intel = core.Intel(http, cache, lambda: 1000.0, lambda seconds: None)
+        intel.ghsa(ghsa)
+        fact = intel.cves([cve])[cve]
+        assert len(calls) == 4, "one request per provider, as before"
+        assert fact.cvss == 5.0 and cache[cve]["at"] == 1000
+        assert fact.evidence == cache[cve]["evidence"] == intel.cves([cve])[cve].evidence
+        assert fact.evidence["cvss"] == [
+            ["NVD", "3.1", 5.0, "CVSS:3.1/AV:L"],
+            ["NVD (secondary)", "3.1", 9.0, ""],
+        ]
+        assert fact.evidence["cwe"] == ["CWE-20"] and fact.evidence["epss_date"] == "2099-01-02"
+        assert cache[ghsa]["evidence"] == {"cvss": [["GHSA/OSV", "4.0", None, vector]], "cwe": ["CWE-22"]}
+
+    def test_the_kev_record_never_turns_a_failed_read_into_not_listed(self):
+        state = {**core.new_state(), "seen": {"CVE-2099-0001": {}, "CVE-2099-0002": {}}}
+        core.record_kev(state, frozenset(), False, {}, 10)
+        assert "kev_listed" not in state
+        listed = frozenset({"CVE-2099-0001", "CVE-2099-0009"})
+        core.record_kev(state, listed, False, {}, 20)
+        assert state["kev_listed"] == {"at": None, "listed": {"CVE-2099-0001": None}}
+        core.record_kev(state, listed, True, {"CVE-2099-0001": 1}, 30)
+        assert state["kev_listed"] == {"at": 30, "listed": {"CVE-2099-0001": "1970-01-02"}}
+        # Neither a failed read nor an older copy without the CVE takes it off the list or moves the time.
+        core.record_kev(state, frozenset(), False, {}, 40)
+        core.record_kev(state, frozenset({"CVE-2099-0002"}), False, {}, 50)
+        core.record_kev(state, listed, False, {}, 60)
+        assert state["kev_listed"] == {"at": 30, "listed": {"CVE-2099-0001": "1970-01-02", "CVE-2099-0002": None}}
+        core.record_kev(state, listed, True, {}, 70)
+        assert state["kev_listed"] == {"at": 70, "listed": {"CVE-2099-0001": None}}
+
+    def test_a_cve_first_seen_after_the_last_catalogue_read_is_unknown_not_unlisted(self):
+        state = {**core.new_state(), "seen": {"CVE-2099-0001": {"at": 20}, "CVE-2099-0002": {"at": 40}}}
+        state["pending"] = [{"ids": ["CVE-2099-0003"], "queued_at": 30}, {"ids": ["CVE-2099-0004"], "queued_at": 31}]
+        assert core.kev_listing(state, "CVE-2099-0001") == (None, None, None), "the catalogue was never read"
+        core.record_kev(state, frozenset({"CVE-2099-0009"}), True, {}, 30)
+        for cve, expected in {
+            "CVE-2099-0001": (False, None, 30),
+            "CVE-2099-0002": (None, None, None),
+            "CVE-2099-0003": (False, None, 30),
+            "CVE-2099-0004": (None, None, None),
+            "CVE-2099-0009": (None, None, None),
+        }.items():
+            assert core.kev_listing(state, cve) == expected, cve
+
+    def test_the_notes_about_unsent_advisories_have_a_hard_limit(self, monkeypatch):
+        monkeypatch.setattr(core, "MAX_UNSENT", 3)
+        state = core.new_state()
+        for n in range(5):
+            item = core.Item(f"g{n}", f"Title {n}", "https://vendor.example.com/a", "", None, ())
+            core._unsent(state, [f"CVE-2099-000{n}"], item, "backlog", "old", n)
+        assert [note["ids"] for note in state["unsent"]] == [[f"CVE-2099-000{n}"] for n in (2, 3, 4)]
+        assert len(state["seen"]) == 5, "the identifier and its outcome stay"
 
     def test_remote_unauth_token_exact(self):
         assert core.remote_unauth("CVSS:3.1/AV:N/AC:L/PR:N/UI:N")

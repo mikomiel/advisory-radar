@@ -38,6 +38,9 @@ CLASSIFY_STAGE = 1.0
 #: budget, which is also the longest one request may take) on every pass, and the re-scores and the drain behind it
 #: would never begin. What it leaves is theirs.
 KEV_SHARE = 0.5
+#: The share of what the pass has left, once everything is classified, that the extra lookups of new CVEs without a
+#: score may spend: about a minute at the default budget. Delivery waits for them, and they are asked again later.
+UNSCORED_SHARE = 0.1
 
 
 class PassBudget:

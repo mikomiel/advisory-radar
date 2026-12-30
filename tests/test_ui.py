@@ -459,6 +459,93 @@ def test_a_suppressed_advisory_shows_a_later_escalation(tmp_path):
     assert "suppressed" in page, "the original outcome is preserved, not overwritten"
 
 
+def advisory_text(client: TestClient, identifier: str) -> str:
+    response = client.get(f"/advisories/{_advisory_token(identifier)}")
+    assert response.status_code == 200
+    return response.text
+
+
+def test_a_suppressed_and_a_backlog_advisory_show_title_link_and_reason(tmp_path):
+    state = core.new_state()
+    low = core.Item(
+        "low", "Low <script>alert(1)</script>", "https://vendor.example.com/low", "", NOW, ("CVE-2099-0001",)
+    )
+    old = core.Item("old", "Old " + "x" * 500, "javascript:alert(1)", "", NOW - 30 * core.DAY, ("CVE-2099-0002",))
+
+    class Intel:
+        def cves(self, cves, **ignored):
+            return {cve: core.CveFacts(2.0, None, None, None, True) for cve in cves}
+
+    core.classify_new(state, [low, old], Intel(), frozenset(), True, NOW, "", None, thresholds=DEFAULT_THRESHOLDS)
+    client, token, _ = make_client(tmp_path, state=state)
+    sign_in(client, token)
+    page = advisory_text(client, "CVE-2099-0001")
+    assert "&lt;script&gt;alert(1)" in page and "<script>alert(1)" not in page
+    assert "<a href='https://vendor.example.com/low'" in page and "below CVSS 4: CVSS 2.0" in page
+    page = advisory_text(client, "CVE-2099-0002")
+    assert "more than 7 days before it was first seen" in page and "href='javascript" not in page
+    assert "x" * 200 not in page, "a long title is capped"
+    # The record in ``seen`` stays as small as it was, and the text beside it expires.
+    assert state["seen"]["CVE-2099-0001"] == {"at": NOW, "outcome": "suppressed"}
+    core._prune(state, NOW + core.UNSENT_KEEP)
+    assert state["unsent"] == [] and len(state["seen"]) == 2
+
+
+def test_the_advisory_page_shows_what_each_provider_measured(tmp_path):
+    cve, vector = "CVE-2099-0001", "CVSS:3.1/AV:N"
+    state = core.new_state()
+    state["seen"] = {name: seen(NOW) for name in (cve, "CVE-2099-0002", "CVE-2099-0003")}
+    state["kev_listed"] = {"at": NOW, "listed": {cve: "2099-01-02"}}
+    state["cache"] = {
+        cve: {
+            "at": NOW,
+            "cvss": 9.8,
+            "ssvc": "poc",
+            "epss": 0.25,
+            "percentile": 0.9,
+            "evidence": {
+                "cvss": [["CNA", "3.1", 9.8, vector], ["CISA-ADP", "4.0", 5.1, "<img src=x onerror=1>"], "damaged"],
+                "ssvc": {"Exploitation": "poc", "Technical Impact": "total"},
+                "cwe": ["CWE-79"],
+                "affected": "<b>widget</b> 1.0 before 1.2",
+                "epss_date": "2099-01-03",
+            },
+        },
+        "GHSA-aaaa-bbbb-cccc": {
+            "at": NOW - 60,
+            "cves": [cve],
+            "evidence": {"cvss": [["GHSA/OSV", "4.0", None, "CVSS:4.0/AV:L"]], "cwe": ["CWE-22"]},
+        },
+        # As the previous release wrote it.
+        "CVE-2099-0002": {"at": NOW, "cvss": 7.5, "ssvc": None, "epss": None, "percentile": None},
+    }
+    client, token, _ = make_client(tmp_path, state=state)
+    sign_in(client, token)
+    page = advisory_text(client, cve)
+    for text in ("CNA", "CISA-ADP", "GHSA/OSV", vector, "CVSS:4.0/AV:L", "<td>9.8</td>", "<td>5.1</td>"):
+        assert text in page
+    for text in ("listed, added 2099-01-02", "0.25, percentile 0.9, dated 2099-01-03", "CWE-79, CWE-22", "total"):
+        assert text in page
+    assert "&lt;b&gt;widget&lt;/b&gt; 1.0 before 1.2" in page and "<b>widget" not in page and "<img" not in page
+    unknown = "<span class='muted'>not measured</span>"
+    assert f"<dt>Automatable (SSVC)</dt><dd>{unknown}</dd>" in page
+    page = advisory_text(client, "CVE-2099-0002")
+    assert "<dt>CVSS score used</dt><dd>7.5</dd>" in page and "No CVSS vector is on record" in page
+    assert f"<dt>EPSS probability</dt><dd>{unknown}</dd>" in page and "not listed (catalogue read" in page
+    assert f"<dt>Measured (UTC)</dt><dd>{unknown}</dd>" in advisory_text(client, "CVE-2099-0003")
+
+
+@pytest.mark.parametrize("cvss", [3, True, [["CNA", "3.1", 10**400, "v"]]])
+def test_a_damaged_measurement_reads_not_measured_and_never_breaks_the_page(tmp_path, cvss):
+    cve = "CVE-2099-0001"
+    state = core.new_state()
+    state["seen"] = {cve: seen(NOW)}
+    state["cache"] = {cve: {"at": NOW, "cvss": 10**400, "epss": 10**400, "evidence": {"cvss": cvss}}}
+    client, token, _ = make_client(tmp_path, state=state)
+    sign_in(client, token)
+    assert "<dt>CVSS score used</dt><dd><span class='muted'>not measured</span></dd>" in advisory_text(client, cve)
+
+
 def test_a_legacy_record_shows_a_later_escalation(tmp_path):
     """A record written before snapshots existed still gains the events that arrived afterwards."""
     state = core.new_state()
