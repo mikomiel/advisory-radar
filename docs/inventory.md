@@ -36,16 +36,18 @@ Two ways in, both through the same code:
 advisory-radar never runs a scanner, never opens a repository or a container image, and needs no
 Docker socket. Run the scanner where the code or the image is (in CI, or from cron on the build
 host), write its JSON output to a file, and let the file reach advisory-radar by either way above.
+With the pinned release, a lockfile scan is `osv-scanner scan source --format json --lockfile <lockfile>`.
 Nothing in an imported file is executed, fetched or followed: it is decoded as UTF-8 JSON with the
 standard library and read field by field.
 
 ### The scanner this version reads
 
-The scan reader is written for the JSON output of **OSV-Scanner v2**. Each entry of
-`results[].packages[]` carries `package` (`name`, `version`, `ecosystem`), `vulnerabilities[]` (OSV
-records with `id`, `aliases` and `affected`) and, when call analysis ran, `groups[]` whose
-`experimentalAnalysis` member (also read as `experimental_analysis`) maps an id to
-`{"called": true|false}`. A document that is none of the three formats is refused, and so is a
+The scan reader is written for the JSON output of **OSV-Scanner v2** and is verified against the
+**v2.8.1** release (Linux amd64 binary, commit `1ee9155198d8701459969e99cf07c9520a7f2111`). Each
+entry of `results[].packages[]` carries `package` (`name`, `version`, `ecosystem`),
+`vulnerabilities[]` (OSV records with `id`, `aliases` and `affected`) and, when call analysis ran,
+`groups[]` whose `experimentalAnalysis` member (also read as `experimental_analysis`) maps an id
+to `{"called": true|false}`. A document that is none of the three formats is refused, and so is a
 member of the scan's own structure with the wrong type (`results`, `packages`, `package`,
 `vulnerabilities`, `groups`, an id or an alias), with a message that names the field. Two things are
 read only to decorate a finding and are never a reason to refuse the file: the OSV record's
@@ -58,9 +60,11 @@ the packages it found something in, so it can confirm that an advisory applies b
 an absent package is **unknown**, and so is a listed package at a fixed version, because another
 installed version of it can be missing from the scan.
 
-**What is and is not verified.** The tests read hand-written fixtures of this layout, not captured
-scanner output, and the exact release of the scanner is not pinned. Import the first real scan
-from your own pipeline and check what `/inventory` and the advisory pages show before relying on it.
+**What is and is not verified.** The tests read a scan captured from that v2.8.1 release
+(`tests/fixtures/osv-scanner-v2.8.1-npm-ini.json`, with `source.path` normalized to
+`package-lock.json`) alongside hand-written fixtures for each refusal and boundary. A later
+scanner release can add or rename fields, so import the first scan from your own pipeline and
+check what `/inventory` and the advisory pages show before relying on it.
 
 ## What the advisory page shows
 
