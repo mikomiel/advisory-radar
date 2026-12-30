@@ -11,6 +11,7 @@ import html
 import json
 import logging
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -888,6 +889,27 @@ def test_a_failed_probe_of_an_unsaved_source_gives_the_form_back_to_be_corrected
     assert "id='new-source'" in response.text and "id='settings'" in response.text, "the whole page, form open"
     assert [typed(response.text, name) for name in ("new:id", "new:url")] == ["vendor", FEED]
     assert not page.overlay_file.exists(), "a probe stores nothing"
+
+
+def test_a_kev_source_is_probed_without_a_url(tmp_path):
+    row = {
+        "cveID": "CVE-2099-1001",
+        "dateAdded": time.strftime("%Y-%m-%d", time.gmtime(NOW - 86400)),
+        "vendorProject": "Acme",
+        "product": "Widget",
+        "vulnerabilityName": "Acme Widget Injection Vulnerability",
+    }
+    body = json.dumps({"vulnerabilities": [row]}).encode()
+    page = Page(tmp_path, body=SOURCE_BODY, http=lambda method, url, headers, payload: (200, {}, body))
+    new = {"new:type": "kev", "new:id": "cisa"}
+    off = page.post("/config/sources/probe", **new)
+    assert "off: the watchlist has no products" in off.text and "id='new-source'" in off.text
+    product = {"id": "widget", "aliases": ["Widget"], "domains": []}
+    scope = {"schema": "security-watchlist.v1", "debian_source_packages": ["*"], "excluded_products": []}
+    (tmp_path / "watchlist.json").write_text(json.dumps({**scope, "products": [product]}))
+    answered = page.post("/config/sources/probe", **new)
+    assert "Answered with 1 entry." in answered.text and "Acme Widget Injection" in answered.text
+    assert not (tmp_path / "kev.json").exists(), "a probe stores nothing"
 
 
 def test_a_probe_that_cannot_start_for_a_missing_field_gives_the_form_back_too(tmp_path):

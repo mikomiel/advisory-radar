@@ -22,6 +22,9 @@ sources:
   - id: redhat-csaf
     type: csaf
     url: https://security.access.redhat.com/data/csaf/v2/advisories/
+  # Products on the watchlist that enter the CISA KEV catalogue, also when no feed above covers them.
+  - id: cisa-kev
+    type: kev
 
 # Uncomment ONLY after enabling BOTH discord and mail below (every route target must be enabled).
 # With only one notifier enabled, leave routes/default commented so all alerts go to it.

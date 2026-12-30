@@ -312,7 +312,7 @@ def _check(config_path: Path, runtime: Runtime, environment: Mapping[str, str], 
     return 0
 
 
-def _test_source(cfg: Config, args: argparse.Namespace, http: Http, environment: Mapping[str, str]) -> int:
+def _test_source(cfg: Config, args: argparse.Namespace, http: Http, environment: Mapping[str, str], now: int) -> int:
     """Fetch one source with empty state, print what it returns, and touch nothing else.
 
     The empty state makes the fetch unconditional (no stored ``ETag``/cursor) and nothing is committed: no
@@ -332,9 +332,12 @@ def _test_source(cfg: Config, args: argparse.Namespace, http: Http, environment:
         LOG.error("sources test: %s: %s", type(exc).__name__, exc)
         return 1
     try:
-        window = source.fetch(http, {})
+        window = pipeline.fetch_once(cfg, source, http, now)
     except Exception as exc:  # the command reports a source fault as its exit code, not a traceback
         LOG.error("sources test: %s: %s: %s", args.id, type(exc).__name__, exc)
+        return 1
+    if window.off:  # nothing was read, so this is not a source that works
+        print(f"{args.id}: {_terminal(window.off)}")
         return 1
     for item in window.items[: args.limit]:
         print(f"{_terminal(item.guid)}\t{_terminal(item.title)}\t{_terminal(item.link)}")
@@ -551,7 +554,7 @@ def main(
             return 1
         redactor = pipeline.attach_redaction(secret_values(cfg))
         try:
-            return _test_source(cfg, args, http, environment)
+            return _test_source(cfg, args, http, environment, int(clock()))
         finally:
             LOG.removeFilter(redactor)
     try:

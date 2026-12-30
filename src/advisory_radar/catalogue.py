@@ -102,6 +102,15 @@ SOURCE_SPECS: dict[str, SourceSpec] = {
         },
         docs_anchor="docs/sources.md",
     ),
+    "kev": SourceSpec(
+        kind="kev",
+        summary="New rows of the CISA KEV catalogue that name a product on your watchlist; off while the watchlist "
+        "has no products.",
+        required=(),
+        optional=("enabled",),
+        example={"id": "cisa-kev", "type": "kev"},
+        docs_anchor="docs/sources.md",
+    ),
 }
 
 

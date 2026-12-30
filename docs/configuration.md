@@ -921,6 +921,7 @@ after the day (UTC) it was first seen here gets one critical escalation. That ho
 warning, was already critical for another reason such as its vector, or was never sent (recorded as backlog or
 suppressed). The message quotes the first one when the state still has it.
 
+- To hear about an addition whose CVE is not on record, add a [`kev` source](sources.md#cisa-kev-catalogue).
 - An entry outside the watchlist's scope, a CVE that was already listed when its first message was written, and an
   addition older than 30 days send nothing. A new installation therefore does not report its backlog.
 - The addition counts as told when a channel accepted the message. While the message is queued or parked, no second

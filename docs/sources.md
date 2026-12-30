@@ -1,5 +1,5 @@
 # Sources
-Five source types are built in, and the table below is the whole catalogue: a
+Six source types are built in, and the table below is the whole catalogue: a
 **required** key has no default, an **optional** one may be left out. The same
 catalogue is on the `/sources` page of the web UI and in
 `advisory-radar sources list`, which needs no config file.
@@ -9,7 +9,9 @@ items, one `problem:` line for each part of its input the source could not read,
 whether its window was truncated. It exits non-zero when the window was truncated, when
 a problem was printed, or when the fetch failed. It sends no notification and writes no
 state, so it is safe to run while the service is polling. A `webhook` source is read from an
-empty inbox, so it prints no items: the command checks configuration, not intake.
+empty inbox, so it prints no items: the command checks configuration, not intake. A `kev`
+source prints the rows of the last 30 days that name a watched product. While the watchlist
+has no products it prints that the source is off, and exits non-zero.
 
 The same probe is a button. `/config#sources` can add a source without touching the file,
 and every type in the table below can be added there. The section lists each type with what
@@ -149,13 +151,14 @@ from.
 | `changedetection` | Poll a changedetection.io instance; every watch whose page changed becomes one item. | `url`, `api_key` | `tag`, `enabled` |
 | `webhook` | Items pushed to this instance's `/webhooks/<id>` endpoint (or `<prefix>/webhooks/<id>` behind `ADVISORY_RADAR_ROOT_PATH`), read from the state inbox. | — | `tag`, `enabled` |
 | `csaf` | A vendor's CSAF 2.0 provider directory, read through its `changes.csv`; each new or revised advisory becomes one item of vendor statements. | `url` | `enabled` |
+| `kev` | New rows of the CISA KEV catalogue that name a product on your watchlist; off while the watchlist has no products. | - | `enabled` |
 
 An accepted key is not always read by every kind: `tag` scopes a
 changedetection.io poll to one watch tag and the other kinds ignore it, so the
 column is only meaningful there; `user` names the FreshRSS account; `interval`
 thins that source's polling; and `enabled: false` keeps an entry in the file
 without building it. Disabling is not removing: a disabled source keeps the work it already
-captured -- carried candidates, feed validators, changedetection.io cursors and CSAF cursors -- and
+captured -- carried candidates, feed validators and changedetection.io, CSAF and KEV cursors -- and
 resumes from them when it is enabled again, while deleting the entry discards that stored work deliberately,
 cursors included, so a re-added source is read afresh. A declared id that cannot be resolved (its
 `${NAME}` reference has no value) keeps stored work rather than assuming removal, because the pass
@@ -352,6 +355,57 @@ interpret CPE or purl identifiers, flags or threats. Once caught up with no retr
 `If-None-Match` when the server provides a strong ETag; otherwise (including `Last-Modified`-only or
 weak-ETag responses), each pass reads the whole index. An alert is raised once per CVE, so a revision that only changes the
 statements about a CVE already reported is read but does not report it again.
+
+## CISA KEV catalogue
+
+A `kev` source reports a CVE that enters the CISA catalogue of known exploited vulnerabilities (KEV)
+when the row names a product on your [watchlist](configuration.md#watchlist). Without it, KEV only
+raises advisories that a feed has delivered, so a product with no feed of its own gives no alert
+while it is attacked.
+
+```yaml
+sources:
+  - id: cisa-kev
+    type: kev
+```
+
+**No extra request.** Every pass downloads the catalogue already, and the source reads that copy.
+While a `kev` source is active, `kev.json` also keeps the names and texts of the rows of the last 30
+days.
+
+**What an item says.** One row is one item. The title is the vendor, the product and the vulnerability
+name, the link is the CVE record on cve.org, the date is `dateAdded`, and the summary is CISA's
+description and required action. The item is critical because the CVE is in KEV.
+
+**Which rows match.** Products, and excluded products, are matched with the vendor, product and
+vulnerability name only. The description is not used, because it names other products: a flaw "in a
+PHP application" is not a flaw in PHP. The `domains` of a product are not used either.
+
+**When it is off.** The whole catalogue gains about 33 rows a month, so the source does nothing while
+the watchlist has no products. `/sources` shows it as `off` with the reason, `sources test` prints the
+reason, and `/metrics` has no sample for it. This is not a failure of the pass. The Debian package
+patterns, `*` included, are not products.
+
+**Which rows are new.** The first pass sends nothing. It records the day and the rows it saw, and
+does not put their CVE ids on record, so a later vendor advisory for one of them is still sent. After
+that, a row is new when the last read did not list it and its `dateAdded` is at most 7 days before
+that read. A source that was not read for a week therefore reports what it missed. After a gap of more
+than 30 days it reports the last 30 days, and says once that older rows were skipped. A product that you
+add to the watchlist later gets new rows only, and the first read after the source was off is a first
+read again.
+
+**One message for one CVE.** A CVE that a feed has delivered gets the
+[escalation for late KEV additions](configuration.md#after-the-window-late-kev-additions), or nothing
+when its message already said that it is in KEV. When a feed and the catalogue name a CVE in the same
+pass, the feed's item is sent. When the row came first, a later advisory that names only that CVE is a
+duplicate. An advisory that also names an identifier not on record, such as a GHSA id, is still sent, as
+for every source. With `adobe_commerce: true`, a CVE
+of a bulletin that is not yet reported as exploited is left to the KEV follow-up of that bulletin.
+
+**What fails.** When the catalogue cannot be read, the source is down in `/sources`, in
+`advisory_radar_source_up` and in the exit code of the pass, also when a cached copy exists. The next good
+read reports the rows that were added in between. A row out of scope that lacks one of its three names, and
+rows with no usable `dateAdded`, are reported as problems.
 
 ## Inbound webhook payloads
 
