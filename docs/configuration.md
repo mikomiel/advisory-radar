@@ -350,11 +350,10 @@ payload that a channel refuses and that carries no critical advisory never keeps
 does carry one from being tried in the same pass. A payload is what one request carries: a
 message, or the digest of the advisories one destination has not yet accepted. The rule behind
 the guarantee is that a failure does not end the pass. After the first failure (a refusal, an
-unreachable channel, a route that names no enabled notifier, or a message that cannot be parked
-because the parked list is full) the pass goes on, but it sends only payloads that carry a
-critical advisory. A payload with none waits for the next pass: it is not sent, and it does not
-count as an attempt for the messages it would have carried. A message, or a group's batch, that
-has already started still goes to all of its channels. A destination that already accepted
+unreachable channel, or a route that names no enabled notifier) the pass goes on, but it sends
+only payloads that carry a critical advisory. A payload with none waits for the next pass: it is
+not sent, and it does not count as an attempt for the messages it would have carried. A message,
+or a group's batch, that has already started still goes to all of its channels. A destination that already accepted
 an advisory is never sent it again. This matters most for digests. A destination that has accepted
 the critical advisory of a group is owed only that group's warnings, so its digest carries no
 critical advisory, and if it refuses that digest the critical advisories of the other groups are
@@ -366,6 +365,22 @@ attempt per pass, and a channel that is down receives one request for every crit
 digest, so the critical advisories reach the parking limit together. Warnings that no critical
 payload carries wait untouched. After a failure, a later critical advisory can reach a channel
 before an earlier one that the channel refused.
+
+The parked list holds at most 50 messages. When it is full, a message that has used its three
+attempts stays in the queue. It is not sent again and it is not discarded: it waits until you
+release or drop parked messages, and every pass reports a failure while it waits.
+
+- **Not blocked:** the other messages. A waiting message takes no place in the delivery window or
+  in the room for new advisories, so new advisories are still classified and sent, and the
+  warnings behind it are still tried.
+- **Blocked:** new advisories from feeds, critical ones included, once 50 messages wait in this
+  way. This limit keeps the queue bounded while a channel stays broken. The new advisories are kept
+  unclassified in the state and the log reports `classification stopped`. They are not lost, but
+  they are not sent either, even if the channel recovers, until you make room with
+  `release-parked`, `drop-parked` or `/parked` and fewer than 50 messages wait. The next pass moves
+  the waiting messages into the parked list, where they need a decision too, and the pass after it
+  classifies new advisories again. Escalations and Adobe Commerce bulletins are not counted by this
+  limit.
 
 A generic `webhook` notifier may carry a signing secret, referenced from the environment:
 
