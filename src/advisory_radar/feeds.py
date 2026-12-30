@@ -222,7 +222,7 @@ def _epoch_of(value: object) -> int | None:
             if moment.tzinfo is None:
                 moment = moment.replace(tzinfo=datetime.UTC)
             epoch = int(moment.timestamp())
-        except (TypeError, ValueError, OverflowError):
+        except TypeError, ValueError, OverflowError:
             continue
         return epoch if _plausible(epoch) else None
     return None
@@ -761,7 +761,7 @@ _HTML_HEAD_BYTES = 1024
 def _looks_like_html(body: bytes) -> bool:
     try:
         return _local(ET.fromstring(body).tag) == "html"
-    except (ET.ParseError, ValueError):
+    except ET.ParseError, ValueError:
         head = body.lstrip(b"\xef\xbb\xbf")[:_HTML_HEAD_BYTES].lower()
         return b"<!doctype html" in head or b"<html" in head
 

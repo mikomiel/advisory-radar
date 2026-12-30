@@ -53,8 +53,8 @@ def read_secret_file(path: str | None, reference: str) -> str:
         raise ConfigError(f"{reference}: no readable file")
     try:
         # ``is_file`` keeps a FIFO or a device from blocking the read: only a regular file is a secret file. It sits
-        # inside the ``try`` because Python 3.13 re-raises the ``OSError`` of a failed stat (a name that is too long,
-        # a directory that cannot be searched) with the path in its message; 3.14 returns ``False``.
+        # inside the ``try`` so that no ``OSError`` of a failed stat (a name that is too long, a directory that cannot
+        # be searched) can end the start with the path in its message, whether or not ``is_file`` raises it.
         if not Path(path).is_file():
             raise ConfigError(f"{reference}: no readable file")
         contents = Path(path).read_text(encoding="utf-8").strip()
@@ -289,7 +289,7 @@ def _threshold_number(raw: object, where: str) -> float:
         raise ConfigError(msg)
     try:
         number = float(raw.strip() if isinstance(raw, str) else raw)
-    except (OverflowError, ValueError):
+    except OverflowError, ValueError:
         raise ConfigError(msg) from None
     if not math.isfinite(number):
         raise ConfigError(msg)

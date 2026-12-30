@@ -595,7 +595,7 @@ def _number(value: object) -> float | None:
         return None
     try:
         number = float(value) if isinstance(value, (int, float, str)) else None
-    except (ValueError, OverflowError):
+    except ValueError, OverflowError:
         return None
     return number if number is not None and math.isfinite(number) else None
 
@@ -3051,7 +3051,7 @@ def stored_text_keys(row: Mapping[str, object]) -> dict[str, object]:
     try:
         for key in keys.values():
             messages.text(DEFAULT_LANGUAGE, key, **dict(fields))
-    except (KeyError, TypeError):
+    except KeyError, TypeError:
         LOG.warning(
             "item %s names words this version cannot write; its stored words are used",
             _log_id(str(row.get("guid", ""))),

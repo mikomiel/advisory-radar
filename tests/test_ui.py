@@ -661,8 +661,8 @@ def test_a_cursor_the_parser_cannot_nest_is_refused_as_malformed(monkeypatch):
     """A list nested past the parser's depth limit raises ``RecursionError``, which is not a ``ValueError`` (W5).
 
     A real request cannot carry enough brackets to prove this over HTTP: httpx caps a query at 64 KiB and
-    Python 3.14's parser needs about 100000 brackets, while 3.13 stops far earlier. The parser is made to
-    raise what it raises there, so the check does not depend on the interpreter that runs it.
+    the parser needs about 100000 brackets to give up, and its threshold differs between interpreters. It is made
+    to raise what it raises there, so the check does not depend on the interpreter that runs it.
     """
     from fastapi import HTTPException
 

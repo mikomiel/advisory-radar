@@ -18,7 +18,7 @@ uv run pytest -q
 uv run python scripts/check_no_estate_identifiers.py
 ```
 
-- Prerequisites: Python 3.13 or 3.14 and uv. `pyproject.toml` owns the range.
+- Prerequisites: Python 3.14 or 3.15 and uv. `pyproject.toml` owns the range.
 - Run these commands without asking. The tests use synthetic fixtures. They
   need no credential and no live feed.
 - A change is ready for a pull request when every command passes.

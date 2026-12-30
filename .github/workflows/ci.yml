@@ -26,14 +26,14 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
-          python-version: "3.13"
+          python-version: "3.15"
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          # An exact release of the uv line the image builds with (the Dockerfile's builder is 0.9), so a new uv
+          # An exact release of the uv line the image builds with (the Dockerfile's builder is 0.13), so a new uv
           # cannot change how CI reads the lock without a commit here. tests/test_ci_hardening.py keeps the
           # two lines together.
-          version: "0.9.30"
+          version: "0.13.17"
 
       - name: Install dependencies
         run: uv sync --frozen --group dev
@@ -274,7 +274,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.9.30"  # the same exact release as the ci job
+          version: "0.13.17"  # the same exact release as the ci job
 
       - name: Install dependencies
         run: uv sync --frozen --group dev --python 3.14

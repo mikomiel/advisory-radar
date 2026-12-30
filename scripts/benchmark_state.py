@@ -223,7 +223,7 @@ def _written_bytes() -> int | None:
         for line in Path("/proc/self/io").read_text(encoding="ascii").splitlines():
             if line.startswith("wchar:"):
                 return int(line.split()[1])
-    except (OSError, ValueError):
+    except OSError, ValueError:
         pass
     return None
 

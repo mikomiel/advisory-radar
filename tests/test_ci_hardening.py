@@ -53,7 +53,7 @@ def test_the_build_backend_is_an_exact_version():
 
 
 def test_setup_uv_installs_the_uv_family_of_the_image():
-    # The image's builder runs the 0.9 line of uv against the same lock, so CI runs an exact release of that line.
+    # The image's builder runs the 0.13 line of uv against the same lock, so CI runs an exact release of that line.
     dockerfile = (ROOT / "Dockerfile").read_text()
     family = re.search(r"^FROM ghcr\.io/astral-sh/uv:(\d+\.\d+)-", dockerfile, re.M)
     assert family, "the Dockerfile no longer names the uv family it builds with"

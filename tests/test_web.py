@@ -33,7 +33,7 @@ LOG = logging.getLogger("advisory_radar")
 TOKEN = "secret-token-0123456789abcdef"
 OTHER_TOKEN = "other-token-0123456789abcdef"
 WEBHOOK_SECRET = "webhook-secret-0123456789abcdef"
-#: Deeper than both the intake's 100-level limit and, on 3.13, the decoder's own limit.
+#: Far deeper than the intake's 100-level limit, and deep enough for some decoders to refuse by themselves.
 DEEP_PAYLOAD = b"[" * 10_000 + b"]" * 10_000
 
 
@@ -2092,8 +2092,8 @@ def test_the_native_webhook_guid_fingerprint_is_pinned(tmp_path):
 def test_a_deeply_nested_webhook_payload_is_refused_without_state(tmp_path):
     """#75 #84: an over-deep body is a client error with one literal answer on every supported interpreter.
 
-    3.13's decoder gives up before the depth guard; an interpreter that accepts the nesting reaches it. Both
-    answer the same 400, and neither writes state.
+    A decoder may give up before the depth guard; one that accepts the nesting reaches it. Both answer the same
+    400, and neither writes state.
     """
     response = post_webhook(tmp_path, content=DEEP_PAYLOAD)
     assert response.status_code == 400
