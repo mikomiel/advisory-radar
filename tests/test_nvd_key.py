@@ -115,17 +115,17 @@ def upstream(nvd: list, asked: list[str]):
     """One feed item whose only score is a LOW GHSA record; NVD answers with ``nvd[0]``."""
 
     def http(method, url, headers, body):
-        if "services.nvd.nist.gov" in url:
+        if url.startswith(core.NVD_URL):
             asked.append(url)
             return nvd[0]
-        if "cveawg.mitre.org" in url:
+        if url.startswith(core.CVE_ORG_URL):
             return 404, {}, b""
-        if "api.first.org" in url:
+        if url.startswith(core.EPSS_URL):
             return 200, {}, b'{"data": []}'
-        if "api.osv.dev" in url:
+        if url.startswith(core.OSV_URL):
             record = {"id": GHSA, "aliases": list(CVES), "database_specific": {"severity": "LOW"}}
             return 200, {}, json.dumps(record).encode()
-        if "cisa.gov" in url:
+        if url == core.KEV_URL:
             return 200, {}, b'{"catalogVersion": "1", "vulnerabilities": [{"cveID": "CVE-2099-9999"}]}'
         return 200, {}, FEED
 
