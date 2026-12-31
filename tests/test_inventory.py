@@ -1634,6 +1634,20 @@ def test_an_import_whose_state_was_not_saved_keeps_its_time(tmp_path, before, mo
     assert _verdict(inventory.load(path), 101) == ("unknown", "stale")
 
 
+def test_an_unsaved_import_in_the_second_of_the_last_saved_one_keeps_its_time(tmp_path):
+    directory, path, state, merge = _timed_merge(tmp_path)
+    (directory / "host-a.json").unlink()
+    merge(0)
+    saved = json.dumps(state)
+    drop(directory, "host-b.json", _rebuilt("2.0.0"))
+    merge(0)
+    state.clear()
+    state.update(json.loads(saved))
+    assert merge(100).data_at == NOW
+    drop(directory, "host-b.json", _rebuilt("3.0.0"))
+    assert merge(200).data_at == NOW + 200 * DAY, "a saved import bounds nothing"
+
+
 def test_an_upload_or_a_known_import_does_not_make_new_drop_content_old(tmp_path):
     directory, path, state, merge = _timed_merge(tmp_path)
     (directory / "host-a.json").unlink()

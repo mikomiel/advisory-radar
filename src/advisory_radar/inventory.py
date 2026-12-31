@@ -703,10 +703,14 @@ def _file_history(previous: object, path: Path) -> dict:
         if type(unrecorded_at) is not int:
             files, unrecorded_at = ({}, at) if imported else _stored_history(previous, path)
     elif type(unrecorded_at) is not int:
-        # The inventory is stored before the state. One that is newer than the last outcome is from a pass that stopped
-        # in between, so content that is not listed may be what that pass read.
+        # The inventory is stored before the state. One that is newer than the last outcome, or another one of the same
+        # second, is from a pass that stopped in between, so content that is not listed may be what that pass read.
         stored = _stored_drop(path)
-        if stored is not None and (type(at) is not int or stored.imported_at > at):
+        if stored is not None and (
+            type(at) is not int
+            or stored.imported_at > at
+            or (stored.imported_at == at and str(seen).removeprefix("merge:") != stored.sha256)
+        ):
             unrecorded_at = stored.data_at
     return {"files": files} | ({"unrecorded_at": unrecorded_at} if type(unrecorded_at) is int else {})
 
