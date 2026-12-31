@@ -26,8 +26,9 @@ of the type you chose.
 
 `ntfy`, `pushover`, `slack_webhook`, `smtp` and `log` show text as it arrives, so they get the message with the
 Markdown removed, and so does the `gotify` title. A URL that came from feed text gets a zero-width space after its `:`, so a client does not
-make it a link; the advisory link stays a normal URL. In `ntfy`, `pushover` and `slack_webhook` messages, an
-address that the ntfy `click` rule below refuses, such as an internal name or an IP address, is replaced by `…`.
+make it a link; the advisory link stays a normal URL. An address that the
+ntfy `click` rule below refuses, such as an internal name or an IP address, is replaced by `…`, and so is one too long
+for the message.
 The other channels get the Markdown.
 
 ## Adding a notifier from the web UI

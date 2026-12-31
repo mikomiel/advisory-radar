@@ -1208,6 +1208,66 @@ def test_pushover_and_slack_send_no_hidden_or_private_link(monkeypatch, link):
         assert not link.startswith("https://") or message == "body …"
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://127.0.0.1/private?ref=x1y2",
+        "https://127.0.0.1/x1y2/" + "a" * 3000,
+        "https://v.example.com/x1y2/" + "a" * 3000,
+    ],
+)
+def test_no_plain_text_channel_shows_a_private_or_cut_link_of_a_rendered_message(monkeypatch, caplog, link):
+    import smtplib
+
+    title, body = core.render(
+        tag="warning",
+        heading="Demo",
+        line="none",
+        note="",
+        ids=[],
+        summary="text",
+        link=link,
+        source_title="Demo",
+        source_url="",
+        feed_host="feeds.example.com",
+        published=None,
+        language="en",
+    )
+    entry = {"title": title, "body": body, "tag": "warning", "link": link}
+    mails: list = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs): ...
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def ehlo(self): ...
+
+        def send_message(self, message):
+            mails.append(message.get_content())
+            return {}
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    SmtpNotifier("s", "h", 25, "a@example.com", ["b@example.com"], None, None, False, False).send(entry, None)
+    calls: list = []
+    NtfyNotifier("n", "https://ntfy.example", "alerts").send(entry, recording_http(calls))
+    with caplog.at_level("INFO"):
+        LogNotifier("l").send(entry, None)
+    shown = [
+        mails[0],
+        caplog.text,
+        json.loads(calls[0][3])["message"],
+        _pushover_sent(entry)["message"],
+        _slack_sent(entry)["blocks"][1]["text"]["text"],
+    ]
+    assert all("Severity" in text for text in shown)
+    assert not [text for text in shown if "x1y2" in text or "127.0.0.1" in text]
+
+
 def test_a_push_message_never_ends_in_a_part_of_a_link():
     long_link = "https://vendor.example.com/" + "a" * 1100
     body = f"\n- Advisory: {core._autolink(long_link)}\n- more"

@@ -77,23 +77,23 @@ def _signature(secret: str, timestamp: str, body: bytes) -> str:
 
 
 #: One token of the Markdown ``core.render`` writes: an escaped URL scheme, a lone backslash left where a digest
-#: line was cut, an escaped character, our own ``<https://…>`` autolink, or a bold marker.
-_MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<((?i:https)://[^<>\s\\]*)>|\*\*")
+#: line was cut, an escaped character, our own ``<https://…>`` autolink, whole or cut, or a bold marker.
+_MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<((?i:https)://[^<>\s\\]*)(>?)|\*\*")
 
 
-def to_plain(text: str, *, guarded: bool = False) -> str:
+def to_plain(text: str) -> str:
     """The queued Markdown as plain text, for a channel that shows it raw.
 
     One left-to-right pass, so an escaped character is never read again as markup. A feed-supplied scheme gets a
     zero-width space, so a client that links bare URLs does not make a vendor's URL live; our own autolink becomes
-    a normal URL. The ``> `` quote prefix and the zero-width space after ``@`` stay. ``guarded`` is for a push service:
-    an address that ``_safe_click_url`` refuses, such as an IP address or an internal name, is left out.
+    a normal URL. It is left out when ``_safe_click_url`` refuses the address, such as an IP address or an internal
+    name, and when ``core.render`` cut it. The ``> `` quote prefix and the zero-width space after ``@`` stay.
     """
 
     def plain(match: re.Match) -> str:
         if match[0] == "\\://":
             return ":\u200b//"
-        if match[2] and guarded and _safe_click_url(match[2]) is None:
+        if match[2] and (not match[3] or _safe_click_url(match[2]) is None):
             return "…"
         return match[1] or match[2] or ""
 
@@ -325,7 +325,7 @@ class NtfyNotifier:
         payload = {
             "topic": self.topic,
             "title": title[:250],
-            "message": _fit_message(to_plain(entry["body"], guarded=True).lstrip("\n") or title, entry.get("link")),
+            "message": _fit_message(to_plain(entry["body"]).lstrip("\n") or title, entry.get("link")),
             "priority": self.priority,
             "tags": [entry["tag"]],
         }
@@ -383,7 +383,7 @@ class PushoverNotifier:
             "user": self.key,
             "title": title[:250],
             # The API refuses an empty message.
-            "message": _fit_message(to_plain(entry["body"], guarded=True).strip() or title, link, 1024),
+            "message": _fit_message(to_plain(entry["body"]).strip() or title, link, 1024),
             "priority": self.priority,
         }
         if link is not None and len(link) <= 512:
@@ -413,7 +413,7 @@ class SlackWebhookNotifier:
         title = to_plain(entry["title"])
         blocks = [
             {"type": "header", "text": plain(title, 150)},
-            {"type": "section", "text": plain(to_plain(entry["body"], guarded=True).strip() or title, 3000)},
+            {"type": "section", "text": plain(to_plain(entry["body"]).strip() or title, 3000)},
         ]
         if (link := _safe_click_url(entry.get("link"))) is not None:
             # The guard already refuses ``<``, ``>`` and ``|``, so the URL cannot end the link early.
