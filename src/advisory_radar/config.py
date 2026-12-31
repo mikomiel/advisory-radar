@@ -26,6 +26,7 @@ import yaml
 from .budget import DEFAULT_PASS_BUDGET_SECONDS, MAX_PASS_BUDGET_SECONDS, MIN_PASS_BUDGET_SECONDS
 from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS
 from .delivery import QuietHours, parse_quiet_hours
+from .http import _EMBEDDED_IPV4
 from .inventory import INVENTORY_NAME
 from .messages import DEFAULT_LANGUAGE, LANGUAGES
 from .routing import INVENTORY_STATUSES, MATCH_KEYS, SEVERITY_TAGS
@@ -384,6 +385,25 @@ def _thresholds(raw: object, *, base: Thresholds = DEFAULT_THRESHOLDS, context: 
     return thresholds
 
 
+#: The ways a decision model can be asked (``decide``).
+DECISION_PROTOCOLS = ("systemone", "openai-compatible")
+_DECISION_KEYS = frozenset({"protocol", "url", "model", "api_key", "timeout"})
+#: ``http.HTTP_TIMEOUT`` ends a wait for the first byte after 30 s, so a longer timeout would promise nothing.
+MAX_DECISION_TIMEOUT = 30
+
+
+@dataclass(frozen=True)
+class DecisionModel:
+    """The model that labels an advisory without a score (``decide``)."""
+
+    protocol: str
+    #: The base address, without ``/v1``.
+    url: str
+    model: str
+    api_key: str = field(default="", repr=False)
+    timeout: int = 10
+
+
 @dataclass(frozen=True)
 class Config:
     sources: tuple[dict, ...]
@@ -420,6 +440,8 @@ class Config:
     adobe_commerce: bool = False
     #: A free NVD API key: raises the anonymous 5-per-30 s limit to 50 and shortens the pace in ``core.Intel``.
     nvd_api_key: str = ""
+    #: YAML-only, because it decides where a description and a key are sent. ``None`` is off.
+    decision_model: DecisionModel | None = None
     #: The environment variables the settings overlay may reference, as family names (``X`` and ``X_FILE`` are
     #: one). YAML-only and empty by default: see :func:`unlisted_overlay_references`.
     overlay_references: frozenset[str] = frozenset()
@@ -526,6 +548,7 @@ _TOP_KEYS = {
     "hidden_source_hosts",
     "adobe_commerce",
     "nvd_api_key",
+    "decision_model",
     "routes",
     "default",
     "web",
@@ -743,7 +766,68 @@ def _credential_names(document: dict) -> set[str]:
     # id composed from that variable would publish the password wherever the id is shown.
     names |= _reference_names(document.get("storage"))
     names |= _reference_names(document.get("nvd_api_key"))
+    model = document.get("decision_model")
+    if isinstance(model, dict):
+        names |= _reference_names(model.get("api_key")) | _url_secret_names(model.get("url"))
     return names
+
+
+def _stays_near(host: str) -> bool:
+    """Whether a host is this machine or a private network, judged by its spelling: no name is resolved here.
+
+    A name without a dot (a container) and the suffixes reserved for private use count. An IPv6 wrapper around an IPv4
+    address (6to4, NAT64) does not, because the wrapped address can be public.
+    """
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # A leading digit can be an address in another notation, and that one may be public.
+        return ("." not in host and not host[0].isdigit()) or host.endswith(
+            (".localhost", ".local", ".internal", ".home.arpa")
+        )
+    return address.is_loopback or (address.is_private and not any(address in network for network in _EMBEDDED_IPV4))
+
+
+def _decision_model(raw: object) -> DecisionModel | None:
+    """The validated ``decision_model`` block. No message repeats a value: it may be an expanded credential."""
+    if raw is None:
+        return None
+    _require(isinstance(raw, dict), "decision_model must be a mapping")
+    unknown = {str(key) for key in raw} - _DECISION_KEYS
+    _require(not unknown, f"decision_model: unknown keys {sorted(unknown)}")
+    protocol, url, model, key = (raw.get(name) for name in ("protocol", "url", "model", "api_key"))
+    _require(
+        isinstance(protocol, str) and protocol in DECISION_PROTOCOLS,
+        f"decision_model.protocol must be one of {', '.join(DECISION_PROTOCOLS)}",
+    )
+
+    def plain(value: object) -> bool:
+        return isinstance(value, str) and value.isascii() and value.isprintable() and " " not in value
+
+    where = "decision_model.url must be an http or https address with a host"
+    _require(plain(url), where)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        raise ConfigError(where) from None
+    _require(parts.scheme in ("http", "https") and bool(host), where)
+    _require(
+        not any(char in parts.netloc for char in "@%\\") and "?" not in url and "#" not in url,
+        "decision_model.url must not carry a user name, a password, a query or a fragment",
+    )
+    _require(
+        plain(model) and 0 < len(model) <= 100,
+        "decision_model.model must be a model id of 1 to 100 printable ASCII characters without spaces",
+    )
+    key = "" if key is None else key.strip() if isinstance(key, str) else key
+    _require(plain(key), "decision_model.api_key must be a string, e.g. ${MODEL_API_KEY}")
+    _require(
+        not key or parts.scheme == "https" or _stays_near(host),
+        "decision_model.api_key needs an https url, unless the host is this machine or in a private network",
+    )
+    timeout = _int_option(raw.get("timeout", 10), "decision_model.timeout", 1, MAX_DECISION_TIMEOUT)
+    return DecisionModel(protocol, url.rstrip("/").removesuffix("/v1").rstrip("/"), model, key, timeout)
 
 
 #: The default for ``inventory.max_age_days``; the largest accepted value is 3650 (ten years).
@@ -1461,6 +1545,10 @@ def config_from_document(
     # Never in the message: this value is a credential (${NVD_API_KEY}) and the CLI logs configuration errors
     # before the redaction filter exists.
     _require(isinstance(raw_nvd_key, str), "nvd_api_key must be a string, e.g. ${NVD_API_KEY}")
+    # A state-only command asks no model, and its references may be unresolved.
+    decision_model = None if lenient else _decision_model(document.get("decision_model"))
+    if decision_model is not None and decision_model.api_key:
+        secret_values = tuple(sorted({*secret_values, decision_model.api_key}))
     return Config(
         sources=tuple(entry for entry in sources if entry.get("enabled", True)),
         notifiers=tuple(entry for entry in notifiers if entry.get("enabled", True)),
@@ -1479,6 +1567,7 @@ def config_from_document(
         adobe_commerce=_bool_option(document.get("adobe_commerce", False), "adobe_commerce"),
         allow_private_sources=_bool_option(document.get("allow_private_sources", False), "allow_private_sources"),
         nvd_api_key=raw_nvd_key.strip(),
+        decision_model=decision_model,
         thresholds=thresholds,
         source_thresholds=source_thresholds,
         warnings=warnings,

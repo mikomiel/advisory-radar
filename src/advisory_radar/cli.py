@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from . import __version__, core, notifiers, pipeline, updates, watchlist
+from . import __version__, core, decide, notifiers, pipeline, updates, watchlist
 from .catalogue import SOURCE_SPECS
 from .config import (
     MIN_SECRET_LENGTH,
@@ -312,6 +312,7 @@ def _check(config_path: Path, runtime: Runtime, environment: Mapping[str, str], 
     print(f"sources: {len(runtime.sources)}/{total_sources} enabled")
     print(f"notifiers: {len(runtime.notifiers)}/{total_notifiers} enabled")
     print(f"watchlist: {watchlist_status}")
+    print(f"decision model: {decide.describe(cfg.decision_model)}")
     print(f"level rule: {cfg.thresholds.level_rule}")
     print(f"include login required: {'true' if cfg.thresholds.include_login_required else 'false'}")
     print(f"warnings: {cfg.warnings}")

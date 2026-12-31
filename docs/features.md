@@ -24,6 +24,7 @@ turns critical, and never re-sends what you already received.
   [one summary a day](configuration.md#the-daily-summary) of the new ones. A warning that nothing can measure again is
   always sent. A CVE that nobody ever scores sends no message of its own by default: it is visible in the panel, and is
   sent when KEV lists it
+- An optional [decision model](configuration.md#decision-model), local or remote, that labels an advisory without a score
 - The level rule, the login setting and `warnings` can be chosen on `/config` or written in `config.yml`; a change
   applies to the next pass and sends nothing by itself
 - Severity decision per CVE with a 14-day re-evaluation window and one escalation per level. A new CVE

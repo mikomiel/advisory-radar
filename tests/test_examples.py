@@ -62,6 +62,15 @@ def test_example_config_parses():
     assert all(notifier["id"] and notifier["type"] for notifier in notifiers)
 
 
+def test_the_commented_decision_model_is_valid_once_it_is_uncommented():
+    text = EXAMPLE.read_text(encoding="utf-8")
+    [block] = re.findall(r"(?m)^# decision_model:\n(?:#   .*\n)+", text)
+    uncommented = re.sub(r"(?m)^# (  # )?", lambda match: "  " if match[1] else "", block)
+    document = {**load_document(EXAMPLE), **yaml.safe_load(uncommented)}
+    model = config_from_document(document, EXAMPLE, _dummy_env()).decision_model
+    assert model.protocol == "openai-compatible" and model.api_key == "dummy-value"
+
+
 def test_a_fresh_copy_starts_with_only_the_login_token(tmp_path):
     """The file a user copies, with only its state path moved off the container's /data onto a temporary directory."""
     text, moved = re.subn(

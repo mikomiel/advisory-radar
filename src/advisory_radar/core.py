@@ -833,10 +833,10 @@ def cve_org_evidence(document: Mapping) -> dict:
 
 
 def _description(document: Mapping) -> str:
-    """The English description that the CNA wrote in a CVE.org record."""
-    rows = [row for _, cna in _containers(document)[:1] for row in _dicts(cna.get("descriptions"))]
-    english = (row.get("value") for row in rows if str(row.get("lang")).lower().startswith("en"))
-    return next((text for text in english if isinstance(text, str)), "")
+    """The first English description that the CNA wrote; empty when it wrote none."""
+    texts = (row for name, held in _containers(document) if name == "CNA" for row in _dicts(held.get("descriptions")))
+    english = (row.get("value") for row in texts if str(row.get("lang")).lower().startswith("en"))
+    return next((text for text in english if isinstance(text, str) and text.strip()), "")
 
 
 def nvd_evidence(document: Mapping) -> tuple[list[list], list[str]]:
@@ -1022,6 +1022,8 @@ class Intel:
         self.affected: dict[str, dict] = {}
         #: The evidence of the lookups in progress, by CVE id; it is cached only with a complete measurement.
         self._evidence: dict[str, dict] = {}
+        #: The English description the CNA wrote for each CVE read in this pass, for ``decide``. Never in the state.
+        self.descriptions: dict[str, str] = {}
 
     def out_of_time(self) -> bool:
         """Whether the pass budget is spent, so that no lookup can be made now."""
@@ -1061,9 +1063,11 @@ class Intel:
             # A missing or different identity is not evidence about the requested CVE (an error body has none).
             return False, None, None, False
         cvss, ssvc, remote, malformed = cve_org_facts(document)
-        words = stated.in_record(_description(document), cve.upper())
+        description = _description(document)
+        words = stated.in_record(description, cve.upper())
         # The key says, if only with None, that this release read the text (``_news_statement``).
         self._evidence.setdefault(cve, {}).update(cve_org_evidence(document) | {"stated": words})
+        self.descriptions[cve] = description
         # An unreadable supported metric means the severity was not measured in full: fail closed.
         return (not malformed, cvss, ssvc, remote)
 
@@ -3173,6 +3177,7 @@ def classify_new(
     last_ok: int = 0,
     out_of_time: Callable[[], bool] = _never,
     panel: bool = False,
+    unmeasured: list[tuple[str, str]] | None = None,
 ) -> list[Item]:
     """Queue the items nobody has seen, oldest first, until the delivery cap, the lookup budget or the pass budget.
 
@@ -3207,6 +3212,9 @@ def classify_new(
 
     ``panel`` is ``warnings: panel``: an item judged a warning is recorded with its reason instead of queued, unless
     nothing could ever measure it again (``_stays_measurable``).
+
+    ``unmeasured``, when given, receives (CVE, its description) of each warning whose deciding CVE has no score, for
+    ``decide``.
 
     Returns the candidates left unclassified. The caller must carry them to the next pass: the feed window
     advances past them, so without that they can rotate out of the export unrecorded.
@@ -3561,6 +3569,16 @@ def classify_new(
             # held and leaves the room free, while a critical queued now consumes it.
             if sendable(queued):
                 sendable_pending += 1
+        decider = verdict.decider
+        if (
+            unmeasured is not None
+            and verdict.tag == "warning"  # So no CVE of it is in KEV or has active exploitation in SSVC.
+            and kev_known
+            and decider.facts.cvss is None
+            and decider.label is None
+            and (description := intel.descriptions.get(decider.identifier))
+        ):
+            unmeasured.append((decider.identifier, description))
         claimed.update(ids)
         LOG.info(
             "classified %s as %s%s",
@@ -3789,6 +3807,9 @@ def reevaluate(
         entry = watch[cve]
         entry_thresholds = _entry_thresholds(entry, thresholds, source_thresholds)
         current = _news_statement(entry, current, entry_thresholds)
+        if current.cvss is not None:
+            # A message can tell a score that a lookup, incomplete for another reason, does not store.
+            entry.pop("estimate", None)
         # Membership is positive evidence on its own; kev_known only gates the *absence*-based suppression.
         deciding = critical_reason(current, cve in kev, thresholds=entry_thresholds)
         if cve in deferred and not deciding:
