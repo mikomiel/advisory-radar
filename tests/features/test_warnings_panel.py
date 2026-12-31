@@ -404,6 +404,64 @@ def test_the_evidence_kept_for_the_panel_is_bounded_and_the_newest_stays(monkeyp
     assert not state["watch"] and set(state["cache"]) == set(cves[2:])
 
 
+@pytest.mark.parametrize("panel", [True, False])
+def test_the_bound_counts_cves_and_the_record_of_a_ghsa_stays_with_its_cve(monkeypatch, panel):
+    monkeypatch.setattr(core, "MAX_HELD_EVIDENCE", 2)
+    state, late = core.new_state(), NOW + 60 * DAY
+    pairs = [(f"CVE-2099-{number:04}", f"GHSA-aaaa-bbbb-{number:04}") for number in range(1, 4)]
+    for offset, (cve, ghsa) in enumerate(pairs):
+        source = labelled(vector=RCE)
+
+        def http(method, url, headers, body, *, source=source, cve=cve, ghsa=ghsa):
+            status, fields, raw = source(method, url.replace(cve, CVE), headers, body)
+            return status, fields, raw.replace(CVE.encode(), cve.encode()).replace(GHSA.encode(), ghsa.encode())
+
+        classify(state, http, f"{cve} {ghsa}", now=NOW + offset, panel=panel)
+        if not panel:
+            deliver_one(state, NOW + offset)
+    core._prune(state, late)
+    assert not state["watch"] and set(state["cache"]) == {*pairs[1], *pairs[2]}
+    core.sweep_kev(state, {pairs[1][0]: late // DAY}, late, thresholds=TAKEOVER)
+    message = deliver_one(state, late)
+    assert "CVSS 8.9 (approximate)" in message["body"] and "remote takeover risk" in message["title"]
+
+
+@pytest.mark.parametrize("change", ["lower", "withdrawn"])
+@pytest.mark.parametrize("swept", [True, False])
+def test_the_latest_record_of_a_ghsa_gives_the_score(change, swept):
+    state, later = core.new_state(), NOW + 2 * DAY
+    classify(state, labelled("HIGH"), f"{CVE} {GHSA}")
+    advisory = {"aliases": [CVE], "database_specific": {"severity": "LOW" if change == "lower" else "HIGH"}}
+    if change == "withdrawn":
+        advisory["withdrawn"] = "2099-05-15T00:00:00Z"
+    http = network(nvd=[], ghsa=advisory)
+    classify(state, http, f"{GHSA} CVE-2099-0002", now=later)
+    state["pending"].clear()
+    if swept:
+        state["watch"].clear()
+        core.sweep_kev(state, {CVE: later // DAY}, later, thresholds=TAKEOVER)
+    else:
+        again(state, http, later + DAY, kev=(CVE,))
+    message = deliver_one(state, later + DAY)
+    assert "8.9" not in message["body"]
+    assert ("CVSS 3.9 (approximate)" in message["body"]) is (change == "lower")
+
+
+def test_a_ghsa_speaks_for_a_cve_whose_own_lookup_never_ended():
+    state, late = core.new_state(), NOW + 60 * DAY
+    answers = labelled(vector=RCE)
+
+    def http(method, url, headers, body):
+        return (503, {}, b"") if url.startswith(core.CVE_ORG_URL) else answers(method, url, headers, body)
+
+    classify(state, http, f"{CVE} {GHSA}")
+    core._prune(state, late)
+    assert not state["watch"] and CVE not in state["cache"]
+    core.sweep_kev(state, {CVE: late // DAY}, late, thresholds=TAKEOVER)
+    message = deliver_one(state, late)
+    assert "CVSS 8.9 (approximate)" in message["body"] and "remote takeover risk" in message["title"]
+
+
 def test_the_cves_that_are_watched_take_no_room_from_the_evidence_of_the_others(monkeypatch):
     monkeypatch.setattr(core, "MAX_HELD_EVIDENCE", 2)
     state, late = core.new_state(), NOW + 20 * DAY

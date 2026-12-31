@@ -2311,7 +2311,9 @@ def _prune(state: dict, now: int, owed: Container[str] = ()) -> None:
     records = [*_dicts(state.get("unsent", ())), *(event for _, event in delivery_events(state))]
     records.sort(key=_event_at, reverse=True)
     noted = dict.fromkeys(cve for record in records for key in ("ids", "cves") for cve in _stored_list(record.get(key)))
-    held = (cve for cve in noted if cve in state["cache"] and cve not in state["watch"])
+    # The bound counts CVEs: the record of a GHSA stays with the CVE that it names.
+    measured = {cve for key, entry in state["cache"].items() for cve in (key, *_stored_list(entry.get("cves")))}
+    held = (cve for cve in noted if cve in measured and cve not in state["watch"] and CVE_RE.fullmatch(cve))
     kept = {*state["watch"], *itertools.islice(held, MAX_HELD_EVIDENCE)}
     for entry in (*state["pending"], *state.get("parked", ())):
         kept.update(_stored_list(entry.get("ids")))
@@ -2766,13 +2768,11 @@ def _suppressed(
     *,
     language: str = DEFAULT_LANGUAGE,
     vectors: Sequence[str] = (),
-    fallbacks: Mapping[str, float] | None = None,
 ) -> None:
     """Record an item that sends no message: a suppressed one, or a warning under ``warnings: panel``.
 
     ``level`` of a watch entry is what the reader was told, so it is the lowest one whatever ``judged`` says: a rise
-    to critical is news, and the level the item already has is not. ``fallbacks`` has the scores of the GHSAs that
-    alias a CVE: an unscored CVE that has one is not unmeasured (``send_unmeasured``).
+    to critical is news, and the level the item already has is not.
     """
     claimed = _claimed(state)
     # An identifier another message owns keeps that message's history: a suppressed message must not
@@ -2781,9 +2781,6 @@ def _suppressed(
     if verdict.tag == "warning":
         why = verdict.why or verdict.note or "a warning under the cvss rule"
         _unsent(state, own, item, "panel", f"{why}: {verdict.line}", now, vectors=vectors)
-        # The GHSA can arrive after the CVE that it scores, which an earlier item then put on the watch.
-        for cve in set(fallbacks or ()) & state["watch"].keys():
-            state["watch"][cve]["advisory_cvss"] = fallbacks[cve]
     else:
         why = verdict.why or f"below CVSS {thresholds.suppress_below_cvss:g}"
         _unsent(state, own, item, "suppressed", f"{why}: {verdict.line}", now)
@@ -2800,8 +2797,6 @@ def _suppressed(
         }
         if cve in verdict.skipped:
             watch["kev_only"] = True  # Never looked up: ``enrichment`` owes it a measurement.
-        if verdict.tag == "warning" and cve in (fallbacks or {}):
-            watch["advisory_cvss"] = fallbacks[cve]
         if source_id:
             # A suppressed advisory is watched too, and the source that recorded it is which numbers may judge
             # it later: without this, a re-evaluation would fall back to the global block and re-baseline a
@@ -3392,7 +3387,6 @@ def classify_new(
                 source_id=source_id,
                 language=language,
                 vectors=vectors,
-                fallbacks=osv_fallbacks,
             )
         else:
             # The identifiers this message introduces: the ones it owns, as opposed to the ids its text
@@ -3885,17 +3879,23 @@ def _queue_escalation(
 
 
 def _label_score(state: Mapping, cve: str) -> float | None:
-    """The highest score that the label of a GHSA about this CVE stands for, from the cache or the watch entry."""
-    held = [_number(entry.get("cvss")) for entry in state["cache"].values() if cve in _stored_list(entry.get("cves"))]
-    held.append(_number((state["watch"].get(cve) or {}).get("advisory_cvss")))
+    """The highest score that the label of a GHSA about this CVE stands for now.
+
+    The cache has the latest record of each GHSA, and ``_prune`` keeps it as long as the evidence of the CVE.
+    """
+    held = (_number(entry.get("cvss")) for entry in state["cache"].values() if cve in _stored_list(entry.get("cves")))
     return max((score for score in held if score is not None), default=None)
 
 
-def _held_facts(state: Mapping, cve: str) -> CveFacts | None:
-    """The last complete lookup of the CVE that the cache still holds, however old it is; None without one."""
+def _held_facts(state: Mapping, cve: str) -> CveFacts:
+    """The last complete lookup of the CVE that the cache still holds, however old it is, and what its GHSAs say.
+
+    Without such a lookup the facts are not ``complete``.
+    """
     held = state["cache"].get(cve)
     if not isinstance(held, dict):
-        return None
+        unknown = CveFacts(None, None, None, None, False, evidence={})
+        return _with_advisories(state["cache"], {cve: unknown})[cve]
     facts = CveFacts(
         *(_number(held.get(key)) if key != "ssvc" else held.get(key) for key in ("cvss", "ssvc", "epss", "percentile")),
         True,
@@ -3907,7 +3907,9 @@ def _held_facts(state: Mapping, cve: str) -> CveFacts | None:
 
 def _measured_before(state: Mapping, cve: str, facts: CveFacts) -> CveFacts:
     """``facts`` of a lookup that failed before it had a score, with the last measurement for what it did not answer."""
-    held = _held_facts(state, cve) or facts
+    held = _held_facts(state, cve)
+    if not held.complete and facts.evidence:
+        held = facts
     score = held.cvss if held.cvss is not None else _number((state["watch"].get(cve) or {}).get("cvss"))
     return replace(
         held,
@@ -3947,7 +3949,7 @@ def send_unmeasured(
     room = max(0, min(limit, DELIVERY_CAP - len(state["pending"])))
     for (_, title, link), cves in ordered[:room]:
         # A lookup can be complete and hold no score: the affected versions are known then.
-        facts = {cve: _held_facts(state, cve) or CveFacts(None, None, None, None, False) for cve in cves}
+        facts = {cve: _held_facts(state, cve) for cve in cves}
         _queue_escalation(
             state,
             cves[0],
@@ -4103,7 +4105,7 @@ def sweep_kev(
             # The takeover rule suppresses by impact too, and it may have judged this CVE before the setting changed.
             before = "low_impact"
         # What was measured last, while the cache has it (``_prune``); else the score of the first message.
-        facts = _held_facts(state, cve) or CveFacts(None, None, None, None, False)
+        facts = _held_facts(state, cve)
         if facts.cvss is None:
             facts = replace(facts, cvss=_number(score))
         note = unsent_note(state, cve) or {}

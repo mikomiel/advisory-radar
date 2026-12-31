@@ -1167,13 +1167,13 @@ the CVE, marked as approximate.
 the vectors and the SSVC values.
 
 The values come from the last lookup that every provider answered in full. A later lookup that fails keeps them and
-their time. They are kept while the CVE is watched or its message is queued. State from an earlier release has no such
+their time. They are kept while the CVE is watched or its message is queued, and after that for the 500 newest CVEs
+that a message or a panel note names, so that a late KEV message can use them. State from an earlier release has no such
 details: they read `not measured` until the next ordinary lookup of the CVE. The text kept per CVE is bounded: 16
 vectors, 16 CWE ids and 300 characters per text.
 
 In the state document, and so in `/api/state`, these are additive keys: `evidence` in an entry of `cache`,
-`rule_changed` in an entry of `watch` that another level rule judged before, `advisory_cvss` in one whose score came
-from a GHSA, `vectors` in an entry of `unsent`,
+`rule_changed` in an entry of `watch` that another level rule judged before, `vectors` in an entry of `unsent`,
 `first_at` in an entry of `seen` that rose from suppressed to the panel (the time of the first sight), `panel_since`
 (the first pass under `warnings: panel`), and
 `kev_listed` (`at`, when the catalogue was read, and `listed`, each identifier on record with the day it was added).
