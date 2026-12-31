@@ -4965,8 +4965,12 @@ def create_app(
             document = load_document(runtime.config_path, settings=overlay)
             stored_values = runtime.stored_secrets()
             if secrets:
+                coming = stored_values.revision + 1
                 stored_values = StoredSecrets(
-                    secrets_store.updated_records(stored_values.records, overlay, secrets, now=int(clock()))
+                    secrets_store.updated_records(
+                        stored_values.records, overlay, secrets, now=int(clock()), revision=coming
+                    ),
+                    revision=coming,
                 )
             candidate = config_from_document(document, runtime.config_path, runtime.environment, stored=stored_values)
             values += secret_values(candidate)
