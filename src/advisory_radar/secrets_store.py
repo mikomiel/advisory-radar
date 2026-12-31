@@ -9,6 +9,10 @@ Each record names the destination its values were entered for (:data:`DESTINATIO
 from a browser session and can be edited by hand, so a value whose destination no longer matches counts as missing:
 changing a host never sends an existing password to it.
 
+A destination can be a stored value itself, so each record also names the overlay revision of the save that entered it.
+The two files cannot be replaced in one step. A record from a later revision than the overlay beside it belongs to a
+save that did not finish, or to an overlay that was restored without this file, and counts as missing.
+
 The file is not encrypted. A key on the same volume would be read by whoever reads the file, and a key kept
 elsewhere needs the same step from the operator as ``${NAME_FILE}``, which already keeps the value off the volume.
 
@@ -155,10 +159,12 @@ def destination_changed(before: Mapping[str, object], after: Mapping[str, object
 def _valid_record(identifier: str, record: object) -> bool:
     if re.fullmatch(r"[A-Za-z0-9._-]+", identifier) is None or not isinstance(record, dict):
         return False
-    if set(record) != {"type", "dest", "values", "set_at"}:
+    if set(record) != {"type", "dest", "values", "set_at", "revision"}:
         return False
     kind, dest, values, set_at = record["type"], record["dest"], record["values"], record["set_at"]
     if not isinstance(kind, str) or kind not in DESTINATION_KEYS or type(set_at) is not int:
+        return False
+    if type(record["revision"]) is not int:
         return False
     if not isinstance(dest, dict) or not set(dest) <= set(DESTINATION_KEYS[kind]):
         return False
@@ -215,13 +221,20 @@ def write_records(path: Path, records: dict[str, dict]) -> None:
 
 
 def updated_records(
-    records: Mapping[str, dict], overlay: Mapping[str, object], entered: Mapping[str, Mapping[str, str]], *, now: int
+    records: Mapping[str, dict],
+    overlay: Mapping[str, object],
+    entered: Mapping[str, Mapping[str, str]],
+    *,
+    now: int,
+    revision: int,
 ) -> dict[str, dict]:
     """The records that belong to ``overlay`` once the ``entered`` values (notifier id, then key) are added.
 
-    A record whose notifier is gone, has another type or no longer uses a stored value is left out. For a notifier
-    with entered values, the values not entered again are kept only while every destination key is unchanged,
-    otherwise all of them must be entered: a kept value must never follow a destination it was not entered for.
+    ``revision`` is the one this save gives the overlay. A record that already names it or a later one is left out: the
+    save it came from did not finish. So is a record whose notifier is gone, has another type or no longer uses a
+    stored value. For a notifier with entered values, the values not entered again are kept only while every
+    destination key is unchanged, otherwise all of them must be entered: a kept value must never follow a destination
+    it was not entered for.
     """
     entries = overlay.get("notifiers")
     users = {
@@ -236,7 +249,7 @@ def updated_records(
     for identifier, entry in users.items():
         kind, keys = entry["type"], stored_secret_keys(entry)
         previous = records.get(identifier)
-        if previous is not None and previous["type"] != kind:
+        if previous is not None and (previous["type"] != kind or previous["revision"] >= revision):
             previous = None
         kept = {key: value for key, value in previous["values"].items() if key in keys} if previous else {}
         new = entered.get(identifier)
@@ -258,7 +271,7 @@ def updated_records(
         # A ``${NAME}`` flag cannot be judged without the environment; :meth:`StoredSecrets.lookup` judges it.
         if kind == "smtp" and "$" not in f"{entry.get('use_tls')}{entry.get('implicit_tls')}" and without_tls(entry):
             raise ConfigError(f"{where}: a stored smtp password needs use_tls or implicit_tls")
-        record = {"type": kind, "dest": destination, "values": values, "set_at": int(now)}
+        record = {"type": kind, "dest": destination, "values": values, "set_at": int(now), "revision": revision}
         if not _valid_record(identifier, record):
             raise ConfigError(f"{where}: its id or destination cannot be stored")
         result[identifier] = record
@@ -273,6 +286,8 @@ class StoredSecrets:
     #: Why no record can be used, or empty. ``damaged`` is false when the operator switched the store off.
     problem: str = ""
     damaged: bool = False
+    #: The revision of the overlay that the records are used with.
+    revision: int = 0
 
     def all_values(self) -> list[str]:
         """Every stored value, used or not, for redaction."""
@@ -289,6 +304,8 @@ class StoredSecrets:
         record = self.records.get(str(entry["id"]))
         if record is None or record["type"] != entry["type"]:
             return {}, "no value is stored for this notifier"
+        if record["revision"] > self.revision:
+            return {}, "the save that stored the secret did not finish, or settings.json is older than it"
         if record["dest"] != _destination(entry):
             return {}, "the destination changed after the secret was stored"
         keys = stored_secret_keys(entry)
@@ -300,9 +317,9 @@ class StoredSecrets:
         return {key: record["values"][key] for key in keys}, ""
 
 
-def load(path: Path, env: Mapping[str, str]) -> StoredSecrets:
-    """The store at ``path``; switched off, the file is not opened."""
+def load(path: Path, env: Mapping[str, str], revision: int) -> StoredSecrets:
+    """The store at ``path`` for the overlay with that ``revision``; switched off, the file is not opened."""
     if not enabled(env):
         return StoredSecrets(problem=f"stored secrets are switched off by {SWITCH_VARIABLE}")
     records, problem = read_records(path)
-    return StoredSecrets(records, problem, damaged=bool(problem))
+    return StoredSecrets(records, problem, damaged=bool(problem), revision=revision)

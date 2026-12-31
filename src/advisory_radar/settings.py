@@ -312,9 +312,9 @@ def save_settings(
     state lock, so a save still lands while a pass is running.
 
     ``secrets`` holds the credentials entered with this save, by notifier id and key; the overlay carries the marker
-    in their place. ``secrets.json`` is written first. A crash between the two writes then leaves either a new value
-    for an unchanged destination, or a record that does not match the old overlay, which counts as missing. The
-    other order would leave an overlay pointing at a new destination beside the old values. Every save also removes
+    in their place. ``secrets.json`` is written first. After a crash between the two writes the new record names a later
+    revision than the overlay, so it counts as missing. The other order would leave an overlay pointing at a new
+    destination beside the old values. Every save also removes
     the records no notifier uses. A ``secrets.json`` that cannot be read as this program's own file is never
     replaced: a save that enters a credential is refused then.
     """
@@ -344,7 +344,7 @@ def save_settings(
         records, damage = read_records(secrets_file)
         if damage and secrets:
             raise ConfigError(f"{damage}, so nothing was saved; move that file away and enter the credentials again")
-        updated = updated_records(records, settings, secrets or {}, now=now)
+        updated = updated_records(records, settings, secrets or {}, now=now, revision=document["revision"])
         if not damage and updated != records:
             write_records(secrets_file, updated)
         save_json(path, document)

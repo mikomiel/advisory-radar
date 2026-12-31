@@ -707,9 +707,10 @@ credential, not about who reads the alerts: an ntfy `topic` or an smtp `to` can 
 used with the same server.
 
 A value can be missing because it was never stored, its destination changed, `secrets.json` is damaged or the
-switch is off. The program still starts. The notifier makes no request, and its messages are treated like
-messages to a channel that is down: they are retried, then parked, and can be released once the secret is
-back. A second notifier on the same route still gets its own copy. `/config`, the dashboard and the log say
+switch is off. It is also missing when the save that entered it was interrupted, or when `settings.json` was
+restored from an older copy than `secrets.json`: enter the credential again then. The program still
+starts. The notifier makes no request, and its messages are treated like messages to a channel that is down:
+they are retried, then parked, and can be released once the secret is back. A second notifier on the same route still gets its own copy. `/config`, the dashboard and the log say
 *secret missing* with the reason, a test message reports it, and `advisory-radar check` prints it and exits `1`.
 
 ### Which variables the overlay may reference
