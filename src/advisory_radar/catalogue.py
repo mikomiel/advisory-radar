@@ -102,6 +102,15 @@ SOURCE_SPECS: dict[str, SourceSpec] = {
         },
         docs_anchor="docs/sources.md",
     ),
+    "kev": SourceSpec(
+        kind="kev",
+        summary="New rows of the CISA KEV catalogue that name a product on your watchlist; off while the watchlist "
+        "has no products.",
+        required=(),
+        optional=("enabled",),
+        example={"id": "cisa-kev", "type": "kev"},
+        docs_anchor="docs/sources.md",
+    ),
 }
 
 
@@ -208,6 +217,30 @@ NOTIFIER_SPECS: dict[str, NotifierSpec] = {
         },
         docs_anchor="docs/notifiers.md#gotify",
         secret_keys=("url", "token"),
+    ),
+    "pushover": NotifierSpec(
+        kind="pushover",
+        summary="Pushover's message API, with an application token and a user or group key.",
+        required=("token", "key"),
+        optional=("priority", "enabled"),
+        example={
+            "id": "pushover",
+            "type": "pushover",
+            "token": "${PUSHOVER_TOKEN}",
+            "key": "${PUSHOVER_USER_KEY}",
+            "priority": 0,
+        },
+        docs_anchor="docs/notifiers.md#pushover",
+        secret_keys=("token", "key"),
+    ),
+    "slack_webhook": NotifierSpec(
+        kind="slack_webhook",
+        summary="A Slack incoming webhook; the advisory text is sent as plain text.",
+        required=("url",),
+        optional=("enabled",),
+        example={"id": "slack", "type": "slack_webhook", "url": "${SLACK_WEBHOOK_URL}"},
+        docs_anchor="docs/notifiers.md#slack_webhook",
+        secret_keys=("url",),
     ),
     "smtp": NotifierSpec(
         kind="smtp",

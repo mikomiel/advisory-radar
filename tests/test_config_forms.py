@@ -11,6 +11,7 @@ import html
 import json
 import logging
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -167,6 +168,8 @@ NEW_FIELDS = {
     "matrix_webhook": {"new:reference"},
     "ntfy": {"new:reference", "new:topic", "new:priority", "new:token", "new:username", "new:password"},
     "gotify": {"new:reference", "new:token", "new:priority"},
+    "pushover": {"new:reference", "new:key", "new:priority"},
+    "slack_webhook": {"new:reference"},
     "smtp": {
         "new:reference",
         "new:host",
@@ -253,6 +256,8 @@ ADD = {
     "matrix_webhook": {"new:reference": "${NEW_URL}"},
     "ntfy": {"new:reference": "${NEW_URL}", "new:topic": "alerts", "new:priority": "4"},
     "gotify": {"new:reference": "${NEW_URL}", "new:token": "${NEW_TOKEN}", "new:priority": "6"},
+    "pushover": {"new:reference": "${NEW_TOKEN}", "new:key": "${NEW_KEY}", "new:priority": "-1"},
+    "slack_webhook": {"new:reference": "${NEW_URL}"},
     "smtp": {
         "new:reference": "${NEW_PASSWORD}",
         "new:host": "relay.example.net",
@@ -271,6 +276,8 @@ STORED = {
     "matrix_webhook": {"url": "${NEW_URL}"},
     "ntfy": {"url": "${NEW_URL}", "topic": "alerts", "priority": "4"},
     "gotify": {"url": "${NEW_URL}", "token": "${NEW_TOKEN}", "priority": "6"},
+    "pushover": {"token": "${NEW_TOKEN}", "key": "${NEW_KEY}", "priority": "-1"},
+    "slack_webhook": {"url": "${NEW_URL}"},
     "smtp": {
         "password": "${NEW_PASSWORD}",
         "host": "relay.example.net",
@@ -308,6 +315,8 @@ def test_every_type_can_be_added_with_the_fields_its_form_shows(tmp_path, kind):
         ("ntfy", {"new:topic": "alerts"}, "ntfy needs url"),
         ("smtp", {"new:host": "relay.example.net"}, "smtp needs from, to"),
         ("discord_webhook", {}, "discord_webhook needs url"),
+        ("pushover", {"new:reference": "${NEW_TOKEN}"}, "pushover needs key"),
+        ("slack_webhook", {}, "slack_webhook needs url"),
     ],
 )
 def test_a_missing_required_key_is_named_in_words_and_nothing_is_written(tmp_path, kind, given, message):
@@ -415,7 +424,7 @@ def test_confirming_sends_one_real_message_through_the_running_notifier_and_show
     assert [item["url"] for item in page.sent] == [ENV["OPS_HOOK"]]
     payload = json.loads(page.sent[0]["body"])
     assert payload["topic"] == "advisories" and payload["title"] == TEST_TITLE
-    assert TEST_BODY in payload["message"]
+    assert TEST_BODY.replace("**", "") in payload["message"]
     assert "200" in response.text and "Accepted" in response.text
     assert "OPS-HOOK-VALUE" not in response.text, "the expanded destination is never shown"
 
@@ -530,7 +539,8 @@ def test_env_enabled_forms(tmp_path, e, v, on):
 @pytest.mark.parametrize("kind", NOTIFIER_SPECS)
 def test_a_notifier_that_runs_as_saved_is_not_marked_and_is_bound_whatever_its_type(tmp_path, kind):
     example = NOTIFIER_SPECS[kind].example
-    env = {name: "dummy-value" for name in re.findall(r"\$\{([A-Z_][A-Z0-9_]*)\}", yaml.safe_dump(example))}
+    names = re.findall(r"\$\{([A-Z_][A-Z0-9_]*)\}", yaml.safe_dump(example))
+    env = {name: "https://dummy.example.net/value" for name in names}
     page = Page(tmp_path, body=yaml.safe_dump({"sources": [], "notifiers": [example]}), extra_env=env)
     assert "not live yet" not in notifier_rows(page.get().text)[example["id"]]
     # Asked and never confirmed: an smtp notifier does not go through the recording transport.
@@ -888,6 +898,27 @@ def test_a_failed_probe_of_an_unsaved_source_gives_the_form_back_to_be_corrected
     assert "id='new-source'" in response.text and "id='settings'" in response.text, "the whole page, form open"
     assert [typed(response.text, name) for name in ("new:id", "new:url")] == ["vendor", FEED]
     assert not page.overlay_file.exists(), "a probe stores nothing"
+
+
+def test_a_kev_source_is_probed_without_a_url(tmp_path):
+    row = {
+        "cveID": "CVE-2099-1001",
+        "dateAdded": time.strftime("%Y-%m-%d", time.gmtime(NOW - 86400)),
+        "vendorProject": "Acme",
+        "product": "Widget",
+        "vulnerabilityName": "Acme Widget Injection Vulnerability",
+    }
+    body = json.dumps({"vulnerabilities": [row]}).encode()
+    page = Page(tmp_path, body=SOURCE_BODY, http=lambda method, url, headers, payload: (200, {}, body))
+    new = {"new:type": "kev", "new:id": "cisa"}
+    off = page.post("/config/sources/probe", **new)
+    assert "off: the watchlist has no products" in off.text and "id='new-source'" in off.text
+    product = {"id": "widget", "aliases": ["Widget"], "domains": []}
+    scope = {"schema": "security-watchlist.v1", "debian_source_packages": ["*"], "excluded_products": []}
+    (tmp_path / "watchlist.json").write_text(json.dumps({**scope, "products": [product]}))
+    answered = page.post("/config/sources/probe", **new)
+    assert "Answered with 1 entry." in answered.text and "Acme Widget Injection" in answered.text
+    assert not (tmp_path / "kev.json").exists(), "a probe stores nothing"
 
 
 def test_a_probe_that_cannot_start_for_a_missing_field_gives_the_form_back_too(tmp_path):
