@@ -878,11 +878,12 @@ class Intel:
                 deferred.add(cve)
                 continue
             complete, cvss, ssvc, remote = self._cve_org(cve)
-            if complete and cvss is None and self.nvd_key_rejected:
+            unscored = complete and cvss is None  # CVE.org answered, so only NVD can score it
+            if unscored and self.nvd_key_rejected:
                 # Failed, not deferred: a deferred CVE keeps its place in the re-score and drain queues, and would
                 # hold back those CVE.org can score for as long as the key stays wrong.
                 complete = False
-            elif complete and cvss is None:
+            elif unscored:
                 # Only the remaining pacing wait since Intel construction or the prior NVD call is spent from the
                 # budget, so a lookup whose wait would end after it is deferred like one past the NVD cap.
                 if self._nvd_left > 0 and (nvd_limit is None or nvd_calls < nvd_limit) and self._fits(self._nvd_wait()):
@@ -894,7 +895,9 @@ class Intel:
                     # avoid advancing its daily clock on a CVE it never actually checked.
                     complete = False
                     deferred.add(cve)
-            interrupted = not complete and self.out_of_time()
+            # A rejected key stays a failure when the budget also ended: the next pass gets the same answer.
+            rejected = unscored and cvss is None and self.nvd_key_rejected
+            interrupted = not complete and not rejected and self.out_of_time()
             if interrupted:
                 deferred.add(cve)  # the budget, not the provider, ended this lookup
             complete = complete and epss is not None

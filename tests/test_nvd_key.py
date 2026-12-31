@@ -159,6 +159,25 @@ def test_a_rejected_key_is_a_failed_lookup_asked_once(header_name: str, caplog: 
     assert "secret-key-value" not in caplog.text
 
 
+@pytest.mark.parametrize("last", [core.NVD_URL, core.CVE_ORG_URL], ids=["nvd", "the_next_cve_org"])
+def test_a_rejected_key_is_a_failure_also_when_an_answer_ends_the_pass_budget(last: str):
+    left = [100.0]
+    answers = upstream([REJECTED], [])
+
+    def http(method, url, headers, body):
+        if url.startswith(last) and (last == core.NVD_URL or intel.nvd_key_rejected):
+            left[0] = 0.0
+        return answers(method, url, headers, body)
+
+    intel = core.Intel(http, {}, lambda: 0.0, lambda s: None, nvd_key="secret-key-value", remaining=lambda: left[0])
+    asked = CVES[:1] if last == core.NVD_URL else CVES
+    deferred: set[str] = set()
+    facts = intel.cves(asked, deferred=deferred)
+    assert left == [0.0]
+    assert [(facts[cve].complete, facts[cve].interrupted) for cve in asked] == [(False, False)] * len(asked)
+    assert deferred == set()
+
+
 def test_the_header_means_nothing_when_no_key_was_sent():
     intel = core.Intel(upstream([REJECTED], []), {}, lambda: 0.0, lambda s: None)
     assert intel._nvd("CVE-2099-0001") == (True, None, False)
