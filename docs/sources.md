@@ -390,8 +390,8 @@ reason, and `/metrics` has no sample for it. This is not a failure of the pass. 
 patterns, `*` included, are not products.
 
 **Which rows are new.** The first pass sends nothing. It records the day and the rows it saw, and
-does not put their CVE ids on record, so a later vendor advisory for one of them is still sent. After
-that, a row is new when the last read did not list it and its `dateAdded` is at most 7 days before
+does not put their CVE ids on record, so a later vendor advisory for one of them is still sent. The one
+exception is a row that an Adobe Commerce follow-up owes you at that moment (see below). After that, a row is new when the last read did not list it and its `dateAdded` is at most 7 days before
 that read. A source that was not read for a week therefore reports what it missed. After a gap of more
 than 30 days it reports the last 30 days, and says once that older rows were skipped. A product that you
 add to the watchlist later gets new rows only, and the first read after the source was off is a first
@@ -405,12 +405,15 @@ duplicate. An advisory that also names an identifier not on record, such as a GH
 for every source. With `adobe_commerce: true`, a CVE
 of a bulletin that is not yet reported as exploited is left to the KEV follow-up of that bulletin.
 When that follow-up can no longer come, because the bulletin left Adobe's list first or `adobe_commerce`
-was switched off, the source reports the row itself, until the row is 30 days old.
+was switched off, the source reports the row itself, until the row is 30 days old. This also holds for
+a row that the first pass of the source found waiting for its follow-up.
 
 **What fails.** When the catalogue cannot be read, the source is down in `/sources`, in
 `advisory_radar_source_up` and in the exit code of the pass, also when a cached copy exists. The next good
 read reports the rows that were added in between. A row out of scope that lacks one of its three names, and
-rows with no usable `dateAdded`, are reported as problems.
+rows with no usable `dateAdded`, are reported as problems. A row without its names is a problem in each read until
+it has them or is more than a week old. A new row is then reported if it is in scope. A row that the first
+pass already listed is not, like every other row of that pass.
 
 ## Inbound webhook payloads
 

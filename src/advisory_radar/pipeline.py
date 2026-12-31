@@ -448,6 +448,7 @@ def _run_pass(
     )
     enrichment.served(state, work, outcomes)
     # After the re-evaluation, so that what it queued for a listed CVE is in the queue and not queued twice.
+    queued_before = len(state["pending"])
     core.sweep_kev(
         state,
         kev_added,
@@ -456,6 +457,7 @@ def _run_pass(
         source_thresholds=cfg.source_thresholds,
         **language_kwargs,
     )
+    kev_room = core.KEV_SWEEP_PER_PASS - (len(state["pending"]) - queued_before)  # one bound for the whole pass
 
     fetched_ids: set[str] = set()
     answered: list[tuple[object, object]] = []
@@ -662,22 +664,29 @@ def _run_pass(
             # Once the pass budget is spent the rest is carried to the next pass rather than looked up.
             out_of_time=intel.out_of_time,
         )
-        if source.kind == "kev" and window is not None:
+        if left and intel.out_of_time():
+            budget_carried += len(left)  # carried either way; the spent budget makes the pass incomplete
+        if source.kind == "kev":
             # A CVE already on record gets no item. The sweep above reports it, but not when the record is younger
-            # than the addition (a new feed's backlog, or a row that was listed late): that is this call.
-            core.sweep_kev(
+            # than the addition (a new feed's backlog, or a row that was listed late): that is this call. Carried rows
+            # count too, but not what another kind of source carried under this id: ``title_only`` marks a KEV row.
+            rows = {item.explicit[0]: item for item in items if item.title_only}
+            queued_before = len(state["pending"])
+            waiting = core.sweep_kev(
                 state,
-                {item.explicit[0]: item.published // core.DAY for item in window.items},
+                {cve: item.published // core.DAY for cve, item in rows.items()},
                 now,
                 thresholds=cfg.thresholds,
                 source_thresholds=cfg.source_thresholds,
                 fresh=True,
+                limit=kev_room,
                 **language_kwargs,
             )
+            kev_room -= len(state["pending"]) - queued_before
+            # The cursor moves past these rows, so the carry is what offers the ones over the bound again.
+            left += [rows[cve] for cve in waiting if rows[cve] not in left]
         if left:
             carried[source.id] = [core.item_to_state(item) for item in left]
-            if intel.out_of_time():
-                budget_carried += len(left)  # carried either way; the spent budget makes the pass incomplete
         new_window = [item.guid for item in window.items] if window is not None else None
         if window is not None:
             windows[source.id] = new_window

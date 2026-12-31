@@ -1220,6 +1220,42 @@ def test_a_cve_on_record_gets_the_escalation_and_no_second_advisory(tmp_path, re
     assert net.kinds() == [("escalation", "critical", [LATE])]
 
 
+@pytest.mark.parametrize("interval", [0, 20 * DAY])
+@pytest.mark.parametrize("seen_after", [True, False])
+def test_new_kev_rows_on_record_are_spread_over_passes_without_losing_one(tmp_path, seen_after, interval):
+    """``seen_after``: the CVEs went on record after ``dateAdded``, so only the source can offer them, and only once."""
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    cfg = replace(cfg, source_intervals={"cisa": interval} if interval else {})
+    clock.advance(20 * DAY)
+    state = stored(tmp_path)
+    cves = [f"CVE-2099-{2000 + n}" for n in range(core.KEV_SWEEP_PER_PASS * 2 + 1)]
+    at = int(clock.now) if seen_after else NOW - 200 * DAY
+    state["seen"] = {cve: {"at": at, "outcome": "backlog"} for cve in cves}
+    save_state(cfg.state_path, state)
+    net.rows += [kev_row(cve, -15) for cve in cves]
+    for expected in (3, 6, 7, 7):
+        assert run(cfg, net, clock) == 0
+        assert len(net.told()) == expected
+    assert sorted(net.told()) == cves and len(net.posts) == len(cves)
+    assert "carry" not in stored(tmp_path)
+
+
+def test_a_carried_kev_row_that_a_feed_puts_on_record_as_history_is_still_reported(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget", feeds=("a",))
+    cves = [f"CVE-2099-{2000 + n}" for n in range(core.DELIVERY_CAP + 2)]
+    net.rows += [kev_row(cve, 2) for cve in cves]
+    assert run(cfg, net, clock) == 0
+    waiting = [cve for cve in cves if cve not in {post["ids"][0] for post in net.posts}]
+    assert waiting, "more rows than one pass delivers"
+    net.feeds["https://a.example.com/feed"] = advisory("widget", waiting, hours=24 * 60)
+    state = stored(tmp_path)
+    state["classify_turn"] = 0  # the feed goes first
+    save_state(cfg.state_path, state)
+    for _ in range(4):
+        assert run(cfg, net, clock) == 0
+    assert sorted(cve for post in net.posts for cve in post["ids"]) == cves
+
+
 @pytest.mark.parametrize("turn", [0, 1])
 def test_a_feed_item_and_a_kev_row_in_one_pass_are_one_message(tmp_path, turn):
     cfg, net, clock = kev_setup(tmp_path, "Widget", feeds=("a",))
@@ -1397,6 +1433,21 @@ def test_a_kev_row_without_its_names_is_a_problem_until_it_has_them(tmp_path):
     assert net.kinds() == [("new", "critical", [LATE])]
 
 
+def test_a_row_without_its_names_at_the_first_kev_read_is_a_problem_and_never_a_backlog(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget", first=False)
+    cves = [LATE, "CVE-2099-1002"]
+    net.rows += [kev_row(cve, 0, vendorProject="", product="", vulnerabilityName="") for cve in cves]
+    for _ in range(2):
+        assert run(cfg, net, clock) == 1, "red for as long as the row cannot be judged, not in one pass only"
+        error = stored(tmp_path)["source_health"]["cisa"]["error"]
+        assert all(cve in error for cve in cves)
+        clock.advance(DAY)
+    net.rows[1:] = [kev_row(cve, 0) for cve in cves]
+    for _ in range(2):
+        assert run(cfg, net, clock) == 0
+    assert net.posts == [], "with its names the first read would have sent nothing for it"
+
+
 @pytest.mark.parametrize(("enabled", "exploited", "sent"), [(True, False, 0), (True, True, 1), (False, False, 1)])
 def test_a_kev_row_is_left_to_the_adobe_pass_only_while_that_owes_a_message(
     tmp_path, monkeypatch, enabled, exploited, sent
@@ -1506,6 +1557,53 @@ def test_a_held_kev_row_is_reported_although_another_bulletin_with_its_cve_was_e
     for _ in range(2):
         assert run(cfg, http, clock) == 0
     assert net.kinds() == [("adobe-kev", "critical", ["APSB99-02"]), ("new", "critical", [LATE])]
+
+
+def test_a_row_the_adobe_pass_owes_at_the_first_kev_read_is_not_lost(tmp_path):
+    """The Adobe pass ran before the source was added. Only the rows that it owes are held by the first read."""
+    cfg, net, clock = kev_setup(tmp_path, "Widget", first=False)
+    cfg = replace(cfg, adobe_commerce=True)
+    http = Bulletins(net, APSB99_01=[LATE, "CVE-2099-1004"], APSB99_02=["CVE-2099-1003"])
+    assert run(replace(cfg, sources=()), http, clock) == 0
+    listed, http.listed = http.listed, None
+    clock.advance(12 * DAY)  # an outage that began before the source was added
+    net.rows += [kev_row(LATE, 0), kev_row("CVE-2099-1004", 0, "Gadget"), kev_row("CVE-2099-1005", -11)]
+    assert run(cfg, http, clock) == 1
+    assert stored(tmp_path)["kev"]["cisa"]["covered"] == [LATE]
+    http.listed = {"APSB99-02": listed["APSB99-02"]}
+    for _ in range(3):
+        assert run(cfg, http, clock) == 0
+        clock.advance(DAY)
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
+def test_a_row_the_adobe_pass_reports_after_the_first_kev_read_is_one_message(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget", first=False)
+    cfg = replace(cfg, adobe_commerce=True)
+    http = Bulletins(net, APSB99_01=[LATE])
+    assert run(replace(cfg, sources=()), http, clock) == 0
+    net.rows.append(kev_row(LATE, 0))
+    for _ in range(3):
+        assert run(cfg, http, clock) == 0
+        clock.advance(DAY)
+    assert net.kinds() == [("adobe-kev", "critical", ["APSB99-01"])]
+    assert "covered" not in stored(tmp_path)["kev"]["cisa"]
+
+
+def test_a_held_kev_row_that_lost_its_names_waits_for_them(tmp_path):
+    cfg, net, http, clock = adobe_setup(tmp_path)
+    listed, http.listed = http.listed, None
+    net.rows.append(kev_row(LATE, 0, vendorProject="", product="", vulnerabilityName=""))
+    assert run(cfg, http, clock) == 1
+    clock.advance(12 * DAY)
+    http.listed = {"APSB99-02": listed["APSB99-02"]}
+    assert run(cfg, http, clock) == 0  # still left to the bulletin, which leaves the list in this pass
+    for _ in range(2):
+        assert run(cfg, http, clock) == 1
+        assert LATE in stored(tmp_path)["source_health"]["cisa"]["error"]
+    net.rows[-1] = kev_row(LATE, 0)
+    assert run(cfg, http, clock) == 0
+    assert net.kinds() == [("new", "critical", [LATE])]
 
 
 def test_a_product_added_after_the_source_was_off_brings_back_no_row(tmp_path):

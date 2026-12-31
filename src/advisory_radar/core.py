@@ -2719,7 +2719,8 @@ def sweep_kev(
     source_thresholds: Mapping[str, Thresholds] | None = None,
     language: str = DEFAULT_LANGUAGE,
     fresh: bool = False,
-) -> None:
+    limit: int = KEV_SWEEP_PER_PASS,
+) -> list[str]:
     """Queue one escalation for each CVE on record that was added to KEV on or after the day it was first seen.
 
     ``reevaluate`` escalates only what is still watched, and only above the level the reader was told. This compares
@@ -2732,7 +2733,10 @@ def sweep_kev(
     accepted it told nobody: its CVE is owed again a day later, as a dropped escalation of a watched CVE is.
 
     ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
-    when its CVE went on record after ``dateAdded``, and all of them are queued, because no later pass offers them.
+    when its CVE went on record after ``dateAdded``.
+
+    At most ``limit`` messages are queued. The CVEs still owed after that are returned: the catalogue offers them again
+    in the next pass, except the ``fresh`` ones, which the caller must carry.
     """
     deliveries = state.get("deliveries")
     deliveries = deliveries if isinstance(deliveries, dict) else {}
@@ -2745,7 +2749,7 @@ def sweep_kev(
         if now // DAY - day <= KEV_SWEEP_DAYS and (fresh or day >= seen_claim_time(record, deliveries) // DAY):
             owed[cve] = day
     if not owed:
-        return
+        return []
 
     def rules(cve: str, event: dict) -> Thresholds:
         return _entry_thresholds(state["watch"].get(cve) or event, thresholds, source_thresholds)
@@ -2763,8 +2767,8 @@ def sweep_kev(
             if _tells_kev(event, cve, owed[cve], rules(cve, event)):
                 del owed[cve]
     # Oldest addition first: it is the next one to leave the window.
-    limit = len(owed) if fresh else KEV_SWEEP_PER_PASS
-    for cve in sorted(owed, key=lambda cve: (owed[cve], cve))[:limit]:
+    ordered = sorted(owed, key=lambda cve: (owed[cve], cve))
+    for cve in ordered[:limit]:
         record = state["seen"][cve]
         reference = record.get("delivery")
         first = deliveries.get(reference) if isinstance(reference, str) else None
@@ -2797,8 +2801,10 @@ def sweep_kev(
             feed_host="",
             language=language,
         )
-    if len(owed) > limit:
-        LOG.info("kev: %d more late addition(s) wait for the next pass", len(owed) - limit)
+    waiting = ordered[limit:]
+    if waiting:
+        LOG.info("kev: %d more late addition(s) wait for the next pass", len(waiting))
+    return waiting
 
 
 # --------------------------------------------------------------------------

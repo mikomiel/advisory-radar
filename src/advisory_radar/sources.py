@@ -636,6 +636,7 @@ class KevReading:
 #: A row may appear this many days after its ``dateAdded`` and still count as new.
 KEV_LATE_DAYS = 7
 KEV_PAGE = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+KEV_UNNAMED = "the row lacks a vendor, product or vulnerability name"
 KEV_OFF = "off: the watchlist has no products to match the KEV catalogue with; add one on /watchlist"
 
 
@@ -650,7 +651,11 @@ class KevSource:
     product added later does not bring it back. ``covered``, absent when empty, holds the new rows left to an Adobe
     Commerce follow-up. Being owed is not being told: such a row is an item, whatever its age, once no follow-up is owed
     for it and none has named it. The first read only records the cursor: its rows are never items, and
-    their ids stay free for a vendor advisory. No row older than ``KEV_SWEEP_DAYS`` is reported.
+    their ids stay free for a vendor advisory. The rows an Adobe follow-up owes at that read are the exception: they
+    are held in ``covered`` like later ones. No row older than ``KEV_SWEEP_DAYS`` is reported.
+
+    A row without its names cannot be judged. It is a problem in each read, until it has them or is no longer recent.
+    One that the first read listed is known all the same: with its names it would have been no item either.
     """
 
     kind = "kev"
@@ -698,20 +703,27 @@ class KevSource:
                 )
         else:
             floor = oldest
-            known = frozenset() if reading.probe else frozenset(reading.added) | undated
+            known = frozenset() if reading.probe else (reading.added.keys() | undated) - reading.covered
         if undated:
             problems.append(f"{len(undated)} row(s) carry no usable dateAdded, so a new one among them is not reported")
         items: list[Item] = []
+        current = {cve for cve, day in reading.added.items() if day >= reading.today - KEV_LATE_DAYS}
         unread: set[str] = set()
         left = set(held & undated)
         for cve, day in sorted(reading.added.items(), key=lambda pair: (pair[1], pair[0])):
-            if day < oldest or cve in reading.told or (cve not in held and (day < floor or cve in known)):
+            if day < oldest or cve in reading.told:
+                continue
+            new = cve in held or (day >= floor and cve not in known)
+            if not new and cve not in current:
                 continue
             row = reading.rows.get(cve, {})
             item = self._item(cve, day, row)
             in_scope = passes_filter(item, reading.policy)
             measured = in_scope or all(row.get(key, "").strip() for key in KEV_ROW_FIELDS[:3])
-            if cve in reading.covered:
+            if not new:
+                if not measured:
+                    problems.append(f"{cve}: {KEV_UNNAMED}")
+            elif cve in reading.covered:
                 if in_scope or not measured:
                     left.add(cve)
             elif in_scope:
@@ -719,8 +731,9 @@ class KevSource:
             elif not measured:
                 # Out of scope is a measurement, and a row without its names was not measured: it stays unknown.
                 unread.add(cve)
-                problems.append(f"{cve}: the row lacks a vendor, product or vulnerability name")
-        current = {cve for cve, day in reading.added.items() if day >= reading.today - KEV_LATE_DAYS}
+                if cve in held:
+                    left.add(cve)  # still owed when it is too old to count as new
+                problems.append(f"{cve}: {KEV_UNNAMED}")
         self._cursor = {"day": reading.today, "known": sorted((current - unread) | (known & undated))}
         if left:
             self._cursor["covered"] = sorted(left)
