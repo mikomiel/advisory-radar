@@ -13,7 +13,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from advisory_radar import core, delivery
-from advisory_radar.http import RedactFilter, log_safe
+from advisory_radar.config import DEFAULT_THRESHOLDS
+from advisory_radar.http import RedactFilter, inert, log_safe
 from advisory_radar.notifiers import (
     AppriseNotifier,
     DiscordWebhookNotifier,
@@ -966,13 +967,23 @@ def test_a_webhook_signing_secret_reaches_the_built_notifier(tmp_path):
 _HOSTILE = "lib_foo [docs](https://evil.example.com) <tag> & @everyone https://bad.example.com 漏洞"
 _PLAIN = "lib_foo [docs](https:\u200b//evil.example.com) <tag> & @\u200beveryone https:\u200b//bad.example.com 漏洞"
 _ADVISORY = "https://vendor.example.com/adv/CVE-2099-0001_x"
-_PLAIN_TITLE = f"WARNING: {_PLAIN}"
-_PLAIN_BODY = f"\n- Severity: high\n- IDs: CVE-2099-0001\n\n> {_PLAIN}\n\nAction: patch\n\n- Advisory: {_ADVISORY}"
+_PLAIN_TITLE = f"WARNING: {_PLAIN.partition('\u200beveryone')[0]}… - not scored yet, details may change"
+_PLAIN_BODY = (
+    "\nCVE-2099-0001 - no known exploitation yet  \nAffected: unknown. Fixed version: unknown  \n"
+    f"Note: {_PLAIN}  \n{_ADVISORY}"
+)
 
 
 def _hostile_entry() -> dict:
     title, body = core.render(
-        "warning", _HOSTILE, ["CVE-2099-0001"], "high", "", _ADVISORY, _HOSTILE, None, "", action="**Action:** patch"
+        "warning",
+        core.Decider("CVE-2099-0001"),
+        _HOSTILE,
+        ["CVE-2099-0001"],
+        _ADVISORY,
+        kev_known=True,
+        thresholds=DEFAULT_THRESHOLDS,
+        context=f"**Note:** {inert(core.neutralise(_HOSTILE))}",
     )
     return {"kind": "new", "tag": "warning", "title": title, "body": body, "ids": ["CVE-2099-0001"], "link": _ADVISORY}
 
@@ -1223,18 +1234,7 @@ def test_no_plain_text_channel_shows_a_private_or_cut_link_of_a_rendered_message
     import smtplib
 
     title, body = core.render(
-        tag="warning",
-        heading="Demo",
-        line="none",
-        note="",
-        ids=[],
-        summary="text",
-        link=link,
-        source_title="Demo",
-        source_url="",
-        feed_host="feeds.example.com",
-        published=None,
-        language="en",
+        "warning", core.Decider(), "Demo", [], link, kev_known=True, thresholds=DEFAULT_THRESHOLDS
     )
     entry = {"title": title, "body": body, "tag": "warning", "link": link}
     mails: list = []
@@ -1268,7 +1268,7 @@ def test_no_plain_text_channel_shows_a_private_or_cut_link_of_a_rendered_message
         _slack_sent(entry)["blocks"][1]["text"]["text"],
         json.loads(_matrix_call(entry)[3])["body"],
     ]
-    assert all("Severity" in text for text in shown)
+    assert all("Affected: unknown" in text for text in shown)
     assert not [text for text in shown if "x1y2" in text or "127.0.0.1" in text]
 
 
