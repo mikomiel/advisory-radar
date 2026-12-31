@@ -393,7 +393,7 @@ class Config:
     #: Per-source blocks resolved at load time, keyed by source id. Empty for a configuration that states no
     #: override, so the global block judges every message exactly as before this key existed.
     source_thresholds: Mapping[str, Thresholds] = field(default_factory=dict)
-    #: One of ``WARNINGS``: record a warning in the panel without a message, or send it. YAML-only.
+    #: One of ``WARNINGS``: record a warning in the panel without a message, or send it.
     warnings: str = WARNINGS[0]
     #: Whether the advisories a pass delivers to one routing group travel as one digest message. Off by
     #: default, so an installation that never enables it sends exactly the messages it sent before.
@@ -800,7 +800,7 @@ def load_document(path: Path, *, settings: dict | None = None) -> dict:
 
 
 def _merge_settings(document: dict, settings: dict) -> None:
-    """Overlay the ten writable keys onto the raw YAML document, in place."""
+    """Overlay the thirteen writable keys onto the raw YAML document, in place."""
     from .settings import validate_settings  # lazy: settings.py imports ConfigError from this module
 
     validate_settings(settings)
@@ -849,6 +849,9 @@ def _merge_settings(document: dict, settings: dict) -> None:
         document["poll_interval"] = settings["poll_interval"]
     if "hidden_source_hosts" in settings:
         document["hidden_source_hosts"] = settings["hidden_source_hosts"]
+    for key in ("level_rule", "include_login_required", "warnings"):
+        if key in settings:
+            document[key] = settings[key]
     if "digest" in settings:
         # A plain replacement: the form renders the saved policy, so an unticked box must turn a YAML digest off.
         document["digest"] = settings["digest"]

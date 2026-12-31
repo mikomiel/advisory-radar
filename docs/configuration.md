@@ -124,7 +124,11 @@ level_rule: takeover           # or cvss, the rule of earlier releases
 include_login_required: false  # true: a takeover that needs a login can be critical too
 ```
 
-Both keys are global and are read from `config.yml` only. `/config` and `/thresholds` show the rule in force.
+Both keys are global. Write them in `config.yml`, or choose them in the Risk thresholds section of `/config`, which
+saves them to the [settings overlay](#settings-without-a-restart) over the YAML value. *Use the YAML value* removes the
+saved key. `/config` shows the value in force and whether it comes from the panel, from `config.yml` or is the default.
+`/thresholds` shows the rule in force, and `advisory-radar check` prints it. A source's own `thresholds` block cannot
+carry these keys.
 
 Under `takeover` the first row that matches decides:
 
@@ -170,11 +174,15 @@ without a message. The exceptions are news: KEV, active exploitation, a first sc
 facts that changed in the same look when both rules report the change. A change that the new rule does not send, such as
 a higher score for denial of service only, is only recorded. After that, new evidence under the same rule, such as a
 first score or a new vector, raises a CVE once. After an upgrade the dashboard shows a notice while a CVE that the old
-rule judged is still watched, for 14 days as a rule. It goes away at once when `config.yml` states `level_rule`.
+rule judged is still watched, for 14 days as a rule. It goes away at once when `level_rule` is stated in `config.yml`
+or set on `/config`.
 
-**Going back to an earlier release.** It refuses these two keys, so remove them from `config.yml` first. It reads the
-rule recorded with a watched CVE as its default thresholds. With default thresholds it can therefore send a warning for
-a watched CVE that this rule suppressed and its own rule would have sent.
+**Going back to an earlier release.** It refuses these two keys, so remove them from `config.yml` first. It also does
+not start while the settings overlay holds one of them, or `warnings`: it logs `settings: unknown overlay keys [...]`.
+Before you change the release, choose *Use the YAML value* for all three on `/config` and save. If the older release is
+already installed, delete those keys from the `settings` object in `settings.json`. It reads the rule recorded with a
+watched CVE as its default thresholds. With default thresholds it can therefore send a warning for a watched CVE that
+this rule suppressed and its own rule would have sent.
 
 ## Warnings
 
@@ -185,7 +193,8 @@ an installation that existed before the key:
 warnings: panel        # or immediately: every warning sends a message, as in earlier releases
 ```
 
-The key is global and is read from `config.yml` only. `/config` and `/thresholds` show the value in force.
+The key is global. Write it in `config.yml`, or choose it on `/config`, which saves it to the
+[settings overlay](#settings-without-a-restart) over the YAML value. `/config` and `/thresholds` show the value in force.
 `level_rule: cvss` with `warnings: immediately` gives the levels and the delivery of earlier releases. The wording stays
 [the short message](#what-a-message-says).
 
@@ -211,10 +220,12 @@ score alone. Under `panel` you see those only in the panel until their exploitat
 regularly, or use `immediately`, if you need them earlier.
 
 A change of the setting sends nothing by itself, in either direction. The warnings already in the panel stay there, and
-a warning that was already queued, held or parked is delivered as before. After an upgrade the dashboard notice names
-this key too, until `config.yml` states it or the last CVE from before the upgrade leaves the watch.
+a warning that was already queued, held or parked is delivered as before. A change applies to the next pass. After an
+upgrade the dashboard notice names this key too, until it is stated in `config.yml` or set on `/config`, or the last CVE
+from before the upgrade leaves the watch.
 
-**Going back to an earlier release.** It refuses the key, so remove it from `config.yml` first. It reads the state: it
+**Going back to an earlier release.** It refuses the key, so remove it from `config.yml` first, and from the settings
+overlay as described under [Level rule](#level-rule). It reads the state: it
 shows the word `panel` as the outcome, and it does not send the warnings in the panel as a backlog. A CVE in the panel
 that becomes critical by its own rule is sent, with the text "recorded as LOW and not sent" (after the window:
 "recorded"). A CVE that never gets a score is no longer reported at the end of its watch. What it can send for a
@@ -302,8 +313,9 @@ entry. Neither lowers what the numbers in force make of the CVE.
 it was judged on, and which route and notifiers would receive it. It
 judges the advisory with the previewed source's own block when it has one, says which numbers
 it used, and reads the live configuration without writing anything, so the link can be shared.
-Under `takeover` it judges that one vector and assumes that no other provider gave one, and that
-CISA gave no Automatable or Technical Impact value.
+Under `takeover` it also takes CISA's Automatable and Technical Impact values, judges that one
+vector (CVSS 3.x or 4.0) and assumes that no other provider gave one. Tick *a lookup failed* to preview a CVE that could
+not be measured completely. The login setting is the one in force, not an input of the page.
 A route that matches on identifiers needs them: without one the page says the destination
 cannot be predicted rather than guessing. A numeric or `kev` predicate needs the advisory's
 CVE id for the same reason: the classifier records a score per CVE it judged, so an
@@ -732,10 +744,11 @@ is the data volume, so `/data/inventory` is a directory of that volume. Without 
 
 ## Settings without a restart
 
-The `/config` page changes ten things without editing the YAML or restarting the
+The `/config` page changes thirteen things without editing the YAML or restarting the
 container: `notifiers`, each source's `enabled` flag, watch `tag`, threshold block and poll
 `interval`, the sources the overlay itself adds, `poll_interval`, `hidden_source_hosts`, the routing
-`routes`/`default` block, the risk thresholds, the delivery `digest` switch and its `quiet_hours`
+`routes`/`default` block, the risk thresholds, the [level rule](#level-rule) with `include_login_required`,
+[`warnings`](#warnings), the delivery `digest` switch and its `quiet_hours`
 window. The notifier form manages the whole list — that is how a channel is added, edited or
 disabled — and while the overlay holds a notifier list, that list
 replaces the YAML's membership and ordinary fields; a notifier's `headers` and YAML-owned
@@ -815,7 +828,7 @@ name, and the overlay can name no others:
 overlay_references: [DISCORD_WEBHOOK_URL, FEED_TOKEN]   # YAML-only; absent or empty means none
 ```
 
-- The key is YAML-only. It is not one of the ten overlay keys, so no form can widen it, and a
+- The key is YAML-only. It is not one of the thirteen overlay keys, so no form can widen it, and a
   value that is not a list of upper-case variable names is a configuration error. `X` and
   `X_FILE` are one family: listing either allows both spellings.
 - Every string of the overlay is checked, not only the credential keys, because a reference in a

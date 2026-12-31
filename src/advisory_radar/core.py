@@ -3686,7 +3686,8 @@ def reevaluate(
         if judged_by.level_rule != entry_thresholds.level_rule:
             entry["rule_changed"] = True  # For the dashboard's notice; it leaves with the entry.
         evidence = reason in ("kev", "ssvc") and _rank(level) > told
-        if judged_by.level_rule != entry_thresholds.level_rule and _former_rule_alerts(
+        rule_changed = judged_by.snapshot()[3:] != entry["thresholds"][3:]  # The rule or its login setting.
+        if rule_changed and _former_rule_alerts(
             entry, current, cve in kev, judged_by, first_score=level == "critical" and cve in unscored_before
         ):
             evidence = _rank(level) > told
