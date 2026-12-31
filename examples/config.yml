@@ -30,6 +30,14 @@ state_path: /data/state.json
 # Supports ${NAME}, ${NAME_FILE}, and ${NAME:-default} (unset or empty uses default; no nesting).
 # nvd_api_key: "${NVD_API_KEY:-}"
 
+# Optional: a decision model that labels a new warning whose CVE has no score yet. It never changes a level or what is
+# sent. The CVE description goes to this server. YAML-only. See docs/configuration.md "Decision model".
+# decision_model:
+#   protocol: openai-compatible   # or systemone
+#   url: http://ollama:11434
+#   model: YOUR-MODEL-ID
+#   # api_key: ${DECISION_MODEL_KEY}   # needs https, unless the server is in a private network
+
 # What makes a CVE critical: "takeover" (a remote takeover risk or known exploitation) or "cvss"
 # (the score and the thresholds below alone). See docs/configuration.md "Level rule".
 # level_rule: takeover

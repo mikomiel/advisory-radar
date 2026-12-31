@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 
-from . import applicability, core, enrichment, inventory, retention, watchlist
+from . import applicability, core, decide, enrichment, inventory, retention, watchlist
 from .budget import (
     CLASSIFY_STAGE,
     FETCH_STAGE,
@@ -366,6 +366,24 @@ def _source_windows(state: dict) -> dict:
     return state.setdefault("windows", {})
 
 
+def _add_estimates(
+    cfg: Config, state: dict, wanted: Sequence[tuple[str, str, dict]], http: Http, remaining: Callable[[], float], now
+) -> None:
+    """Ask the decision model about this pass's warnings without a score; a failure changes no message and no state."""
+    unsent = {id(entry) for entry in state["pending"] if "first_attempt_at" not in entry}
+    due = [row for row in wanted if "body" not in row[2] or id(row[2]) in unsent]
+    failures = 0
+    for cve, description, target in due[: decide.MAX_CALLS]:
+        if failures >= decide.MAX_FAILURES or remaining() <= 0:
+            break
+        answers, decide.last_error = decide.ask(cfg.decision_model, description, http, remaining)
+        failures = failures + 1 if decide.last_error else 0
+        if decide.last_error:
+            LOG.warning("decision model: %s; the advisory has no estimate", decide.last_error)
+        if answers:
+            core.add_estimate(target, cve, answers, cfg.decision_model.model, now, cfg.language)
+
+
 def run_pass(
     cfg: Config,
     sources: list[Source],
@@ -691,6 +709,7 @@ def _run_pass(
     # an identifier that a queued or parked message owns and will report itself.
     claimed_before = core._claimed(state)
     budget_carried = 0
+    unmeasured: list[tuple[str, str, dict]] | None = [] if cfg.decision_model else None
     for source, window in units:
         was_seeded = source.id in (state.get("seeded") or {})
         pending_before = len(state["pending"])
@@ -769,6 +788,7 @@ def _run_pass(
             # Once the pass budget is spent the rest is carried to the next pass rather than looked up.
             out_of_time=intel.out_of_time,
             panel=panel,
+            unmeasured=unmeasured,
         )
         if left and intel.out_of_time():
             budget_carried += len(left)  # carried either way; the spent budget makes the pass incomplete
@@ -939,6 +959,11 @@ def _run_pass(
 
     if watching is not None:
         applicability.record_facts(state, intel.affected, now)
+    # All other work of the pass is done, so a model can defer none of it. While a critical message waits, the model is
+    # asked only after delivery, for the panel and for what is still queued.
+    ask_later = any(core._is_critical(entry) for entry in state["pending"])
+    if unmeasured and not ask_later:
+        _add_estimates(cfg, state, unmeasured, http, upstream.remaining, now)
     if state["pending"] and notifiers:
         for entry in state["pending"]:
             if not (entry.get("queued_at") or entry.get("first_attempt_at")):
@@ -978,6 +1003,8 @@ def _run_pass(
             kev=kev,
             **language_kwargs,
         )
+    if unmeasured and ask_later:
+        _add_estimates(cfg, state, unmeasured, http, upstream.remaining, now)
     newly_parked = len(state["parked"]) - parked_before
     sent = queued - len(state["pending"]) - newly_parked
     LOG.info("pass: %d sent, %d parked, %d pending", sent, newly_parked, len(state["pending"]))

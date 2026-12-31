@@ -57,7 +57,8 @@ Typed options accept environment-expanded strings without echoing invalid values
   `digest`, `adobe_commerce`, `allow_private_sources`, `include_login_required`): real booleans or the documented spellings
   `true`/`yes`/`on`/`1` and `false`/`no`/`off`/`0`/empty. Disabled entries (including
   `enabled: "${ENABLE_FEED:-false}"`) still skip expanding their other `${...}` references.
-- **Integers** (`web.port` in `1..65535`, `inventory.max_age_days` in `1..3650`): real integers
+- **Integers** (`web.port` in `1..65535`, `inventory.max_age_days` in `1..3650`, `decision_model.timeout` in
+  `1..30`): real integers
   (booleans are rejected) or unsigned ASCII integer strings such as `"${WEB_PORT:-8080}"`.
 - **Numbers** (`thresholds.*`, `sources[].thresholds.*`, `routes[].match.min_cvss`,
   `routes[].match.epss_gte`): finite numbers or finite numeric strings (booleans, `nan`, and `inf`
@@ -581,6 +582,85 @@ When both KEV and Adobe's page were read and neither reports exploitation, it sa
 
 Everything else, such as all identifiers, the EPSS value, the vectors and the source, is on the advisory page
 (`/advisories/<id>`). A message that an earlier release queued is delivered as it was written.
+
+## Decision model
+
+Many advisories arrive before their CVE has a score. An optional decision model, local or remote, can read the public
+description of such a CVE and answer four fixed questions: from where it can be attacked, what an attacker can do, and
+whether a login or a user action is needed. The answers are a label for the reader:
+
+```
+Model estimate, not a measured score: reachable over the network; code execution; no login; no user action. Model: my-model
+```
+
+**The label changes nothing else.** The level, the route, the order, quiet hours, the digest and what is sent stay as
+they are without it. Nobody has measured yet how good these answers are on CVE texts
+([issue #283](https://github.com/mikomiel/advisory-radar/issues/283)). Read the label as a hint, not as a fact.
+
+The feature is off until `config.yml` has the key. The settings overlay cannot set it. Three examples; the model ids are
+placeholders:
+
+```yaml
+# A remote service: Jev, https://docs.typesafe.ai/
+decision_model:
+  protocol: systemone
+  url: https://api.typesafe.ai
+  model: YOUR-MODEL-ID
+  api_key: ${DECISION_MODEL_KEY}
+```
+
+```yaml
+# A local server: Basal, https://github.com/rkinas/basal
+decision_model:
+  protocol: systemone
+  url: http://basal:8000
+  model: YOUR-MODEL-ID
+```
+
+```yaml
+# Any server with Chat Completions and strict JSON schemas, for example Ollama or LiteLLM
+decision_model:
+  protocol: openai-compatible
+  url: http://ollama:11434
+  model: YOUR-MODEL-ID
+  timeout: 30
+```
+
+| Key | Meaning |
+|---|---|
+| `protocol` | `systemone` (`POST <url>/v1/systemone`) or `openai-compatible` (`POST <url>/v1/chat/completions`) |
+| `url` | The base address of the server, without a user name, a query or a fragment. A `/v1` at its end is dropped. |
+| `model` | The model id that is sent and shown, up to 100 characters. An alias can move to another model, so use a fixed version if the provider has one. |
+| `api_key` | Optional: `${NAME}` or `${NAME_FILE}`, sent as a bearer token. It needs `https`, unless the host is this machine, a private address, a name without a dot, or a name that ends in `.local`, `.internal` or `.home.arpa`. On such a network, plain `http` sends the key unencrypted. An IPv6 form of an IPv4 address (6to4, NAT64) does not count as private. |
+| `timeout` | Seconds for one call, 1 to 30. The default is 10. |
+
+In a container, `localhost` is the container itself. Reach a server on the host or in another container by its host name,
+for example the service name in the Compose file.
+
+**When it is asked.** Once, when a new advisory is judged a warning, the CVE that decided has no CVSS and no severity
+label, its CVE.org record has an English description by the CNA, and the KEV catalogue was read and does not list it. A
+pass makes at most 5 calls, one try each, inside the [pass budget](#the-pass-budget), and stops after 2 failures in a
+row. A critical message never waits for the model: while one is queued, the model is asked after the delivery, so a
+warning that is sent in the same pass has no label. An advisory whose CVE was read in an earlier pass, because the time
+of that pass ran out, gets no label either: the description is not stored. A dry run asks nothing.
+
+**Where the label is.** On the advisory page and in `/inbox`, with the model id and the day. In a message, only when it
+fits into the five lines and 400 characters: first the model id is left out, then the label. An answer "the text does
+not say" is left out. When the CVE gets a score or the severity of a GHSA, or is no longer watched, the
+pages call the label an earlier estimate.
+
+**What leaves your network.** Only the CVE description, cut to 4000 characters and without CVE ids, and the fixed
+questions. Never feed text, titles, links, the watchlist, the inventory or host names. A description usually names its
+product. From the descriptions you ask about, a remote provider can learn roughly which products you watch. Use a local
+server if that matters to you.
+
+**When it fails.** No answer in time, any status but 200 (a redirect is not followed), an empty answer, more than
+64 KiB, a refusal, an answer that was cut short or that is not one of the options: the advisory is handled as if the
+feature were off. The log and `/config` name the kind of the error. The text of a model is never printed or logged.
+`/config` and `advisory-radar check` show the setting without the key, and neither contacts the server.
+
+**Going back to an earlier release.** It refuses the key, so remove `decision_model` from `config.yml` first. It ignores
+the labels in the state.
 
 ## Message language
 
@@ -1179,7 +1259,8 @@ State from an earlier release has no such details: they read `not measured` unti
 The text kept per CVE is bounded: 16 vectors, 16 CWE ids and 300 characters per text.
 
 In the state document, and so in `/api/state`, these are additive keys: `evidence` in an entry of `cache`,
-`rule_changed` in an entry of `watch` that another level rule judged before, `vectors` in an entry of `unsent`,
+`estimate` in an entry of `unsent`, `pending`, `parked` or `deliveries` that a [decision model](#decision-model)
+labelled, `rule_changed` in an entry of `watch` that another level rule judged before, `vectors` in an entry of `unsent`,
 `first_at` in an entry of `seen` that rose from suppressed to the panel (the time of the first sight), `panel_since`
 (the first pass under `warnings: panel`), and
 `kev_listed` (`at`, when the catalogue was read, and `listed`, each identifier on record with the day it was added).

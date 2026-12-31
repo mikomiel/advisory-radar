@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from . import __version__, core, notifiers, pipeline, updates, watchlist
+from . import __version__, core, decide, notifiers, pipeline, updates, watchlist
 from .catalogue import SOURCE_SPECS
 from .config import (
     MIN_SECRET_LENGTH,
@@ -314,6 +314,7 @@ def _check(config_path: Path, runtime: Runtime, environment: Mapping[str, str], 
     print(f"level rule: {cfg.thresholds.level_rule}")
     print(f"include login required: {'true' if cfg.thresholds.include_login_required else 'false'}")
     print(f"warnings: {cfg.warnings}")
+    print(f"decision model: {decide.describe(cfg.decision_model)}")
     if cfg.warnings == "panel" and any(route["match"].get("tag") == "warning" for route in cfg.routes):
         print("note: a route with tag warning gets only the few warnings that `warnings: panel` still sends")
     return 0

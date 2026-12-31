@@ -38,7 +38,19 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from itsdangerous import BadSignature, URLSafeSerializer
 
-from . import __version__, applicability, core, delivery, enrichment, feeds, inventory, pipeline, products, watchlist
+from . import (
+    __version__,
+    applicability,
+    core,
+    decide,
+    delivery,
+    enrichment,
+    feeds,
+    inventory,
+    pipeline,
+    products,
+    watchlist,
+)
 from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS, NotifierSpec, SourceSpec
 from .config import (
     _ENV_RE,
@@ -1626,6 +1638,53 @@ def _outcome_tone(outcome: str) -> str:
 _MEASURED_CVES = 5
 
 
+def _estimates(state: Mapping) -> dict[str, tuple[str, str]]:
+    """CVE -> (label, escaped text) of the newest decision-model estimate on record (``core.add_estimate``).
+
+    It is current only while the CVE is watched or queued and has no score, not even the severity of a GHSA. Otherwise a
+    score is known or nobody looks for one any more, so the label says that the estimate is an earlier one.
+    """
+
+    def records(key: str) -> list:
+        held = state.get(key)
+        return list(held.values() if isinstance(held, dict) else held if isinstance(held, list) else ())
+
+    queued = records("pending") + records("parked")
+    found: dict[str, dict] = {}
+    for record in (*records("unsent"), *records("deliveries"), *queued):
+        held = record.get("estimate") if isinstance(record, dict) else None
+        cve = held.get("cve") if isinstance(held, dict) else None
+        if not isinstance(cve, str) or not isinstance(held.get("answers"), dict):
+            continue
+        if cve not in found or _number(held.get("at"), 0) >= _number(found[cve].get("at"), 0):
+            found[cve] = held
+    waiting = {cve for entry in queued if isinstance(entry, dict) for cve in _stored_strings(entry.get("cves"))}
+    watch, cache = (value if isinstance(value, dict) else {} for value in (state.get("watch"), state.get("cache")))
+    # The severity of a GHSA counts for every CVE that it aliases.
+    advisories = [entry for entry in cache.values() if isinstance(entry, dict) and entry.get("cves")]
+    shown = {}
+    for cve, held in found.items():
+        facts = decide.words(core.DEFAULT_LANGUAGE, held["answers"])
+        if not facts:
+            continue
+        # A lookup that failed in part updates neither, so either one can be the first to know a score.
+        scored = any(
+            isinstance(entry, dict) and core._number(entry.get(key)) is not None
+            for entry, key in (
+                (cache.get(cve), "cvss"),
+                (watch.get(cve), "cvss"),
+                *((entry, "cvss") for entry in advisories if cve in _stored_strings(entry["cves"])),
+            )
+        )
+        current = not scored and (cve in watch or cve in waiting)
+        shown[cve] = (
+            "Model estimate, not a measured score" if current else "Earlier model estimate, may be out of date",
+            f"{esc(facts)} <span class='muted small'>(model {esc(_field(held.get('model')))}, "
+            f"{esc(_day_text(held.get('at')))})</span>",
+        )
+    return shown
+
+
 def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
     """What the providers said about each CVE at the last complete lookup, and when; empty for no CVE.
 
@@ -1647,6 +1706,7 @@ def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
         found = held(entry).get("cvss")
         return found if isinstance(found, list) else []
 
+    estimates = _estimates(state)
     blocks = []
     for cve in cves[:_MEASURED_CVES]:
         entry = cache.get(cve)
@@ -1686,6 +1746,7 @@ def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
                 [
                     ("Measured (UTC)", esc(_when(entry.get("at"))) or unknown),
                     ("CVSS score used", used),
+                    *([estimates[cve]] if cve in estimates else []),
                     ("Exploitation (SSVC)", esc(ssvc.get("Exploitation") or entry.get("ssvc") or "") or unknown),
                     ("Automatable (SSVC)", esc(ssvc.get("Automatable") or "") or unknown),
                     ("Technical impact (SSVC)", esc(ssvc.get("Technical Impact") or "") or unknown),
@@ -3772,6 +3833,7 @@ def create_app(
         # Only an identifier the advisory page can resolve is linked: a carried item's other ids have no
         # record yet, and a link to a 404 is worse than the identifier as text.
         detail_ids = {row["identifier"] for row in rows if row.get("detail")}
+        estimates = _estimates(state)
         matched = [((row["at"], row["identifier"]), row) for row in rows if _matches_inbox(row, filters, since, until)]
         window, previous, following = _alert_page(matched, cursor, before)
 
@@ -3832,6 +3894,8 @@ def create_app(
                 if title and row.get("link")
                 else (esc(title) if title else "<span class='muted'>—</span>")
             )
+            if identifier in estimates:
+                title_cell += f"<br><span class='muted small'>{': '.join(estimates[identifier])}</span>"
             return (
                 f"<tr><td class='nowrap'>{advisory}{related}{also}</td>"
                 f"<td>{_badge(state_name, _inbox_tone(state_name))}<br>"
@@ -6194,10 +6258,12 @@ def create_app(
             # The document cannot even be inspected. Naming why is better than failing the whole page: every other
             # setting here still has to be editable, and the message is the one /watchlist and a pass would show.
             scope_link = f"<a href='/watchlist'>unavailable</a> ({esc(exc)})"
+        model_error = f" Last error since the start: {esc(decide.last_error)}." if decide.last_error else ""
         body = (
             f"<div class='strip'><p class='muted small'>Live poll interval <b>{cfg.poll_interval_seconds}s</b> · "
             f"state <code>{esc(cfg.state_path)}</code> · scope {scope_link}"
-            f"</p>"
+            f" · decision model <b>{esc(decide.describe(cfg.decision_model))}</b> (set in config.yml only)."
+            f"{model_error if cfg.decision_model else ''}</p>"
             f'<form method="post" action="/reload">{csrf}<button class="btn">Reload configuration</button></form>'
             "</div>"
             f"<p class='notice notice-{status_tone}'>Settings overlay: {status}</p>{banner}{jump}"
