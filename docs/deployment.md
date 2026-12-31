@@ -206,7 +206,7 @@ gh attestation verify oci://ghcr.io/mikomiel/advisory-radar:X.Y.Z --repo mikomie
 **Update.** Read the release notes, then copy the data first: stop the service and copy the
 data volume or directory. A release that changes the state schema writes a document an older
 release refuses to read (`the state file is from another version`), so the copy is also your
-way back.
+way back. The copy contains any [stored notifier secrets](#stored-notifier-secrets) unencrypted.
 
 - Compose: set the new tag in `.env`, then `docker compose pull && docker compose up -d --wait`.
   With `latest` the same two commands fetch whatever is newest.
@@ -216,7 +216,9 @@ way back.
 - Podman, `latest`: `podman pull ghcr.io/mikomiel/advisory-radar:latest` first. The restart
   alone does not, because the image is already present.
 
-**Roll back.** Put the previous tag (or digest) back and run the update commands again. If
+**Roll back.** If a notifier uses a [stored secret](#stored-notifier-secrets) and the older release does
+not know them, follow the steps there first. Without one, see [Level rule](configuration.md#level-rule) for the
+settings that an older release refuses. Put the previous tag (or digest) back and run the update commands again. If
 the newer release already wrote the state, restore the copy you took before the update
 first.
 
@@ -329,6 +331,71 @@ unset token
 
 The rootful variant uses the same commands with `sudo`; a secret belongs to the user whose
 Podman creates it.
+
+### Stored notifier secrets
+
+The program can keep a notifier's credentials itself, in `secrets.json` beside `settings.json`
+(`/data/secrets.json` in the container). You type them on `/config`, for a notifier added there: see
+[Stored notifier secrets](configuration.md#stored-notifier-secrets). Do not edit the file by hand: a file
+that does not have exactly the shape the program writes counts as damaged, and every value in it as missing.
+`/config` says so. The program never replaces such a file. A save that enters a credential is refused until
+you move the file away. After that, enter the credentials of every channel again. `watchlist:` and
+`state_path:` may not name this file.
+
+- **HTTPS or localhost only.** A credential can be typed when the browser's connection does not send it in
+  clear text. One of these has to be true:
+  - The request arrived over HTTPS. Behind a proxy that is `X-Forwarded-Proto: https` from an address in
+    `ADVISORY_RADAR_FORWARDED_ALLOW_IPS`; the header from any other peer is ignored.
+  - `ADVISORY_RADAR_PUBLIC_HTTPS=1` is set and `ADVISORY_RADAR_INSECURE_COOKIES` is not. Your browser then
+    returns the session cookie over HTTPS only.
+  - The page was opened as `localhost`, `127.0.0.1` or `[::1]`, on the host or through an SSH tunnel, and no
+    proxy header is present. A plain-HTTP proxy that adds none of `X-Forwarded-*`, `X-Real-IP`, `Forwarded` and
+    `Via` and sends a loopback `Host` cannot be told apart from that. nginx with only `proxy_pass http://127.0.0.1:8080`
+    is such a proxy, so do not put one in front of the UI without HTTPS. The program does not check the address
+    that the connection comes from, because through the published port of a container that is never a loopback
+    address. This rule protects you from typing a credential on a page that is not encrypted. It does not stop a
+    signed-in client that sends a false `Host`.
+
+- **Rights.** The file is created and replaced with mode `0600`, owned by the user the service runs
+  as. Another account on the host cannot read it; root, that user and anything running as either can.
+- **Not encrypted.** A key on the same volume would be read by whoever reads the file. A backup or a
+  copy of the data volume or directory therefore contains the credentials in plain text: store it
+  accordingly, and if one is lost, replace the credentials at the provider. An old backup keeps the
+  old values.
+- **The stronger way is `${NAME_FILE}`**, described above. It keeps the value off the data volume, and
+  for a notifier that `config.yml` defines a reference is the only way.
+- **The switch.** Stored secrets are on by default. `ADVISORY_RADAR_WEB_SECRETS=0` turns them off after
+  a restart: no value is used, and a channel that needs one reports *secret missing*. Saving the
+  configuration still removes the values of a notifier that is no longer in it, and so does the next start
+  when a save was cut short.
+
+A stored value is bound to the destination it was entered for, and a channel whose value is missing keeps
+its messages instead of losing them: see
+[Stored notifier secrets](configuration.md#stored-notifier-secrets).
+
+**Before you install an older release**, remove the stored secrets. A release that does not know them
+refuses to start, even when the notifier is only disabled, with `the overlay references variables the YAML
+does not list under overlay_references: ADVISORY_RADAR_STORED_SECRET`. If `level_rule`,
+`include_login_required` or `warnings` was saved on `/config`, a release that does not know them reports
+`settings: unknown overlay keys [...]` first.
+
+1. Stop the service and copy the data volume or directory.
+2. Define every entry of the `notifiers` list in `settings.json` under `notifiers:` in `config.yml`, with the
+   same `id` and the same fields, `enabled: false` included. Write each credential as `${NAME}` or `${NAME_FILE}`
+   and set that variable. Where `config.yml` already has the id, the running program uses the value in
+   `settings.json`, references included. Copy every value that differs into `config.yml`, and remove there each
+   field that you cleared on `/config`. Keep a credential that only `config.yml` holds, `headers` included. Two
+   values are used from `config.yml`, so do not copy them: the `url` of an entry that has `headers`, `key`,
+   `password`, `token` or `secret` there, and the `host`, `port`, `use_tls` and `implicit_tls` of an `smtp` entry
+   that has a `password` there. For a type that the older
+   release does not know, define a channel of another type under the same id.
+3. Set `enabled: false` on every notifier in `config.yml` whose id is not in that list, because it does not run
+   now. Then delete the whole `notifiers` key from `settings.json`. Leave `routes` and `default` as they are in
+   both files: every id they name still exists, so each message goes where it went before. If the older release
+   does not know `level_rule`, `include_login_required` and `warnings`, delete them from `settings.json` and from
+   `config.yml` too.
+4. Delete `secrets.json`.
+5. Install the older release and run `advisory-radar check` before you start the service.
 
 ## Health checks
 
@@ -485,10 +552,11 @@ container needs:
 | `ADVISORY_RADAR_AUTH_TOKEN_FILE` | Path of a file holding the login token (Docker/Podman secret). Set this or `ADVISORY_RADAR_AUTH_TOKEN`, never both: the process refuses to start. The file is read once at startup, so a rotated secret needs a restart |
 | `ADVISORY_RADAR_WEBHOOK_SECRET` | Bearer secret of the inbound `/webhooks/<id>` endpoint. Ingestion is off without it. Same 24-character minimum |
 | `ADVISORY_RADAR_WEBHOOK_SECRET_FILE` | Path of a file holding that secret. Same rules as `ADVISORY_RADAR_AUTH_TOKEN_FILE` |
-| `ADVISORY_RADAR_FORWARDED_ALLOW_IPS` | Comma-separated addresses or networks of the reverse proxy whose `X-Forwarded-For` is believed, for the login throttle. Default: loopback only. See below |
+| `ADVISORY_RADAR_FORWARDED_ALLOW_IPS` | Comma-separated addresses or networks of the reverse proxy whose `X-Forwarded-For` is believed, for the login throttle, and whose `X-Forwarded-Proto` is believed, for [typing a credential](#stored-notifier-secrets). Default: loopback only. See below |
 | `ADVISORY_RADAR_ROOT_PATH` | Optional URL subpath prefix (for example `/radar`) when served behind a prefix-stripping reverse proxy. Unset, empty, or `/` serves at root ([Serving under a URL subpath](#serving-under-a-url-subpath)) |
 | `ADVISORY_RADAR_CONFIG` | Config path (the image sets `/config/config.yml`) |
-| `ADVISORY_RADAR_PUBLIC_HTTPS` | `1` when TLS terminates in front of the container: sends HSTS. Off by default, because a wrong HSTS setting pins a browser to HTTPS |
+| `ADVISORY_RADAR_PUBLIC_HTTPS` | `1` when TLS terminates in front of the container: sends HSTS, and lets a [credential be typed](#stored-notifier-secrets). Off by default, because a wrong HSTS setting pins a browser to HTTPS |
+| `ADVISORY_RADAR_WEB_SECRETS` | `0` turns [stored notifier secrets](#stored-notifier-secrets) off. Unset or empty means on; a value that is not true or false stops startup |
 | `ADVISORY_RADAR_INSECURE_COOKIES` | `1` only for a plain-HTTP development instance: stops marking the session cookie `Secure` |
 | plus one per referenced secret | e.g. `DISCORD_WEBHOOK_URL`, `APPRISE_PASSWORD`, `FRESHRSS_TOKEN` |
 
@@ -497,7 +565,7 @@ names the variable and never the path or the content. Surrounding whitespace in 
 a trailing newline, is dropped. A secret shorter than 24 characters is refused the same way,
 naming the variable and never the value.
 
-Volumes: `/config` (read-only) and `/data` (the state file, `settings.json`, the KEV cache and, with no
+Volumes: `/config` (read-only) and `/data` (the state file, `settings.json`, `secrets.json` once a secret is stored, the KEV cache and, with no
 `watchlist:` key, `watchlist.json`), which the image creates owned by UID 10001 with mode `0750`. An
 advisory's identity is kept exactly as the publisher sent it — only its log and display spelling
 is escaped — because transforming an identity can merge two advisories into one.
@@ -603,7 +671,7 @@ that is, `/data/data/state.db`.
 
 The key is YAML-only. The overlay cannot move the store, and a reload refuses a changed
 `storage:` as it refuses a changed `state_path`, so moving it is a restart.
-`settings.json`, the KEV cache, the default `watchlist.json`, the imported `inventory.json` and the
+`settings.json`, `secrets.json`, the KEV cache, the default `watchlist.json`, the imported `inventory.json` and the
 [state-archive files](#state-size-and-retention) stay beside `state_path` and are not part of the
 document, which is why `state_path` is still required when the document lives elsewhere.
 
@@ -826,7 +894,8 @@ replacing the newer document. A shared-volume multi-instance deployment is suppo
 that granularity — settings writes serialise, and each process applies a saved revision only
 when it reloads. Saving the notifier form strips non-reference `url`, `key`, `password`,
 `secret` and `token` values (literal YAML secrets stay in the YAML via `(id, type)`
-carry-over); typing a literal secret in the form is still refused. Pending and parked messages are not touched by a
+carry-over); a credential typed for a notifier added on the page goes to
+[`secrets.json`](#stored-notifier-secrets), and one typed for a YAML notifier is refused. Pending and parked messages are not touched by a
 reload. A reload re-reads the YAML and the overlay, so an edit to `config.yml` is picked
 up too; `web.host`, `web.port`, `state_path` and `storage` are refused rather than reported as
 applied, because they are bound when the process starts, and environment variables are
