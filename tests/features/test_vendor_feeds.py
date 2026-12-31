@@ -8,7 +8,6 @@ import pytest
 
 from advisory_radar import core, feeds, messages, pipeline
 from advisory_radar.config import DEFAULT_THRESHOLDS, load_config
-from advisory_radar.pipeline import redact
 from advisory_radar.sources import RssSource
 
 NOW = int(datetime.datetime(2099, 12, 18, tzinfo=datetime.UTC).timestamp())
@@ -106,8 +105,7 @@ def test_a_redirect_names_its_location_without_secrets_and_is_not_followed(statu
         with pytest.raises(feeds.RssError) as error:
             fetch(http, "https://old.example.com/feed.xml")
         assert str(error.value) == (
-            f"feed answered HTTP {status}, redirect not followed, "
-            "Location: https://moved.example.com/feed.xml (query not shown)"
+            f"feed answered HTTP {status}, redirect not followed, Location: https://moved.example.com (path not shown)"
         )
     assert requests == ["https://old.example.com/feed.xml"] * 2
 
@@ -115,22 +113,24 @@ def test_a_redirect_names_its_location_without_secrets_and_is_not_followed(statu
 @pytest.mark.parametrize(
     ("location", "shown"),
     [
-        ("/new/feed.xml", "/new/feed.xml"),
-        ("//u:hunter2@moved.example.com/f", "//moved.example.com/f"),
+        ("/new/feed.xml", "<a path on the same host>"),
+        ("//u:hunter2@moved.example.com/f", "moved.example.com (path not shown)"),
         ("user:hunter2@moved.example.com", "<invalid URL>"),
         ("https://[broken", "<invalid URL>"),
-        ("https://moved.example.com/a\nb\u00e9", "https://moved.example.com/ab\\xe9"),
-        ("https://moved.example.com/" + "a" * 500, "https://moved.example.com/..."),
-        ("/" + "a" * 500, "<too long to show>"),
+        ("https://moved.example.com/a\nb\u00e9", "https://moved.example.com (path not shown)"),
+        ("https://moved.example.com/", "https://moved.example.com"),
+        ("https://" + "a" * 500 + ".example.com/", "<an address that cannot be shown>"),
+        ("ftp://moved.example.com/f", "<an address that cannot be shown>"),
     ],
 )
 def test_the_shown_location_is_one_safe_line(location, shown):
     assert feeds._shown_location(location) == shown
 
 
-def test_a_configured_secret_in_a_location_path_is_still_redacted():
-    message = feeds._answered("feed", 302, {"Location": "https://moved.example.com/s3cr3t-value/feed"})
-    assert "s3cr3t-value" not in redact(message, ["s3cr3t-value"])
+@pytest.mark.parametrize("path", ["hunter2/feed", "hunter2%2fvalue/feed", "%68unter2/feed", "f?key=hunter2"])
+def test_no_part_of_a_location_path_is_shown(path):
+    message = feeds._answered("feed", 302, {"Location": f"https://moved.example.com/{path}"})
+    assert message.endswith("Location: https://moved.example.com (path not shown)")
 
 
 def test_a_redirect_without_a_location_keeps_the_plain_error():
@@ -145,11 +145,11 @@ def test_the_english_adobe_link_label():
 def test_a_malformed_location_shows_no_userinfo(location):
     with pytest.raises(feeds.RssError) as error:
         feeds.fetch_rss(lambda *a: (301, {"Location": location}, b""), "https://old.example.com/feed.xml")
-    assert str(error.value).endswith("Location: <invalid URL>")
+    assert "hunter2" not in str(error.value)
 
 
 def test_a_redirected_freshrss_names_its_location():
-    with pytest.raises(feeds.FeedError, match="FreshRSS answered HTTP 301.*https://rss.example.com/api/"):
+    with pytest.raises(feeds.FeedError, match="FreshRSS answered HTTP 301.*https://rss.example.com "):
         feeds.fetch_feed(lambda *a: (301, {"Location": "https://rss.example.com/api/?t=x"}, b""), "http://rss", "t")
 
 
@@ -186,7 +186,9 @@ def test_an_encoded_authority_is_not_shown_by_any_reader(location):
         with pytest.raises((feeds.FeedError, feeds.RssError)) as error:
             call()
         assert "hunter2" not in str(error.value), name
-        assert str(error.value).endswith((UNSHOWN, "Location: <invalid URL>")), name
+        assert str(error.value).endswith((UNSHOWN, "Location: <invalid URL>", "Location: <a path on the same host>")), (
+            name
+        )
 
 
 def test_a_pass_does_not_store_or_log_an_encoded_authority(tmp_path, caplog):
@@ -218,8 +220,8 @@ def test_a_pass_does_not_store_or_log_an_encoded_authority(tmp_path, caplog):
 @pytest.mark.parametrize(
     ("location", "shown"),
     [
-        ("https://moved.example.com:8443/f", "https://moved.example.com:8443/f"),
-        ("https://[2001:db8::1]:8443/f", "https://[2001:db8::1]:8443/f"),
+        ("https://moved.example.com:8443/", "https://moved.example.com:8443"),
+        ("https://[2001:db8::1]:8443/", "https://[2001:db8::1]:8443"),
         ("https://moved_example/f", "<an address that cannot be shown>"),
         ("https://moved.example.com:x1/f", "<an address that cannot be shown>"),
     ],
