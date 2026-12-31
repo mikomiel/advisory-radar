@@ -315,8 +315,8 @@ def save_settings(
     in their place. ``secrets.json`` is written first. A crash between the two writes then leaves either a new value
     for an unchanged destination, or a record that does not match the old overlay, which counts as missing. The
     other order would leave an overlay pointing at a new destination beside the old values. Every save also removes
-    the records no notifier uses. A damaged ``secrets.json`` is replaced only when a credential is entered, and a
-    file of that name that this program did not write never is.
+    the records no notifier uses. A ``secrets.json`` that is damaged, or that is another program file somebody
+    configured at that path, is never replaced: a save that enters a credential is refused then.
     """
     validate_settings(settings)
     with state_lock(path):
@@ -342,8 +342,10 @@ def save_settings(
             )
         secrets_file = secrets_path(path)
         records, damage = read_records(secrets_file)
+        if damage and secrets:
+            raise ConfigError(f"{damage}, so nothing was saved; move that file away and enter the credentials again")
         updated = updated_records(records, settings, secrets or {}, now=now)
-        if secrets or (not damage and updated != records):
+        if not damage and updated != records:
             write_records(secrets_file, updated)
         save_json(path, document)
         return document

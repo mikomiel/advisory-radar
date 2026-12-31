@@ -338,9 +338,9 @@ The program can keep a notifier's credentials itself, in `secrets.json` beside `
 `/config` form that asks for a credential comes in the next change; until then only the program's own
 save function writes it. Do not edit the file by hand: a file that does not have exactly the shape the
 program writes counts as damaged, and every value in it as missing.
-Entering a credential while the file is damaged replaces the whole file, so the credentials of every
-other channel must then be entered again. A file of this name that the program did not write, such as a
-watchlist that somebody configured at this path, is never replaced: the save is refused until you move it.
+The program never replaces such a file, because it can also be something else, for example a watchlist
+that somebody configured at this path. A save that enters a credential is refused until you move the file
+away. After that, enter the credentials of every channel again.
 
 - **Rights.** The file is created and replaced with mode `0600`, owned by the user the service runs
   as. Another account on the host cannot read it; root, that user and anything running as either can.
@@ -369,7 +369,7 @@ does not list under overlay_references: ADVISORY_RADAR_STORED_SECRET`.
    otherwise in `config.yml`. Delete a route that names no other notifier, because an empty `notifiers` list is
    refused. An empty `default` is accepted and means every enabled notifier. Restoring a copy of the data from
    before the first stored secret works too, if `config.yml` does not name the notifier.
-3. Delete `secrets.json`, if it is the file of this program: it names the schema `advisory-radar-secrets`.
+3. Delete `secrets.json`. If `config.yml` names that path for something else, such as a watchlist, keep it.
 4. Install the older release and run `advisory-radar check` before you start the service.
 5. Define the notifier again with `${NAME}` or `${NAME_FILE}`.
 

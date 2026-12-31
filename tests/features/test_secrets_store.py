@@ -267,16 +267,15 @@ def test_a_damaged_file_is_reported_and_holds_no_values(radar, caplog, content):
     assert isinstance(runtime.notifiers[0], UnavailableNotifier)
     assert "secrets.json" in runtime.cfg.missing_secrets["phone"]
     assert "stored secrets are treated as missing" in caplog.text and OLD not in caplog.text
-    # A save that enters nothing leaves the evidence alone; entering a value replaces a file of this program only.
+    # No save replaces the file: it can be a watchlist or a database that somebody configured at this path.
     radar.save([{**NTFY, "url": MARKER}])
     assert radar.secrets.read_bytes() == content
     entered = {"phone": {"url": "https://n.example.com/placeholder"}}
-    if content.strip() and b"advisory-radar-secrets" not in content:
-        before = radar.settings.read_bytes()
-        with pytest.raises(ConfigError, match="holds something else"):
-            radar.save([{**NTFY, "url": MARKER}], entered)
-        assert (radar.secrets.read_bytes(), radar.settings.read_bytes()) == (content, before)
-        return
+    before = radar.settings.read_bytes()
+    with pytest.raises(ConfigError, match="move that file away"):
+        radar.save([{**NTFY, "url": MARKER}], entered)
+    assert (radar.secrets.read_bytes(), radar.settings.read_bytes()) == (content, before)
+    radar.secrets.unlink()
     radar.save([{**NTFY, "url": MARKER}], entered)
     assert radar.runtime().cfg.missing_secrets == {}
 
