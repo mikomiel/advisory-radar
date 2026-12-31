@@ -622,6 +622,28 @@ def test_a_suppressed_cve_is_raised_by_a_new_vector_and_not_by_an_unread_catalog
     assert state["pending"] == []
 
 
+@pytest.mark.parametrize(
+    ("after", "queued"),
+    [
+        (facts(3.9, LOCAL), True),
+        (facts(3.9, MINOR, points={"Technical Impact": "total"}), True),
+        (facts(None, LOCAL), True),
+        (facts(3.9, MINOR), False),
+        (facts(None), False),
+    ],
+)
+def test_a_suppressed_cve_is_raised_by_a_high_impact_and_not_by_an_unknown_score(after, queued):
+    class Known:
+        def cves(self, cves, **ignored):
+            return dict.fromkeys(cves, after)
+
+    state = core.new_state()
+    classify(state, network(cna=[(3.1, MINOR)]))
+    assert state["pending"] == [] and state["watch"][CVE]["level"] == "suppressed"
+    core.reevaluate(state, Known(), frozenset(), True, NOW + DAY, "", thresholds=TAKEOVER)
+    assert [entry["tag"] for entry in state["pending"]] == (["warning"] if queued else [])
+
+
 def test_a_rise_on_facts_without_vectors_escalates_too():
     """An earlier release cached them. The CVE was judged lower, so its known score does not hold it back."""
 
@@ -707,6 +729,7 @@ def test_the_preview_judges_the_vector_under_the_rule_in_force(tmp_path):
     assert ">Warning<" in preview(cvss="7.5", vector=DOS, kev="unknown")
     assert "No escalation" in preview(cvss="7.5", vector=DOS, kev="unknown", kind="escalation", ids=CVE)
     assert "is escalated as a warning" in preview(cvss="7.8", vector=LOCAL, kind="escalation", ids=CVE)
+    assert "is escalated as a warning" in preview(cvss="3.9", vector=LOCAL, kind="escalation", ids=CVE)
     assert "<script>" not in preview(cvss="9.8", vector="'><script>")
 
 

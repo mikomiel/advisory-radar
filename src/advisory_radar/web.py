@@ -6522,10 +6522,9 @@ def create_app(
             # An escalation says what changed since the first message, not why the CVE is critical.
             note = core.change_note(reason, thresholds) if escalation else core.reason_note(reason, thresholds)
             # ``core.reevaluate`` queues an escalation for a CVE that now judges critical, or warning with a measured
-            # score at or above the floor. For any other facts it records the verdict and sends nothing.
-            escalates = level == "critical" or (
-                level == "warning" and cvss is not None and cvss >= thresholds.suppress_below_cvss
-            )
+            # score at or above the floor or a high impact. For any other facts it records the verdict and sends
+            # nothing.
+            escalates = level == "critical" or (level == "warning" and core.warning_is_news(facts, thresholds))
             # An escalation is about one CVE, the one its watch entry is keyed by, and names no other identifier.
             escalated = sorted({identifier.upper() for identifier in identifiers if core.CVE_RE.fullmatch(identifier)})
             decisions = {
