@@ -518,6 +518,21 @@ def test_the_reference_of_a_composed_id_can_be_cleared_over_https(tmp_path):
     assert "secret" not in entry and entry["url"] == "${ELSEWHERE}"
 
 
+@pytest.mark.parametrize("answer", [OSError("no answer"), ()], ids=["failure", "no address"])
+def test_a_typed_url_whose_host_cannot_be_looked_up_is_not_stored(tmp_path, answer):
+    def resolve(host):
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+
+    page = browser(tmp_path)
+    app = create_app(page.runtime, page.env, clock=lambda: float(NOW), http=page.http, resolve=resolve)
+    page.client = TestClient(app, base_url=SECURE, cookies=session(page))
+    refused = save(page, **new_fields("gotify"))
+    assert refused.status_code == 400 and "has no address now" in refused.text
+    assert files(page) == (None, None)
+
+
 def test_no_name_is_looked_up_while_the_settings_are_locked(tmp_path):
     held = []
 

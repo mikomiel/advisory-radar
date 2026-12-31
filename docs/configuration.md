@@ -683,7 +683,8 @@ whose id the YAML defines. The value itself is used literally, so a `${NAME}` in
 
 A value has 8 to 4096 ASCII characters without control characters; an `ntfy` password may have others too. A
 stored `url` has to be `https` and may not name a private or local address, such as `.local`, `.internal` or
-`.home.arpa`; the form also resolves its host. `allow_private_sources` is about sources and changes nothing
+`.home.arpa`; the form also resolves its host and refuses a url whose host has no address at that moment.
+`allow_private_sources` is about sources and changes nothing
 here. A `url` that is a reference and an `smtp` `host` are not checked. For a server on your own network keep
 `url: ${NAME}` and store its token.
 A stored `smtp` password is used only with `use_tls` or `implicit_tls`.

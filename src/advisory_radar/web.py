@@ -5383,6 +5383,24 @@ def create_app(
             return RedirectResponse("/login", status_code=303)
         return probe_result(request, form_body(request), active="/sources")
 
+    def typed_url_problem(url: str) -> str:
+        """Why a typed url may not be stored, or "" when its host has only public addresses now.
+
+        A send does not judge the address again, so a host that no lookup answers for is refused too.
+        """
+        found: list[str] = []
+
+        def looked_up(host: str) -> list[str]:
+            found.extend(resolve(host))
+            return found
+
+        if private_destination(url, looked_up):
+            return (
+                "the url leads to a private or local address, and a typed url may not. Use a ${NAME} reference for a "
+                "server on your own network; its other credentials can be typed."
+            )
+        return "" if found else "the host of the url has no address now, so the url was not stored. Try again later."
+
     @app.post("/config/notifiers", dependencies=[Depends(require_csrf)])
     def save_notifiers_form(request: Request):
         if not require_auth(request):
@@ -5402,7 +5420,7 @@ def create_app(
                 if name in added or (name.startswith("field:") and name.endswith(":url")):
                     with contextlib.suppress(ConfigError):
                         url = secrets_store.clean_value("url", "url", first(form, name))
-                        local[url] = private_destination(url, resolve)
+                        local[url] = typed_url_problem(url)
             with SETTINGS_LOCK:
                 overlay, revision = saved_overlay()
                 base, _ = form_document(overlay)
@@ -5590,9 +5608,9 @@ def create_app(
         return [*users, "the default notifiers"] if selects(base.get("default")) else users
 
     def _save_notifiers(
-        request: Request, overlay: dict, base: dict, form: dict, no_typing: str, local: Mapping[str, bool]
+        request: Request, overlay: dict, base: dict, form: dict, no_typing: str, local: Mapping[str, str]
     ):
-        """``local`` says of each typed url whether it leads to a private address."""
+        """``local`` says of each typed url why its address may not be used, or "" when it may."""
         entries = []
         panel = panel_notifier_ids(base.get("notifiers"))
         records = runtime.stored_secrets().records
@@ -5732,13 +5750,8 @@ def create_app(
                     clean = secrets_store.clean_value(kind, key, value)
                 except ConfigError as exc:
                     return refuse_notifier(request, form, f"{identifier}: {exc}")
-                if key == "url" and local.get(clean, True):
-                    return refuse_notifier(
-                        request,
-                        form,
-                        f"{identifier}: the url leads to a private or local address, and a typed url may not. Use a "
-                        "${NAME} reference for a server on your own network; its other credentials can be typed.",
-                    )
+                if key == "url" and (problem := local.get(clean, "the url was not checked. Save it again.")):
+                    return refuse_notifier(request, form, f"{identifier}: {problem}")
         overlay["notifiers"] = entries
         return commit_overlay(
             request, overlay, refuse=lambda message: refuse_notifier(request, form, message), secrets=entered
