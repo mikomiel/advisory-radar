@@ -17,7 +17,7 @@ from advisory_radar.config import ConfigError, DecisionModel, load_config, secre
 from advisory_radar.messages import CATALOGUE
 from advisory_radar.sources import RssSource
 from advisory_radar.state import save_state
-from advisory_radar.web import _advisory_token
+from advisory_radar.web import _advisory_token, _estimates
 
 DAY = 86400
 CVE = "CVE-2099-0001"
@@ -65,7 +65,7 @@ class Chat:
     def send(self, entry, http):
         self.net.order.append(entry["tag"])
         self.sent.append((entry["title"], entry["body"]))
-        return self.status
+        return self.status[entry["tag"]] if isinstance(self.status, dict) else self.status
 
 
 class Net:
@@ -74,6 +74,7 @@ class Net:
     def __init__(self, rows, model=None, *, text=TEXT, feed_text="", lang="en"):
         self.rows, self.model, self.text, self.feed_text, self.lang = rows, model, text, feed_text, lang
         self.requests, self.asked, self.order = [], [], []
+        self.adp = {"providerMetadata": {"shortName": "CISA-ADP"}}
 
     def __call__(self, method, url, headers, body):
         if url.startswith(URL):
@@ -97,7 +98,8 @@ class Net:
             row = self.rows[cve]
             metrics = [{"cvssV3_1": {"baseScore": row[0], "vectorString": row[1]}}] if row else []
             cna = {"metrics": metrics, "descriptions": [{"lang": self.lang, "value": self.text}]}
-            return 200, {}, json.dumps({"cveMetadata": {"cveId": cve}, "containers": {"cna": cna}}).encode()
+            containers = {"cna": cna, "adp": [self.adp]}
+            return 200, {}, json.dumps({"cveMetadata": {"cveId": cve}, "containers": containers}).encode()
         if url.startswith(core.EPSS_URL):
             return 200, {}, b'{"data": []}'
         return 404, {}, b""
@@ -129,6 +131,7 @@ def run(tmp_path, net, *, now=NOW, status=200, monotonic=None, **options):
     return channel.sent, json.loads((tmp_path / "state.json").read_text())
 
 
+ACTIVE = [{"other": {"type": "ssvc", "content": {"options": [{"Exploitation": "active"}]}}}]
 SEND = "warnings: immediately\n"
 
 
@@ -333,6 +336,10 @@ def test_the_model_is_asked_only_about_a_warning_without_a_score(tmp_path, case)
     row = {"scored": (7.8, RCE.replace("AV:N", "AV:L")), "critical": (9.8, RCE)}.get(case)
     net = Net({CVE: row}, jev(NETWORK), text=" " if case == "no description" else TEXT)
     net.lang = "pl" if case == "other language" else "en-US"
+    if case in ("no description", "other language"):
+        net.adp["descriptions"] = [{"lang": "en", "value": TEXT}]  # Only the text of the CNA counts.
+    if case == "active":
+        net.adp["metrics"] = ACTIVE
     if case == "GHSA severity":
         net.feed_text = "GHSA-aaaa-bbbb-cccc"
     answer = net.__call__
@@ -341,11 +348,6 @@ def test_the_model_is_asked_only_about_a_warning_without_a_score(tmp_path, case)
         result = answer(method, url, headers, body)
         if case == "no record" and url.startswith(core.CVE_ORG_URL):
             return 404, {}, b""
-        if case == "active" and url.startswith(core.CVE_ORG_URL):
-            document = json.loads(result[2])
-            points = {"other": {"type": "ssvc", "content": {"options": [{"Exploitation": "active"}]}}}
-            document["containers"]["adp"] = [{"providerMetadata": {"shortName": "CISA-ADP"}, "metrics": [points]}]
-            return 200, {}, json.dumps(document).encode()
         if case == "GHSA severity" and url.startswith(core.OSV_URL):
             advisory = {"id": "GHSA-aaaa-bbbb-cccc", "aliases": [CVE], "database_specific": {"severity": "HIGH"}}
             return 200, {}, json.dumps(advisory).encode()
@@ -363,12 +365,14 @@ def test_the_model_is_asked_only_about_a_warning_without_a_score(tmp_path, case)
     assert net.asked == []
 
 
-def test_an_unread_kev_catalogue_asks_nothing():
+def test_an_unread_kev_catalogue_or_active_exploitation_asks_nothing():
     state = core.new_state()
     item = core.Item("g", "Note", "https://vendor.example.com/a", CVE, NOW, (CVE,))
-    for known, count in ((False, 0), (True, 1)):
+    for known, metrics, count in ((False, [], 0), (True, [], 1), (True, ACTIVE, 0)):
         found = []
-        intel = core.Intel(Net({CVE: None}), {}, lambda: float(NOW), lambda seconds: None)
+        net = Net({CVE: None})
+        net.adp["metrics"] = metrics
+        intel = core.Intel(net, {}, lambda: float(NOW), lambda seconds: None)
         policy = core.Policy((), (), ())
         core.classify_new(
             copy.deepcopy(state), [item], intel, frozenset(), known, NOW, "", policy,
@@ -423,6 +427,12 @@ def test_a_critical_message_never_waits_for_the_model(tmp_path):
     assert [LINE in entry["body"] for entry in state["pending"]] == [
         entry["tag"] == "warning" for entry in state["pending"]
     ]
+    # A warning that the channel refused keeps its text for the next try.
+    tried = Net(rows, jev(NETWORK))
+    _, state = run(tmp_path / "tried", tried, extra=SEND, status={"critical": 200, "warning": 500})
+    [entry] = state["pending"]
+    assert entry["tag"] == "warning" and entry["first_attempt_at"] == NOW
+    assert tried.asked == [] and LINE not in entry["body"] and "estimate" not in entry
 
 
 # --- the pages ---------------------------------------------------------------------------------
@@ -440,6 +450,8 @@ def test_the_pages_show_the_label_and_call_it_earlier_once_a_score_is_known(tmp_
             assert "model synthetic-1, 2099-05-14" in shown and "Earlier model" not in shown
         scored = copy.deepcopy(state)
         scored["cache"][CVE]["cvss"] = 6.5
+        watched = copy.deepcopy(state)
+        watched["watch"][CVE]["cvss"] = 6.5
         ended = {**copy.deepcopy(state), "watch": {}, "cache": {}}
         # The severity of a GHSA that arrived later is in its cached record.
         aliased, other = (copy.deepcopy(state) for _ in range(2))
@@ -449,11 +461,22 @@ def test_the_pages_show_the_label_and_call_it_earlier_once_a_score_is_known(tmp_
         other["cache"]["GHSA-dddd-eeee-ffff"] = {**advisory, "cvss": None}
         save_state(folder / "state.json", other)
         assert "Earlier model" not in web.get(page).text + web.get("/inbox").text
-        for later in (scored, ended, aliased):
+        for later in (scored, watched, ended, aliased):
             save_state(folder / "state.json", later)
             for path in (page, "/inbox"):
                 shown = web.get(path).text
                 assert "Earlier model estimate, may be out of date" in shown and "not a measured score" not in shown
+
+
+def test_a_queued_label_is_current_and_the_newest_of_two_is_shown():
+    def held(at, impact):
+        return {"cves": [CVE], "estimate": {"at": at, "cve": CVE, "answers": {"impact": impact}}}
+
+    old, new = held(NOW - DAY, "data_access"), held(NOW, "code_execution")
+    for first, last in ((old, new), (new, old)):
+        label, text = _estimates({"unsent": [first], "pending": [last]})[CVE]
+        assert label == "Model estimate, not a measured score", "it is queued, though no longer watched"
+        assert text.startswith("code execution")
 
 
 @pytest.mark.parametrize(
@@ -569,10 +592,11 @@ def test_a_key_goes_over_plain_http_only_to_a_near_host(tmp_path, host, near):
             block(tmp_path, url=url, api_key="k")
 
 
-def test_an_id_cannot_borrow_the_key(tmp_path):
+@pytest.mark.parametrize("place", [{"api_key": "${MODEL_KEY}"}, {"url": URL + "/${MODEL_KEY}"}], ids=["api_key", "url"])
+def test_an_id_cannot_borrow_the_key(tmp_path, place):
     path = tmp_path / "config.yml"
     source = {"id": "feed-${MODEL_KEY}", "type": "rss", "url": "https://feeds.example.com/a"}
-    model = {"protocol": "systemone", "url": URL, "model": "m", "api_key": "${MODEL_KEY}"}
+    model = {"protocol": "systemone", "url": URL, "model": "m", **place}
     path.write_text(json.dumps({"sources": [source], "notifiers": [], "decision_model": model}))
     with pytest.raises(ConfigError, match="supplies a credential"):
         load_config(path, {"MODEL_KEY": KEY})

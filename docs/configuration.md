@@ -641,7 +641,10 @@ for example the service name in the Compose file.
 label, its CVE.org record has an English description by the CNA, and the KEV catalogue was read and does not list it. A
 pass makes at most 5 calls, one try each, inside the [pass budget](#the-pass-budget), and stops after 2 failures in a
 row. A critical message never waits for the model: while one is queued, the model is asked after the delivery, so a
-warning that is sent in the same pass has no label. An advisory whose CVE was read in an earlier pass, because the time
+warning that is sent in the same pass has no label. With no critical message in the queue, the calls come before the
+delivery, so the other messages of the pass wait for them: at most 5 times `timeout`, which is 50 seconds with the
+default and 150 seconds at most, and never past the end of the pass budget. As for every request, two waits are not cut:
+resolving the host name and sending the request. An advisory whose CVE was read in an earlier pass, because the time
 of that pass ran out, gets no label either: the description is not stored. A dry run asks nothing.
 
 **Where the label is.** On the advisory page and in `/inbox`, with the model id and the day. In a message, only when it

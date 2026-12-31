@@ -76,7 +76,8 @@ Two results matter equally:
 
 - A missing score is never a reason to hide an advisory.
 - Every advisory in scope that was not sent is in the panel, with the reason.
-- A model may add information. It never hides, lowers or delays an alert.
+- A model may add information. It never hides or lowers an alert, and it
+  never delays a critical alert.
 - The inventory, host names and the product list are not sent to a third party.
 - A user who can use the panel should not need YAML. The exception is a setting
   that decides where data goes.
