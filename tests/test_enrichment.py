@@ -1007,8 +1007,11 @@ def delivered_before(**entry):
         "cves": [LATE],
         "levels": {},
         "kev": False,
+        "kev_cves": [],
         **entry,
     }
+    if entry.get("kev_cves", ()) is None:  # queued by an earlier release
+        del message["kev_cves"]
     core._delivered(state, message, NOW - DAY, delivered_to=("ops",))
     return state
 
@@ -1026,6 +1029,7 @@ def test_a_clock_that_is_later_than_the_first_sight_does_not_hide_an_addition():
     released = core._released({"parked_at": NOW - 2 * DAY})
     assert swept(delivered_before(**released)) == [[LATE]]
     assert swept(delivered_before()) == [[LATE]]
+    assert swept(delivered_before(queued_at=NOW - 2 * DAY, kev_cves=None)) == [[LATE]], "queued before the upgrade"
     earlier_release = delivered_before(queued_at=NOW - 2 * DAY)
     for snapshot in earlier_release["deliveries"].values():
         del snapshot["kev_cves"]

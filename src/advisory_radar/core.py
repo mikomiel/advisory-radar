@@ -1808,12 +1808,13 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
     }
     # The message's claim clock travels with the snapshot. A queue entry queued before ``queued_at`` existed
     # still has its first attempt, and dropping that would hand its identifiers to a message queued later. Such a clock
-    # is later than the true one, and ``queued_late`` says so.
+    # is later than the true one, and ``queued_late`` says so. So it does for an entry without ``kev_cves``: an earlier
+    # release queued it, and may have copied its clock from a later moment without a mark.
     for key in ("queued_at", "first_attempt_at"):
         stamp = entry.get(key)
         if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
             snapshot["queued_at"] = stamp
-            if key != "queued_at" or entry.get("queued_late"):
+            if key != "queued_at" or entry.get("queued_late") or "kev_cves" not in entry:
                 snapshot["queued_late"] = True
             break
     told = _kev_cves(entry)
