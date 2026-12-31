@@ -228,6 +228,12 @@ _NON_PUBLIC_NAMES = frozenset({"localhost", "local", "internal", "home.arpa"})
 _NON_PUBLIC_SUFFIXES = tuple(f".{name}" for name in _NON_PUBLIC_NAMES)
 
 
+def non_public_name(host: str) -> bool:
+    """Whether ``host`` is a name that cannot be on the public internet: a single label or a special-use suffix."""
+    name = host.rstrip(".").lower()
+    return "." not in name or name.endswith(_NON_PUBLIC_SUFFIXES) or name in _NON_PUBLIC_NAMES
+
+
 def _safe_click_url(link: object) -> str | None:
     """Return ``link`` only when it is safe to send to ntfy as a ``click`` URL.
 
@@ -244,9 +250,7 @@ def _safe_click_url(link: object) -> str | None:
         return None
     host = core._host(link)
     normalized = host.rstrip(".")
-    if not normalized or normalized in _NON_PUBLIC_NAMES or "." not in normalized:
-        return None
-    if normalized.endswith(_NON_PUBLIC_SUFFIXES):
+    if non_public_name(normalized):
         return None
     if host in core.HIDDEN_SOURCE_HOSTS or normalized in core.HIDDEN_SOURCE_HOSTS:
         return None

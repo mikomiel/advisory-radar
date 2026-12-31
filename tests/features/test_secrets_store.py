@@ -20,7 +20,7 @@ from advisory_radar.catalogue import NOTIFIER_SPECS
 from advisory_radar.config import STORED_SECRET_MARKER as MARKER
 from advisory_radar.config import ConfigError
 from advisory_radar.http import RedactFilter
-from advisory_radar.notifiers import NOTIFIER_BUILDERS, UnavailableNotifier
+from advisory_radar.notifiers import NOTIFIER_BUILDERS, NtfyNotifier, UnavailableNotifier
 from advisory_radar.runtime import Runtime
 from advisory_radar.secrets_store import DESTINATION_KEYS, clean_value, read_records
 from advisory_radar.settings import StaleSettings, save_settings
@@ -190,6 +190,11 @@ def test_outer_whitespace_is_dropped_and_inner_spaces_stay():
         "https://hooks.example.com:abc/hook",
         "https://hooks.example.com:99999/hook",
         "https://localhost/hook",
+        "https://ntfy.localhost/hook",
+        "https://ntfy/hook",
+        "https://ntfy.home.arpa/hook",
+        "https://home.arpa./hook",
+        "https://[fd00::1]/hook",
         "https://[::1]/hook",
         "https://169.254.1.1/hook",
         "https://[broken",
@@ -199,6 +204,21 @@ def test_outer_whitespace_is_dropped_and_inner_spaces_stay():
 def test_a_stored_url_must_be_public_https(url):
     with pytest.raises(ConfigError):
         clean_value("webhook", "url", url)
+
+
+@pytest.mark.parametrize("url", ["https://hooks.example.com./x", "https://[2606:4700::1]/x"])
+def test_a_public_name_or_address_is_kept(url):
+    assert clean_value("webhook", "url", url) == url
+
+
+def test_a_value_that_its_channel_cannot_send_is_refused():
+    password = "p\u0142aceholder-value"
+    assert clean_value("ntfy", "password", password) == password
+    ntfy = NtfyNotifier("n", "https://ntfy.example.com", "t", username="radar", password=password)
+    assert ntfy._authorization.startswith("Basic ")
+    for kind, key in (("smtp", "password"), ("ntfy", "token"), ("matrix", "token")):
+        with pytest.raises(ConfigError, match="ASCII"):
+            clean_value(kind, key, password)
 
 
 def test_no_host_is_resolved_when_a_url_is_checked(monkeypatch):

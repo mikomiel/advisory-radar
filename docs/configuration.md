@@ -668,8 +668,9 @@ variable: it is never read from the environment and never listed under `overlay_
 the YAML, anywhere in the overlay except as the whole value of a notifier's credential key, and on a notifier
 whose id the YAML defines. The value itself is used literally, so a `${NAME}` inside one is not expanded.
 
-A value has 8 to 4096 characters without control characters. A stored `url` has to be `https` and may not
-name a private or local address. For a server on your own network keep `url: ${NAME}` and store its token.
+A value has 8 to 4096 ASCII characters without control characters; an `ntfy` password may have others too. A
+stored `url` has to be `https` and may not name a private or local address, such as `.local`, `.internal` or
+`.home.arpa`. For a server on your own network keep `url: ${NAME}` and store its token.
 A stored `smtp` password is used only with `use_tls` or `implicit_tls`.
 
 Every stored value belongs to the destination it was entered for:

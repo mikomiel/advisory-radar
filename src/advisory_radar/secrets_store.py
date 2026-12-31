@@ -30,7 +30,7 @@ from pathlib import Path
 from .catalogue import NOTIFIER_SPECS
 from .config import STORED_SECRET_MARKER, ConfigError, _bool_option, stored_secret_keys
 from .http import private_destination
-from .notifiers import _bool
+from .notifiers import _bool, non_public_name
 from .state import save_json, serialize_json
 
 SECRETS_NAME = "secrets.json"
@@ -75,8 +75,6 @@ def enabled(env: Mapping[str, str]) -> bool:
 def _literal_address(host: str) -> tuple[str, ...]:
     """The address ``host`` spells without a lookup, so :func:`private_destination` can judge it offline."""
     host = host.rstrip(".")
-    if host == "localhost" or host.endswith(".localhost"):
-        return ("127.0.0.1",)
     try:
         return (socket.inet_ntoa(socket.inet_aton(host)),)  # 127.1 and 0x7f000001 are addresses too
     except (OSError, UnicodeError):
@@ -86,8 +84,10 @@ def _literal_address(host: str) -> tuple[str, ...]:
 def clean_value(kind: str, key: str, value: object) -> str:
     """One entered value as it is stored: outer whitespace dropped, everything else unchanged, or ``ConfigError``.
 
-    A ``url`` must be https and may not name a private address. Only a literal address is judged here, because this
-    also runs when the file is read; the form that accepts a url resolves its host as the source forms do.
+    A ``url`` must be https and may not name a private address or a name that is never public. No host is resolved
+    here, because this also runs when the file is read; the form that accepts a url resolves its host as the source
+    forms do. A token goes into a header and an smtp password into ``AUTH``, which take ASCII only; ntfy encodes its
+    password itself.
     """
     if not isinstance(value, str):
         raise ConfigError(f"{kind} {key}: the value must be text")
@@ -98,6 +98,8 @@ def clean_value(kind: str, key: str, value: object) -> str:
         raise ConfigError(f"{kind} {key}: the value contains a control character")
     if text == STORED_SECRET_MARKER:
         raise ConfigError(f"{kind} {key}: enter the value itself, not the marker for a stored one")
+    if not text.isascii() and (kind, key) != ("ntfy", "password"):
+        raise ConfigError(f"{kind} {key}: the value may contain ASCII characters only")
     if key == "url":
         try:
             parts = urllib.parse.urlsplit(text)
@@ -107,10 +109,10 @@ def clean_value(kind: str, key: str, value: object) -> str:
             valid = False
         if not valid:
             raise ConfigError(f"{kind} {key}: the value must be an https URL")
-        # Other spellings of an address (digits of another script, percent-encoding) reach the resolver as one.
-        if not host.isascii() or "%" in host:
+        # Other spellings of an address (percent-encoding) reach the resolver as one.
+        if "%" in host:
             raise ConfigError(f"{kind} {key}: write the host in ASCII letters, digits, dots and hyphens")
-        if private_destination(text, _literal_address):
+        if (":" not in host and non_public_name(host)) or private_destination(text, _literal_address):
             raise ConfigError(f"{kind} {key}: the URL points to a private or local address")
     return text
 
