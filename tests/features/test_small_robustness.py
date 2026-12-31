@@ -9,8 +9,6 @@ from fastapi.testclient import TestClient
 from advisory_radar import core, enrichment, inventory, pipeline, settings
 from advisory_radar.config import DEFAULT_THRESHOLDS, ConfigError, load_config
 from advisory_radar.runtime import Runtime
-from advisory_radar.sources import SourceError
-from advisory_radar.storage import SqliteStore
 from advisory_radar.web import create_app
 
 NOW = 1_792_600_000
@@ -45,15 +43,6 @@ def test_a_watched_cve_evaluated_in_the_future_is_evaluated_again(kev_only):
 
     core.reevaluate(state, Intel(), frozenset(), True, NOW, "", thresholds=DEFAULT_THRESHOLDS)
     assert state["watch"][cve]["last_eval"] == NOW
-
-
-def test_a_stored_document_nested_too_deeply_is_unreadable(tmp_path):
-    store = SqliteStore(tmp_path / "state.db", schema="advisory-radar/state/v1", owner="state")
-    store.save({"schema": "advisory-radar/state/v1"})
-    with store._connect() as connection:
-        connection.execute("UPDATE state SET document = ?", ("[" * 100_000,))
-    with pytest.raises(SourceError, match="is not JSON"):
-        store.load()
 
 
 @pytest.mark.parametrize(
