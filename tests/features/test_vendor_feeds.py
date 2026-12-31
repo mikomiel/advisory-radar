@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 
 import pytest
@@ -251,3 +252,11 @@ def test_a_gitlab_patch_release_without_a_security_fix_is_not_an_advisory(body, 
     )
     policy = core.Policy((), (), (core.Product("gitlab", (), ("gitlab.com",), False),))
     assert core.filter_reason(item, policy) == reason
+
+
+@pytest.mark.parametrize("host", ["docs.gitlab.com", "nginx.org"])
+def test_an_identifier_outside_the_text_makes_a_vendor_post_an_advisory(host):
+    policy = core.Policy((), (), (core.Product("vendor", (), (host,), False),))
+    item = core.Item("g", "New release", f"https://{host}/x", "Regressions and bugs.", None, ("GHSA-2222-3333-4444",))
+    assert core.filter_reason(item, policy) == ""
+    assert core.filter_reason(dataclasses.replace(item, explicit=()), policy) != ""

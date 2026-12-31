@@ -200,9 +200,14 @@ def test_preset_watchlist_installed_before_first_pass_scopes_queue(preset, expec
 
 def _debian_products(policy, package: str) -> tuple[str, ...]:
     """The products of a Debian advisory about ``package``. Its title is all that Debian's feed says."""
-    item = core.Item("g", f"DSA-9999-1 {package} - security update", "https://lists.debian.org/x", "", None, ())
-    assert core.filter_reason(item, policy) == ""
-    return core.matched_products(item, policy)
+    found = set()
+    for dash in ("-", "--"):  # both are in use
+        title = f"DSA-9999-1 {package} {dash} security update"
+        item = core.Item("g", title, "https://lists.debian.org/x", "", None, ())
+        assert core.filter_reason(item, policy) == ""
+        found.add(core.matched_products(item, policy))
+    [products] = found
+    return products
 
 
 @pytest.mark.parametrize("preset", PRESETS)

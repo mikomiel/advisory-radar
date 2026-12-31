@@ -365,6 +365,8 @@ def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     """
     host = _host(item.link)
     text = f"{item.title} {item.summary} {item.source_title}"
+    if match := DSA_RE.match(item.title):
+        text += f" {match.group(2)} - security update"  # one form for aliases: some feeds write the title with "--"
     return tuple(sorted(product.id for product in policy.products if _matches_product(text, host, product)))
 
 
@@ -397,14 +399,15 @@ def filter_reason(item: Item, policy: Policy) -> str:
         return ""
     if policy.products and not matched_products(item, policy):
         return "no-product-match"
+    # An identifier makes a post an advisory, also one that only a structured field names.
     if host == "nginx.org" or host.endswith(".nginx.org"):
         text = f"{item.title} {item.summary}".lower()
-        if not any(keyword in text for keyword in NGINX_KEYWORDS):
+        if not item.explicit and not any(keyword in text for keyword in NGINX_KEYWORDS):
             return "nginx-keyword"
         return ""
     if host == "docs.gitlab.com":  # its feed lists every patch release
         text = f"{item.title} {item.summary}".lower()
-        if "cve-" not in text and (
+        if not item.explicit and (
             GITLAB_NO_SECURITY_FIXES in text or not any(keyword in text for keyword in NGINX_KEYWORDS)
         ):
             return "gitlab-no-security-fix"
