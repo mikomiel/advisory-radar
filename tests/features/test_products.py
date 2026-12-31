@@ -60,7 +60,7 @@ def test_every_audience_selection_is_a_valid_watchlist_under_the_size_cap(audien
 def test_a_debian_advisory_names_the_product_of_its_package():
     """Routes and exclusions use the recorded product, and a Debian title holds little more than the package name."""
     examples = {"php8.*": "php8.4", "mariadb*": "mariadb-10.11", "mysql-*": "mysql-8.0", "postgresql*": "postgresql-17"}
-    policy = watchlist.parse_policy(products.extend_scope(None, CATALOGUE.products, first_debian_source=True))
+    policy = watchlist.parse_policy(products.extend_scope(None, CATALOGUE.products, narrow_packages=True))
     for row in CATALOGUE.products:
         for pattern in row.debian_packages:
             title = f"DSA-9999-1 {examples.get(pattern, pattern)} -- security update"
@@ -253,10 +253,18 @@ def test_a_listed_product_without_its_security_feed_is_named(panel, tmp_path):
 
 def test_a_package_pattern_that_a_debian_source_already_uses_stays(panel, tmp_path):
     assert pick(panel, product="openssl").status_code == 303
-    write_scope(tmp_path, debian_source_packages=["*"])
-    assert "This page does not change that" in panel.get("/watchlist/products").text
-    assert pick(panel, product="nginx").status_code == 303
+    write_scope(tmp_path, products=[{"id": "nginx", "aliases": ["nginx"], "domains": []}], debian_source_packages=["*"])
+    page = panel.get("/watchlist/products").text
+    assert "Tick the box above the button" in page and "name='narrow' value='1'>" in page, "offered, not ticked"
+    assert pick(panel, product="openssl").status_code == 303
     assert read_scope(tmp_path)["debian_source_packages"] == ["*"]
+    saved = pick(panel, narrow="1")
+    assert (
+        saved.status_code == 303
+        and "Debian advisories are now kept only for" in panel.get(saved.headers["location"]).text
+    )
+    assert read_scope(tmp_path)["debian_source_packages"] == ["nginx", "openssl"]
+    assert "name='narrow'" not in panel.get("/watchlist/products").text
 
 
 def test_existing_rows_stay_and_nothing_is_duplicated(panel, tmp_path):
@@ -343,7 +351,7 @@ def test_a_page_older_than_an_identical_save_writes_nothing(panel, tmp_path):
 def test_a_first_list_keeps_every_package_of_a_debian_source_that_is_already_there(panel, tmp_path):
     assert pick(panel, product="openssl").status_code == 303
     scope_path(tmp_path).unlink()
-    assert "Every Debian package stays accepted" in panel.get("/watchlist/products").text
+    assert "name='narrow' value='1' checked" in panel.get("/watchlist/products").text, "and the box is cleared here"
     assert pick(panel, product="nginx").status_code == 303
     assert read_scope(tmp_path)["debian_source_packages"] == ["*"]
 
@@ -415,6 +423,26 @@ def test_a_save_that_stops_between_the_writes_never_shows_a_product_as_covered(p
     assert "name='product' value='n8n'" in panel.get("/watchlist/products").text
     assert pick(panel, product="n8n").status_code == 303
     assert "n8n" in [row["id"] for row in read_scope(tmp_path)["products"]] and added_urls(tmp_path) == [url]
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_the_debian_packages_of_an_interrupted_save_can_be_finished(panel, tmp_path, monkeypatch, listed):
+    if listed:
+        write_scope(
+            tmp_path, products=[{"id": "nginx", "aliases": ["nginx"], "domains": []}], debian_source_packages=["*"]
+        )
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(watchlist, "save_json", fail)
+        assert pick(panel, product="openssl").status_code == 500
+    assert added_urls(tmp_path) == [DSA]
+    ticked = "name='narrow' value='1' checked" in panel.get("/watchlist/products").text
+    assert ticked is not listed, "a saved pattern may be meant"
+    assert pick(panel, product="openssl", narrow="1").status_code == 303
+    assert "*" not in read_scope(tmp_path)["debian_source_packages"]
 
 
 def test_a_pick_of_sources_alone_is_refused_when_the_list_changes_meanwhile(panel, tmp_path, monkeypatch):

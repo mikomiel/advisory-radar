@@ -151,13 +151,13 @@ def extend_scope(
     chosen: Iterable[CatalogueProduct],
     *,
     listed: Iterable[CatalogueProduct] = (),
-    first_debian_source: bool = False,
+    narrow_packages: bool = False,
 ) -> dict:
     """``document`` with a row for each chosen product it lacks, and the Debian packages those products need.
 
     ``None`` means that no list is saved, so the packaged default is the start. Nothing already there is changed,
-    except a ``*`` package pattern that never had an effect, because the first Debian source comes with this save
-    (``first_debian_source``): from then on it would keep every Debian advisory. It gives way to the packages of the
+    except a ``*`` package pattern when ``narrow_packages`` asks for it: the first Debian source comes with this save,
+    or the reader ticked it. It would keep every Debian advisory. It gives way to the packages of the
     chosen products and of the ``listed`` ones, the catalogue products already in the list. It stays when neither has
     a package, because the document needs a pattern, and when the list has a product that is not in the catalogue,
     because nobody but the reader knows its packages.
@@ -166,10 +166,10 @@ def extend_scope(
     base = watchlist.read_watchlist(watchlist.DEFAULT_DOCUMENT) if document is None else document
     present = {row["id"] for row in base["products"]}
     known = present <= {product.id for product in (*listed, *chosen)}
-    unused = first_debian_source and known and "*" in base["debian_source_packages"]
-    needing = (*listed, *chosen) if unused else chosen
+    replaced = narrow_packages and known and "*" in base["debian_source_packages"]
+    needing = (*listed, *chosen) if replaced else chosen
     wanted = list(dict.fromkeys(package for product in needing for package in product.debian_packages))
-    packages = [name for name in base["debian_source_packages"] if not (unused and wanted and name == "*")]
+    packages = [name for name in base["debian_source_packages"] if not (replaced and wanted and name == "*")]
     packages += [name for name in wanted if not any(fnmatch.fnmatchcase(name, pattern) for pattern in packages)]
     return {
         **base,

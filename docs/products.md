@@ -57,16 +57,19 @@ When no list is saved yet, the packaged default accepts every Debian package (`*
 your first Debian source replaces `*` with the packages of your products, and the page says so. A
 product that has no Debian package adds no Debian source, so `*` stays until then. If you run a
 product that is not in this catalogue, add its Debian packages on `/watchlist`. When a Debian source
-is already configured, or your list has a product of your own, `*` stays, and the picker shows that it
-is there. All other rows, packages and exclusions of a saved list stay, and the picker only adds to it.
+is already configured, a box on the page asks whether to keep only the packages of your products; it is
+ticked while no list is saved. When your list has a product of your own, `*` stays, and the picker
+shows that it is there. All other rows, packages and exclusions of a saved list stay, and the picker
+only adds to it.
 
 ## When a save is refused
 
 A page that is out of date, a list larger than 16 KiB, a refused feed address or a settings file that
 cannot be written changes nothing. The sources are saved first and the watchlist right after them. If
 only the second write fails, or the program stops between the two, you have the new sources, and the
-picker still shows the products as not ticked. Tick them again to finish. Until then, the new sources
-use your list as it was; without a list, every advisory they carry is in scope.
+picker still shows the products as not ticked. Tick them again to finish. If a Debian source was added,
+tick the box for the Debian packages too. Until then, the new sources use your list as it was; without
+a list, every advisory they carry is in scope.
 
 The picker also names every listed product whose security feed is not among your sources, for example
 because you removed the source. Tick the feed to add it.

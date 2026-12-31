@@ -6272,7 +6272,7 @@ def create_app(
         ticked: Mapping[str, list[str]] | None = None,
         status_code: int = 200,
     ):
-        """The checklist. Nothing is ticked, except what a refused submission (``ticked``) had ticked."""
+        """The checklist. No product or feed is ticked, except what a refused submission (``ticked``) had ticked."""
         try:
             catalogue = products.load_catalogue()
             target, document = saved_scope()
@@ -6295,6 +6295,11 @@ def create_app(
         scope = document or {"products": [], "excluded_products": []}
         present = {row["id"] for row in scope["products"]}
         chosen = ticked or {}
+        # A Debian source reads every package. Only the reader knows whether that is wanted or left over from a save
+        # that stopped before the watchlist was written; without a saved list nobody has chosen it yet.
+        every_package = document is None or "*" in document["debian_source_packages"]
+        can_narrow = every_package and reads_debian(configured) and present <= {p.id for p in catalogue.products}
+        narrow = "narrow" in chosen if ticked is not None else document is None
 
         def box(name: str, value: str, label: str) -> str:
             checked = " checked" if value in chosen.get(name, ()) else ""
@@ -6361,7 +6366,8 @@ def create_app(
                 + (
                     ""
                     if document is not None
-                    else " Every Debian package stays accepted, because you already have a Debian source."
+                    else " You already have a Debian source: the box above the button says which of its advisories "
+                    "you keep."
                     if reads_debian(configured)
                     else " Debian advisories are kept only for the packages of the products you tick, if those "
                     "products have any."
@@ -6373,7 +6379,9 @@ def create_app(
             narrows = _notice(
                 "Your list accepts <b>every Debian package</b> (<code>*</code>). "
                 + (
-                    "This page does not change that. To narrow it, edit the packages on "
+                    "Tick the box above the button to keep only the packages of your products."
+                    if can_narrow
+                    else "This page does not change that. To narrow it, edit the packages on "
                     "<a href='/watchlist'>the watchlist</a>."
                     if reads_debian(configured)
                     else "You have no Debian source yet, so it has no effect. When you add the first one here, the "
@@ -6425,7 +6433,14 @@ def create_app(
             "pages. It needs at least one product in your list.</p>"
             "<p class='muted small'>Adobe's own Magento and Adobe Commerce bulletins are a built-in reader, not a "
             "feed: set <code>adobe_commerce: true</code> in the YAML file.</p>"
-            "<button class='btn btn-primary'>Add to my list</button></form>"
+            + (
+                "<p><label class='check'><input type='checkbox' name='narrow' value='1'"
+                f"{' checked' if narrow else ''}> Keep Debian advisories only for the packages of my products, "
+                "not for every package</label></p>"
+                if can_narrow
+                else ""
+            )
+            + "<button class='btn btn-primary'>Add to my list</button></form>"
         )
         return page("Add products", body, active="/watchlist", actions=sign_out_form(request), status_code=status_code)
 
@@ -6536,7 +6551,7 @@ def create_app(
                 document,
                 [by_id[key] for key in by_id if key in touched],
                 listed=[by_id[key] for key in by_id if key in present],
-                first_debian_source=reads_debian(new_feeds) and not reads_debian(configured),
+                narrow_packages="narrow" in form if reads_debian(configured) else reads_debian(new_feeds),
             )
             narrowed = (
                 document is not None
@@ -6608,7 +6623,8 @@ def create_app(
                     "Products not saved",
                     _notice(f"The new sources were saved, but <b>the products were not</b>: {reason}", "critical")
                     + "<p>Your watchlist is as it was. Open <a href='/watchlist/products'>the product picker</a> "
-                    "again and tick the products again.</p>",
+                    "again and tick the products again. If a Debian source was added, look at the box above the "
+                    "button too.</p>",
                     active="/watchlist",
                     actions=sign_out_form(request),
                     status_code=500,
