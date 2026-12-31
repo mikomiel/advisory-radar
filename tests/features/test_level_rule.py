@@ -258,8 +258,7 @@ def test_the_cvss_rule_ignores_the_vectors():
             assert core.level_of(fact, kev, known, fallback, thresholds=rule) == expected
             verdict = core.judge([CVE], {CVE: fact}, frozenset({CVE} if kev else ()), known, None, thresholds=rule)
             assert verdict.why == ""
-            if expected[1] == "remote":
-                assert verdict.note == core.remote_note(rule)
+            assert verdict.decider.reason == expected[1]
 
 
 # --- the configuration -------------------------------------------------------------------------
@@ -404,7 +403,7 @@ def test_the_vector_of_an_aliasing_ghsa_counts_for_the_cve():
     state = core.new_state()
     classify(state, network(cna=[(8.6, DOS)], ghsa=aliased), text=f"{CVE} {GHSA}")
     [entry] = state["pending"]
-    assert entry["tag"] == "critical" and core.messages.text("en", "note.takeover") in entry["body"]
+    assert entry["tag"] == "critical" and "remote takeover risk, no login needed" in entry["title"]
     assert len(state["cache"][CVE]["evidence"]["cvss"]) == 1, "the record keeps what its own providers said"
 
 
@@ -460,15 +459,6 @@ def test_an_advisory_without_a_cve_beside_a_harmless_cve_still_decides():
     assert verdict((8.9, rows(DOS)), osv_complete=False).tag == "warning"
 
 
-def test_the_notes_name_no_score_and_speak_both_languages():
-    for reason, language in itertools.product(("takeover", "login"), ("en", "pl")):
-        for note in (
-            core.reason_note(reason, TAKEOVER, language=language),
-            core.change_note(reason, language=language),
-        ):
-            assert note and not any(digit in note for digit in "0123456789")
-
-
 # --- the watch list ----------------------------------------------------------------------------
 
 
@@ -506,7 +496,8 @@ def test_a_first_takeover_vector_escalates_once(unscored):
     again(state, scored, now=now, unscored=unscored)
     again(state, scored, now=now + DAY)
     entry = deliver(state, now + DAY)
-    assert entry["tag"] == "critical" and core.messages.text("en", "change.takeover") in entry["body"]
+    assert entry["tag"] == "critical" and entry["title"].startswith("NOW CRITICAL: ")
+    assert "remote takeover risk, no login needed" in entry["title"]
     for day in range(2, 6):
         again(state, scored, now=now + day * DAY)
         again(state, scored, now=now + day * DAY + 3 * 3600, unscored=True)
@@ -720,7 +711,7 @@ def test_the_preview_judges_the_vector_under_the_rule_in_force(tmp_path):
         return response.text
 
     page = preview(cvss="8.1", vector=RCE)
-    assert ">Critical<" in page and "Remote takeover risk" in page
+    assert ">Critical<" in page and "over the network with no login and no user action" in page
     assert "name='vector'" in page and "name='remote'" not in page and "assumes that no other provider" in page
     page = preview(cvss="7.5", vector=DOS)
     assert ">Suppressed<" in page and "(denial of service only), so it is recorded and watched" in page

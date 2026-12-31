@@ -82,8 +82,8 @@ def test_the_panel_is_the_default_and_an_unknown_value_is_refused(tmp_path):
     for value in ("daily", "[panel]", "", "PANEL"):
         with pytest.raises(ConfigError, match="warnings must be one of panel, immediately"):
             load(tmp_path, f"warnings: {value}\n")
-    with pytest.raises(ConfigError):
-        load_config(tmp_path / "config.yml", {}, settings={"warnings": "immediately"})
+    chosen = load_config(tmp_path / "config.yml", {}, settings={"warnings": "immediately"})
+    assert chosen.warnings == "immediately", "the panel's choice wins over the file"
 
 
 # --- the record --------------------------------------------------------------------------------
@@ -145,7 +145,7 @@ def test_a_rise_to_critical_is_sent_once_and_says_that_nothing_was_sent_before(r
     again(state, http, NOW + 2 * DAY, kev=kev)
     entry = deliver_one(state, NOW + 2 * DAY)
     assert (entry["tag"], entry["cves"]) == ("critical", [CVE])
-    assert f"{SENT_NOTHING} \\(2099-05-14\\)" in entry["body"]
+    assert f"{SENT_NOTHING} (2099-05-14)" in entry["body"]
     again(state, http, NOW + 3 * DAY, kev=kev)
     core.sweep_kev(state, {CVE: (NOW + DAY) // DAY} if kev else {}, NOW + 3 * DAY, thresholds=TAKEOVER)
     assert state["pending"] == []
@@ -165,8 +165,8 @@ def test_a_late_kev_addition_reports_what_was_sent_before_it():
     deliver_one(once, NOW + DAY)
     late = NOW + 60 * DAY
     for state, before in (
-        (never, f"{SENT_NOTHING} \\(2099-05-14\\)"),
-        (once, "Previously sent as critical \\(2099-05-15\\)"),
+        (never, f"{SENT_NOTHING} (2099-05-14)"),
+        (once, "Previously sent as critical (2099-05-15)"),
     ):
         core._prune(state, late)
         assert not state["watch"]
@@ -189,7 +189,7 @@ def test_a_rise_from_suppressed_to_warning_is_a_record_and_the_next_rise_is_sent
     # The day of the first sight still decides which KEV additions are owed.
     assert core.seen_claim_time(state["seen"][CVE], {}) == NOW
     again(state, network(cna=[(9.8, RCE)]), NOW + 3 * DAY)
-    assert f"{SENT_NOTHING} \\(2099-05-15\\)" in deliver_one(state, NOW + 3 * DAY)["body"]
+    assert f"{SENT_NOTHING} (2099-05-15)" in deliver_one(state, NOW + 3 * DAY)["body"]
 
 
 def test_a_cve_that_a_message_delivered_as_suppressed_keeps_that_record_when_it_rises():
@@ -280,8 +280,9 @@ def test_a_cve_that_never_gets_a_score_is_sent_once_when_its_watch_ends():
     assert (entry["tag"], entry["cves"]) == ("warning", cves[:2]), (
         "one message for the advisory, without the scored CVE"
     )
-    assert entry["title"] == f"WARNING: {cves[0]}, {cves[1]} still without a score"
-    assert SENT_NOTHING in entry["body"] and "No score could be read" in entry["body"]
+    assert entry["title"] == "WARNING: Vendor note - still without a score"
+    assert f"{cves[0]} (+1 more)" in entry["body"]
+    assert SENT_NOTHING in entry["body"] and "Not measured again" in entry["body"]
     late = end + 20 * DAY
     core.sweep_kev(state, {cves[0]: late // DAY}, late, thresholds=TAKEOVER)
     assert "Previously sent as a warning" in deliver_one(state, late)["body"]

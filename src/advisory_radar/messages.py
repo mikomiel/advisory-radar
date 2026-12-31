@@ -1,9 +1,9 @@
 """The words a notification is written in: one catalogue per language, and nothing else.
 
 ``language`` in ``config.yml`` picks the language of every human-readable string the product writes into a
-notification: the level word of a title, the labels of the fact list, the notes that explain a verdict, the
-action line, the digest wording, the Adobe bulletin messages, the words the service itself writes for a changed
-web page and the ``test-notify`` message. Text that came from a feed or a vendor page is never translated: it
+notification: the first word of a title, what the vulnerability allows, whether it is exploited, the versions, what
+the reader was told before, the digest wording, the Adobe bulletin messages, the words the service itself writes for a
+changed web page and the ``test-notify`` message. Text that came from a feed or a vendor page is never translated: it
 is not in the catalogue and passes through unchanged. The web UI is English whatever the setting.
 
 The routing tag a notifier receives (``critical`` or ``warning``) is not text. ``routing`` matches on it, so it
@@ -12,8 +12,8 @@ stays English in every language and only the ``level.*`` words a reader sees are
 The catalogue is flat on purpose: a key names one string, a placeholder is a ``str.format`` field, and a
 template holds no literal brace. ``tests/test_messages.py`` pins that both languages carry exactly the same
 keys and the same placeholders, so a string added to one language and forgotten in the other fails a test
-instead of failing a notification. English is the default, and its output is the text the product wrote before
-the option existed.
+instead of failing a notification. English is the default. ``core._fit`` keeps a message within its limits, and
+``tests/test_short_message.py`` checks every text here in the tightest one, so keep a new text short.
 
 This module imports nothing from the package: ``config`` validates the option with it, ``delivery`` stays free
 of ``core``, and ``core`` renders with it.
@@ -25,54 +25,70 @@ from __future__ import annotations
 DEFAULT_LANGUAGE = "en"
 
 _EN = {
-    # The level word of a title, and of an escalation heading. A title shows it in capitals.
+    # The first word of a title, in capitals. "exploited" is no level: it replaces the word of a critical message.
     "level.critical": "CRITICAL",
     "level.warning": "WARNING",
-    # Labels of the fact list, and the identifier list's overflow.
-    "label.severity": "Severity",
-    "label.ids": "IDs",
-    "label.published": "Published",
-    "label.note": "Note",
-    "label.advisory": "Advisory",
-    "label.source": "Source",
+    "level.exploited": "EXPLOITED",
+    # The first word of an escalation.
+    "level.now": "now {word}",
+    # The CVE that decided, and how many others the message is about.
     "ids.more": "{ids} (+{count} more)",
-    # The paragraph under the excerpt. An escalation reaches readers who already acted on the first message.
-    "action": "**Action:** check whether the vulnerable version is deployed.",
-    "action.escalation": (
-        "**Action:** if the advisory version is already deployed, nothing to do; otherwise patch promptly."
-    ),
+    "ids.more_unmeasured": "{ids} (+{count} more, {unmeasured} not measured)",
+    # What the CVE that decided allows, or why it is no more than a warning. ``core.level_detail`` shows some of the
+    # English ones on the pages and stores them, so a change there changes the pages too.
+    "impact.code": "remote code execution",
+    "impact.bypass": "login bypass",
+    "impact.takeover": "remote takeover risk",
+    "impact.no_login": "no login needed",
+    "impact.account": "needs an account",
+    # A forecast, not an observation.
+    "impact.epss": "high attack forecast (EPSS)",
+    "impact.label": "rated critical (GHSA)",
+    "impact.unknown": "impact not known yet",
+    "impact.unscored": "not scored yet, details may change",
+    "impact.still_unscored": "still without a score",
+    "impact.incomplete": "not fully measured",
+    "impact.remote": "remote attack, no login needed",
+    "impact.score": "score below {bar}",
+    "impact.login": "needs a login",
+    "impact.interaction": "needs user interaction",
+    "impact.login_interaction": "needs a login and user action",
+    "impact.adjacent": "adjacent network only",
+    "impact.local_only": "local access only",
+    "impact.total": "total impact (CISA)",
+    "impact.kev_unread": "KEV catalogue not read",
+    "impact.denial": "denial of service only",
+    "impact.low": "low impact",
+    "impact.no_vector": "no readable CVSS vector",
+    "exploitation.kev": "exploited (CISA KEV)",
+    "exploitation.ssvc": "exploited (CISA SSVC)",
+    "exploitation.none": "no known exploitation yet",
+    "exploitation.unknown": "exploitation status unknown",
+    "versions.affected": "Affected: {versions}.",
+    "versions.fixed": "Fixed version: {versions}",
+    "versions.fixed_lines": "Fixed: new releases of {versions}",
+    "versions.fixed_elsewhere": "Fixed version: see the link",
+    "versions.unknown": "unknown",
+    "versions.see_link": "see the link",
+    # The words between two versions of a range.
+    "versions.before": "before",
+    "versions.up_to": "up to",
     # The severity line. CVSS, EPSS, SSVC and KEV are names and are written as they are.
     "metrics.none": "none",
     "metrics.cvss_approximate": "{score} (OSV label, approximate)",
+    "metrics.cvss_label": "CVSS {score} (approximate)",
     "judge.unknown": "unknown (no CVE id and no OSV score)",
     "judge.ghsa_severity": "OSV GHSA severity {score} (approximate); {line}",
     "judge.more_cves": "{cve}: {line} (+{count} more CVEs)",
     "judge.unscored": "{line} (+{count} CVEs unscored)",
-    # The note under the severity line.
-    "note.epss": "Likely exploitation (EPSS), unconfirmed.",
-    "note.remote": "CVSS >= {cvss}, remote attack, no privileges, no user interaction (CVSS vector).",
-    # Both cases of the rule: a vector that says so, or CISA's SSVC values. No score, because it may be unmeasured.
-    "note.takeover": "Remote takeover risk: reachable over the network with no login and no user action, or rated "
-    "automatable with total impact by CISA (SSVC).",
-    "note.login": "Remote takeover risk for anyone with an account: reachable over the network with a login and no "
-    "other user's action.",
+    # Why a warning is one, for the pages.
     "note.incomplete": "Incomplete severity data; treated as unknown.",
     "note.ghsa_decides": "An advisory in this item without a CVE id decides the severity.",
-    "note.enrich_failed": "The CVE list could not be read from the source; severity unknown.",
+    "note.enrich_failed": "The CVE list could not be read from the source.",
     # The one message about a warning that stayed in the panel and whose CVEs got no score while they were watched.
-    "note.unmeasured": "No score could be read while the CVE was watched, so the severity stays unknown. It is "
-    "not measured again; only an addition to the CISA KEV catalog is still reported.",
-    "unmeasured.heading": "{ids} still without a score",
-    # An escalation: what changed, and what the first message said.
-    "change.kev": "Change: CVE added to the CISA KEV catalog (exploited in the wild).",
-    "change.ssvc": "Change: CISA recorded active exploitation (SSVC).",
-    "change.epss": "Change: exploitation likelihood (EPSS) at or above {epss}; unconfirmed.",
-    "change.remote": "Change: a CVSS >= {cvss} score appeared for a remote, unauthenticated, no-interaction attack.",
-    "change.takeover": "Change: now a remote takeover risk: reachable over the network with no login and no user "
-    "action, or rated automatable with total impact by CISA (SSVC).",
-    "change.login": "Change: now a remote takeover risk for anyone with an account: reachable over the network with a "
-    "login and no other user's action.",
-    "escalation.heading": "{cve} now {level}",
+    "note.unmeasured": "Not measured again; only an addition to CISA KEV is still reported.",
+    # An escalation: what the reader was told before.
+    "escalation.previously": "Previously {before} ({day})",
     "escalation.before.suppressed": "recorded as LOW and not sent",
     "escalation.before.low_impact": "recorded and not sent",
     "escalation.before.sent": "sent as a warning",
@@ -80,10 +96,6 @@ _EN = {
     "escalation.before.panel": "recorded in the panel and not sent",
     "escalation.before.backlog": "recorded as older news and not sent",
     "escalation.before.recorded": "recorded",
-    "escalation.excerpt": "Previously {before} ({day}): {title}",
-    # The excerpt of a release item that its source page enriched; the versions or lines follow.
-    "excerpt.php": "PHP security release; fixed versions: {versions}",
-    "excerpt.nodejs": "Node.js security release; lines: {lines}",
     # The words the service writes for a changed web page, when the page has no text of its own to show: the
     # summary of a changedetection.io watch, and the title and summary of a webhook payload that names no watch
     # or carries no diff. An item stores the key and its fields, so the language is chosen when the message is
@@ -100,23 +112,14 @@ _EN = {
     "digest.title.other": "digest of {count} advisories",
     "digest.untitled": "(untitled advisory)",
     "digest.omitted": "(+{count} more not listed)",
-    # An Adobe Commerce bulletin. Its link names the bulletin, not a generic advisory.
-    "adobe.decision": (
-        "**Decision needed:** check whether downstream users must be notified (patching may be on their side)"
-    ),
-    "label.adobe_link": "Bulletin",
-    "adobe.label.bulletin": "Adobe bulletin",
-    "adobe.label.priority": "Adobe priority",
-    "adobe.label.cvss": "Highest CVSS",
-    "adobe.label.auth": "Authentication required",
-    "adobe.label.exploited": "Exploited",
-    "adobe.label.affected": "Affected versions",
-    "adobe.label.fixed": "Fixed versions",
-    "adobe.label.hotfix": "Hotfix",
-    "adobe.label.kev": "CVEs in KEV",
-    "adobe.priority_unknown": "unknown",
-    "adobe.no_details": "no details",
-    "adobe.auth.none_critical": "no critical CVEs",
+    # An Adobe Commerce bulletin.
+    "adobe.decision": "To decide: must customers be told?",
+    "adobe.exploited": "exploited: {answer}",
+    "adobe.cvss": "highest CVSS {score}",
+    "adobe.login": "login needed: {answer}",
+    "adobe.hotfix": "Fixed by a hotfix: see the link",
+    "adobe.unknown": "unknown",
+    "adobe.auth.none_critical": "not applicable",
     "adobe.auth.yes": "yes",
     "adobe.auth.no": "no",
     "adobe.exploited.yes": "yes",
@@ -131,56 +134,64 @@ _EN = {
 _PL = {
     "level.critical": "krytyczne",
     "level.warning": "ostrzeżenie",
-    "label.severity": "Ważność",
-    "label.ids": "Identyfikatory",
-    "label.published": "Opublikowano",
-    "label.note": "Uwaga",
-    "label.advisory": "Biuletyn",
-    "label.source": "Źródło",
+    "level.exploited": "atakowane",
+    "level.now": "teraz {word}",
     "ids.more": "{ids} (+{count} więcej)",
-    "action": "**Działanie:** sprawdź, czy wdrożono podatną wersję.",
-    "action.escalation": (
-        "**Działanie:** jeśli wersja z biuletynu jest już wdrożona, nic do zrobienia; jeśli nie, załataj priorytetowo."
-    ),
+    "ids.more_unmeasured": "{ids} (+{count} więcej, w tym {unmeasured} bez pomiaru)",
+    "impact.code": "zdalne wykonanie kodu",
+    "impact.bypass": "obejście logowania",
+    "impact.takeover": "ryzyko zdalnego przejęcia",
+    "impact.no_login": "bez logowania",
+    "impact.account": "wymaga konta",
+    "impact.epss": "wysoka prognoza ataków (EPSS)",
+    "impact.label": "ocenione jako krytyczne (GHSA)",
+    "impact.unknown": "skutki jeszcze nieznane",
+    "impact.unscored": "jeszcze bez oceny, szczegóły mogą się zmienić",
+    "impact.still_unscored": "nadal bez oceny",
+    "impact.incomplete": "niepełne dane",
+    "impact.remote": "atak zdalny bez logowania",
+    "impact.score": "ocena poniżej {bar}",
+    "impact.login": "wymaga logowania",
+    "impact.interaction": "wymaga działania użytkownika",
+    "impact.login_interaction": "wymaga konta i akcji użytkownika",
+    "impact.adjacent": "tylko z sieci lokalnej",
+    "impact.local_only": "tylko z dostępem lokalnym",
+    "impact.total": "pełny skutek (CISA)",
+    "impact.kev_unread": "nie odczytano katalogu KEV",
+    "impact.denial": "tylko odmowa usługi",
+    "impact.low": "niewielki skutek",
+    "impact.no_vector": "brak czytelnego wektora CVSS",
+    "exploitation.kev": "wykorzystywane (CISA KEV)",
+    "exploitation.ssvc": "wykorzystywane (CISA SSVC)",
+    "exploitation.none": "brak znanych ataków",
+    "exploitation.unknown": "nie wiadomo, czy są ataki",
+    "versions.affected": "Podatne: {versions}.",
+    "versions.fixed": "Poprawka: {versions}",
+    "versions.fixed_lines": "Poprawka: nowe wydania {versions}",
+    "versions.fixed_elsewhere": "Poprawka: patrz link",
+    "versions.unknown": "brak danych",
+    "versions.see_link": "patrz link",
+    "versions.before": "przed",
+    "versions.up_to": "do",
     "metrics.none": "brak",
     "metrics.cvss_approximate": "{score} (etykieta OSV, ocena przybliżona)",
+    "metrics.cvss_label": "CVSS {score} (przybliżone)",
     "judge.unknown": "nieznana (brak identyfikatora CVE i brak oceny w OSV)",
     "judge.ghsa_severity": "ważność GHSA wg OSV {score} (przybliżona); {line}",
     "judge.more_cves": "{cve}: {line} (+{count} CVE więcej)",
     "judge.unscored": "{line} (+{count} CVE bez oceny)",
-    "note.epss": "Prawdopodobne wykorzystanie (EPSS), niepotwierdzone.",
-    "note.remote": "CVSS ≥ {cvss}, atak zdalny bez logowania i bez udziału użytkownika (wektor CVSS).",
-    "note.takeover": "Ryzyko zdalnego przejęcia: atak przez sieć bez logowania i bez udziału użytkownika albo ocena "
-    "CISA (SSVC): atak da się zautomatyzować, a skutek jest całkowity.",
-    "note.login": "Ryzyko zdalnego przejęcia przez każdego, kto ma konto: atak przez sieć po zalogowaniu, bez udziału "
-    "innego użytkownika.",
     "note.incomplete": "Niepełne dane o ważności; traktowane jako nieznane.",
     "note.ghsa_decides": "O ważności decyduje biuletyn w tej pozycji, który nie ma identyfikatora CVE.",
-    "note.enrich_failed": "Nie udało się odczytać listy CVE ze źródła; ważność nieznana.",
-    "note.unmeasured": "Nie udało się odczytać oceny, gdy CVE było obserwowane, więc ważność pozostaje nieznana. Nie "
-    "będzie już mierzone; zgłoszone zostanie tylko dodanie do katalogu CISA KEV.",
-    "unmeasured.heading": "{ids} nadal bez oceny",
-    "change.kev": "Zmiana: CVE trafiło do katalogu CISA KEV (wykorzystywane w praktyce).",
-    "change.ssvc": "Zmiana: CISA oznaczyła aktywne wykorzystanie (SSVC).",
-    "change.epss": "Zmiana: ryzyko wykorzystania (EPSS) na poziomie co najmniej {epss}; niepotwierdzone.",
-    "change.remote": (
-        "Zmiana: pojawiła się ocena CVSS ≥ {cvss} dla ataku zdalnego bez logowania i bez udziału użytkownika."
-    ),
-    "change.takeover": "Zmiana: teraz to ryzyko zdalnego przejęcia: atak przez sieć bez logowania i bez udziału "
-    "użytkownika albo ocena CISA (SSVC): atak da się zautomatyzować, a skutek jest całkowity.",
-    "change.login": "Zmiana: teraz to ryzyko zdalnego przejęcia przez każdego, kto ma konto: atak przez sieć po "
-    "zalogowaniu, bez udziału innego użytkownika.",
-    "escalation.heading": "{cve} teraz {level}",
-    "escalation.before.suppressed": "zapisane z niską ważnością i niewysłane",
+    "note.enrich_failed": "Nie udało się odczytać listy CVE ze źródła.",
+    "note.unmeasured": "Nie będzie już mierzone; zgłoszone zostanie tylko dodanie do CISA KEV.",
+    "escalation.previously": "Wcześniej {before} ({day})",
+    "escalation.before.suppressed": "ocenione nisko i niewysłane",
     "escalation.before.low_impact": "zapisane i niewysłane",
     "escalation.before.sent": "wysłane jako ostrzeżenie",
     "escalation.before.sent_critical": "wysłane jako krytyczne",
     "escalation.before.panel": "zapisane w panelu i niewysłane",
-    "escalation.before.backlog": "zapisane jako starsza wiadomość i niewysłane",
+    "escalation.before.backlog": "zapisane jako starsze i niewysłane",
     "escalation.before.recorded": "zapisane",
-    "escalation.excerpt": "Wcześniej {before} ({day}): {title}",
-    "excerpt.php": "Wydanie bezpieczeństwa PHP; poprawione wersje: {versions}",
-    "excerpt.nodejs": "Wydanie bezpieczeństwa Node.js; linie: {lines}",
     "item.summary.page_changed": "Strona uległa zmianie (last_changed={changed}).",
     "item.summary.no_diff": "strona uległa zmianie",
     "item.summary.csaf": "Oświadczenia dostawcy, rewizja {version} dokumentu {id}; to nie jest sprawdzenie Twoich "
@@ -191,21 +202,13 @@ _PL = {
     "digest.title.other": "zestawienie {count} biuletynów",
     "digest.untitled": "(biuletyn bez tytułu)",
     "digest.omitted": "(+{count} więcej poza listą)",
-    # The line is wrapped in bold when it is rendered, so it carries no bold marker of its own.
-    "adobe.decision": "Do decyzji: sprawdź, czy trzeba powiadomić użytkowników (łatanie może leżeć po ich stronie)",
-    "label.adobe_link": "Biuletyn",
-    "adobe.label.bulletin": "Biuletyn Adobe",
-    "adobe.label.priority": "Priorytet Adobe",
-    "adobe.label.cvss": "Najwyższy CVSS",
-    "adobe.label.auth": "Uwierzytelnienie wymagane",
-    "adobe.label.exploited": "Wykorzystywana",
-    "adobe.label.affected": "Wersje dotknięte",
-    "adobe.label.fixed": "Wersje naprawione",
-    "adobe.label.hotfix": "Hotfix",
-    "adobe.label.kev": "CVE w KEV",
-    "adobe.priority_unknown": "nieznany",
-    "adobe.no_details": "brak szczegółów",
-    "adobe.auth.none_critical": "brak CVE krytycznych",
+    "adobe.decision": "Do decyzji: czy powiadomić klientów?",
+    "adobe.exploited": "ataki: {answer}",
+    "adobe.cvss": "maks. CVSS: {score}",
+    "adobe.login": "wymaga konta: {answer}",
+    "adobe.hotfix": "Poprawka: hotfix, patrz link",
+    "adobe.unknown": "brak danych",
+    "adobe.auth.none_critical": "nie dotyczy",
     "adobe.auth.yes": "tak",
     "adobe.auth.no": "nie",
     "adobe.exploited.yes": "tak",
@@ -231,6 +234,7 @@ def text(language: str, key: str, **fields: object) -> str:
     return CATALOGUE[language][key].format(**fields)
 
 
-def level_title(language: str, tag: str, subject: str) -> str:
-    """``CRITICAL: <subject>``: the title every message starts with, its level word in capitals."""
-    return f"{text(language, f'level.{tag}').upper()}: {subject}"
+def level_title(language: str, tag: str, subject: str, *, escalated: bool = False) -> str:
+    """``CRITICAL: <subject>``: the title every message starts with. ``tag`` names a ``level.*`` word."""
+    word = text(language, f"level.{tag}")
+    return f"{(text(language, 'level.now', word=word) if escalated else word).upper()}: {subject}"

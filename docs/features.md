@@ -14,10 +14,14 @@ turns critical, and never re-sends what you already received.
   (optionally signed), SMTP, and `log` (writes each message to the application log and delivers
   nothing, for a shadow run); digests per routing group and local quiet hours for non-critical
   messages
+- [Short messages](configuration.md#what-a-message-says) of at most five lines: the product, what the vulnerability
+  allows, whether it is exploited, the versions and the link. The full evidence is on the advisory page
 - A [level rule](configuration.md#level-rule) that keeps critical for a remote takeover risk or known exploitation, and
   records what can only stop a service, or has a low impact, without a message; `level_rule: cvss` decides by the score
 - [Warnings](configuration.md#warnings) stay in the panel, with their reason, and send one message when they become
   critical; `warnings: immediately` sends each of them. A warning that nothing can measure again is always sent
+- The level rule, the login setting and `warnings` can be chosen on `/config` or written in `config.yml`; a change
+  applies to the next pass and sends nothing by itself
 - Severity decision per CVE with a 14-day re-evaluation window and one escalation per level. A new CVE
   without a score is measured again [every 2 hours for 3 days](configuration.md#a-cve-without-a-score),
   then daily. After the
