@@ -19,6 +19,7 @@ from advisory_radar.notifiers import (
     DiscordWebhookNotifier,
     GotifyNotifier,
     LogNotifier,
+    MatrixNotifier,
     MatrixWebhookNotifier,
     NtfyNotifier,
     PushoverNotifier,
@@ -1265,6 +1266,7 @@ def test_no_plain_text_channel_shows_a_private_or_cut_link_of_a_rendered_message
         json.loads(calls[0][3])["message"],
         _pushover_sent(entry)["message"],
         _slack_sent(entry)["blocks"][1]["text"]["text"],
+        json.loads(_matrix_call(entry)[3])["body"],
     ]
     assert all("Severity" in text for text in shown)
     assert not [text for text in shown if "x1y2" in text or "127.0.0.1" in text]
@@ -1297,8 +1299,9 @@ def test_no_copy_of_a_repeated_link_is_cut(room):
         _pushover_sent(entry)["message"],
         json.loads(calls[0][3])["message"],
         _slack_sent({**entry, "body": "x" * (room + 1200) + body})["blocks"][1]["text"]["text"],
+        json.loads(_matrix_call({**entry, "body": "x" * (room + 2200) + body})[3])["body"],
     ]
-    assert [len(text) <= limit for text, limit in zip(texts, (1024, 3500, 3000), strict=True)] == [True] * 3
+    assert all(len(text) <= limit for text, limit in zip(texts, (1024, 3500, 3000, 4000), strict=True))
     for text in texts:
         assert link in text
         shown = re.findall(r"https?://\S*", text, re.IGNORECASE)
@@ -1368,3 +1371,65 @@ def test_pushover_and_slack_return_a_refusal_status():
     assert PushoverNotifier("p", "t", "k").send(_hostile_entry(), _pushover_http([], 429, b"")) == 429
     slack = SlackWebhookNotifier("s", "https://hooks.example.com/services/x")
     assert slack.send(_hostile_entry(), _pushover_http([], 404, b"no_service")) == 404
+
+
+def _matrix_call(entry: dict, status: int = 200, url: str = "https://matrix.example.com/") -> tuple:
+    calls: list = []
+    notifier = MatrixNotifier("m", url, "access-token", "!abc:example.org")
+    assert notifier.send(entry, _pushover_http(calls, status, b"")) == status
+    return calls[0]
+
+
+def test_matrix_sends_the_golden_plain_request_with_the_token_only_in_the_header():
+    method, url, headers, body = _matrix_call({**_hostile_entry(), "queued_at": 1})
+    prefix = "https://matrix.example.com/_matrix/client/v3/rooms/%21abc%3Aexample.org/send/m.room.message/"
+    assert method == "PUT"
+    assert url.startswith(prefix) and re.fullmatch("[0-9a-f]{64}", url.removeprefix(prefix))
+    assert headers == {"Content-Type": "application/json", "Authorization": "Bearer access-token"}
+    assert "access-token" not in url and b"access-token" not in body
+    assert json.loads(body) == {
+        "msgtype": "m.text",
+        "body": f"{_PLAIN_TITLE}\n{_PLAIN_BODY.strip()}",
+        "m.mentions": {},
+    }
+
+
+def test_matrix_keeps_the_transaction_id_over_retries_and_changes_it_for_another_message():
+    entry = {**_hostile_entry(), "queued_at": 1000}
+    first = _matrix_call(entry)[1]
+    retried = {**entry, "attempts": 3, "first_attempt_at": 1010, "last_status": 0, "sent_to": ["other"]}
+    assert _matrix_call(retried)[1] == first
+    assert _matrix_call({**entry, "queued_at": 87400})[1] != first
+    test = delivery_test_entry("en")
+    assert _matrix_call(test)[1] != _matrix_call(test)[1]
+
+
+def test_matrix_keeps_a_digest_transaction_id_until_its_advisories_change():
+    entry = {**_hostile_entry(), "queued_at": 1000}
+    first = _matrix_call(delivery.digest_message([entry]))[1]
+    assert _matrix_call(delivery.digest_message([{**entry, "attempts": 1}]))[1] == first
+    assert _matrix_call(delivery.digest_message([{**entry, "queued_at": 87400}]))[1] != first
+    assert _matrix_call(delivery.digest_message([entry, entry]))[1] != first
+    # A queue entry of an old release has only the time of its first attempt.
+    old = {**_hostile_entry(), "first_attempt_at": 1000}
+    assert _matrix_call(delivery.digest_message([old]))[1] == _matrix_call(delivery.digest_message([old]))[1]
+
+
+def test_matrix_cuts_by_utf8_bytes_and_keeps_the_advisory_link():
+    entry = {"title": "T", "body": f"\n{'漏' * 30000}\n- <{_ADVISORY}>", "tag": "warning", "link": _ADVISORY}
+    body = _matrix_call(entry)[3]
+    message = json.loads(body)["body"]
+    assert len(message.encode()) <= 4096 and len(body) < 65536
+    assert message.startswith("T\n漏漏") and message.endswith(f"…\n{_ADVISORY}")
+
+
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_matrix_returns_a_refusal_status(status):
+    assert _matrix_call(_hostile_entry(), status)[0] == "PUT"
+
+
+@pytest.mark.parametrize(("room", "reason"), [("#ops:example.org", "alias"), ("ops:example.org", "room id")])
+def test_matrix_refuses_a_room_that_is_not_a_room_id_without_printing_it(room, reason):
+    with pytest.raises(ValueError, match=reason) as caught:
+        build_notifier({"id": "m", "type": "matrix", "url": "https://x.example.com", "token": "t", "room": room}, {})
+    assert room not in str(caught.value)

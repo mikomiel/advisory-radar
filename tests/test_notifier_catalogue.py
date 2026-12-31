@@ -101,7 +101,7 @@ def test_the_form_keys_are_the_plain_keys_of_the_catalogue():
         assert not plain & set(NOTIFIER_SECRET_KEYS), f"{kind}: a credential position is never a plain text field"
         assert plain <= config._NOTIFIER_KEYS
     every = {key for spec in specs().values() for key in notifier_form_keys(spec)}
-    assert every == {"topic", "priority", "host", "port", "from", "to", "username", "use_tls", "implicit_tls"}
+    assert every == {"topic", "priority", "host", "port", "from", "to", "username", "use_tls", "implicit_tls", "room"}
 
 
 def test_every_example_validates_and_builds(tmp_path):

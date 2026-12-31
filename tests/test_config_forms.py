@@ -165,6 +165,7 @@ NEW_FIELDS = {
     "discord_webhook": {"new:reference"},
     "webhook": {"new:reference", "new:secret"},
     "matrix_webhook": {"new:reference"},
+    "matrix": {"new:reference", "new:token", "new:room"},
     "ntfy": {"new:reference", "new:topic", "new:priority", "new:token", "new:username", "new:password"},
     "gotify": {"new:reference", "new:token", "new:priority"},
     "pushover": {"new:reference", "new:key", "new:priority"},
@@ -253,6 +254,7 @@ ADD = {
     "discord_webhook": {"new:reference": "${NEW_URL}"},
     "webhook": {"new:reference": "${NEW_URL}", "new:secret": "${NEW_SECRET}"},
     "matrix_webhook": {"new:reference": "${NEW_URL}"},
+    "matrix": {"new:reference": "${NEW_URL}", "new:token": "${NEW_TOKEN}", "new:room": "!abc:example.org"},
     "ntfy": {"new:reference": "${NEW_URL}", "new:topic": "alerts", "new:priority": "4"},
     "gotify": {"new:reference": "${NEW_URL}", "new:token": "${NEW_TOKEN}", "new:priority": "6"},
     "pushover": {"new:reference": "${NEW_TOKEN}", "new:key": "${NEW_KEY}", "new:priority": "-1"},
@@ -273,6 +275,7 @@ STORED = {
     "discord_webhook": {"url": "${NEW_URL}"},
     "webhook": {"url": "${NEW_URL}", "secret": "${NEW_SECRET}"},
     "matrix_webhook": {"url": "${NEW_URL}"},
+    "matrix": {"url": "${NEW_URL}", "token": "${NEW_TOKEN}", "room": "!abc:example.org"},
     "ntfy": {"url": "${NEW_URL}", "topic": "alerts", "priority": "4"},
     "gotify": {"url": "${NEW_URL}", "token": "${NEW_TOKEN}", "priority": "6"},
     "pushover": {"token": "${NEW_TOKEN}", "key": "${NEW_KEY}", "priority": "-1"},
@@ -316,6 +319,7 @@ def test_every_type_can_be_added_with_the_fields_its_form_shows(tmp_path, kind):
         ("discord_webhook", {}, "discord_webhook needs url"),
         ("pushover", {"new:reference": "${NEW_TOKEN}"}, "pushover needs key"),
         ("slack_webhook", {}, "slack_webhook needs url"),
+        ("matrix", {"new:reference": "${NEW_URL}", "new:token": "${NEW_TOKEN}"}, "matrix needs room"),
     ],
 )
 def test_a_missing_required_key_is_named_in_words_and_nothing_is_written(tmp_path, kind, given, message):
@@ -1402,3 +1406,12 @@ def test_url_secret_names_fails_closed_for_authority_delimiters_in_defaults(url,
     from advisory_radar.config import _url_secret_names
 
     assert _url_secret_names(url) == expected
+
+
+def test_a_room_alias_is_refused_with_the_reason_and_nothing_is_written(tmp_path):
+    page = Page(tmp_path, body=EMPTY)
+    given = {"new:reference": "${NEW_URL}", "new:token": "${NEW_TOKEN}", "new:room": "#ops:example.org"}
+    response = page.post("/config/notifiers", **{"new:id": "n", "new:type": "matrix", **given})
+    assert response.status_code == 400
+    assert "room is an alias" in response.text
+    assert not page.overlay_file.exists()
