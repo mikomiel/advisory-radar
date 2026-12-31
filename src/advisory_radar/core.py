@@ -21,6 +21,7 @@ file baked into the image). The correctness rules are carried over unchanged:
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import fnmatch
 import hashlib
@@ -34,7 +35,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -55,7 +56,8 @@ DEFAULT_STATE = Path("data/state.json")
 
 HTTP_TIMEOUT = 30
 CVE_ORG_URL = "https://cveawg.mitre.org/api/cve/"
-NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId="
+NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0?"
+NVD_URL = NVD_API_URL + "cveId="
 EPSS_URL = "https://api.first.org/data/v1/epss?cve="
 OSV_URL = "https://api.osv.dev/v1/vulns/"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -258,6 +260,8 @@ class Item:
     text_fields: tuple[tuple[str, str], ...] = ()
     #: Products are matched on the title alone: the summary, link and source of a KEV row name other products.
     title_only: bool = False
+    #: When set, products are matched on these names alone, one per line; a space, a hyphen and an underscore are alike.
+    names: str = ""
 
 
 def _normalise_id(match: str) -> str:
@@ -371,25 +375,33 @@ def item_headline(item: Item, language: str) -> tuple[str, str]:
     return headline(title, summary)
 
 
-def _matches_product(text: str, host: str, product) -> bool:
-    """A product matches when the link is on one of its domains or its name appears in the text."""
+def _matches_product(text: str, host: str, product, *, loose: bool = False) -> bool:
+    """A product matches when the link is on one of its domains or its name appears in the text.
+
+    ``loose`` treats a space, a hyphen and an underscore inside a name as the same character.
+    """
     if host and any(host == domain or host.endswith("." + domain) for domain in product.domains):
         return True
     lowered = text.lower()
     for alias in (product.id, *product.aliases):
-        if re.search(r"(?<![a-z0-9])" + re.escape(alias.lower()) + r"(?![a-z0-9])", lowered):
+        name = re.escape(alias.lower())
+        if loose:
+            name = "[ _-]+".join(re.escape(part) for part in re.split("[ _-]+", alias.lower()))
+        if re.search(rf"(?<![a-z0-9]){name}(?![a-z0-9])", lowered):
             return True
     return False
 
 
-def _scope_of(item: Item) -> tuple[str, str]:
-    """The link host and the text that a product, wanted or excluded, is matched against."""
-    if getattr(item, "title_only", False):  # a parsed ``FeedEntry`` is filtered too and has no such field
-        return "", item.title
+def _scope_of(item: Item) -> tuple[str, str, bool]:
+    """The link host and the text that a product, wanted or excluded, is matched against, and whether loosely."""
+    if names := getattr(item, "names", ""):  # a parsed ``FeedEntry`` is filtered too and has neither field
+        return "", names, True
+    if getattr(item, "title_only", False):
+        return "", item.title, False
     text = f"{item.title} {item.summary} {item.source_title}"
     if match := DSA_RE.match(item.title):
         text += f" {match.group(2)} - security update"  # one form for aliases: some feeds write the title with "--"
-    return _host(item.link), text
+    return _host(item.link), text, False
 
 
 def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
@@ -398,15 +410,17 @@ def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     The one implementation of a product match: ``passes_filter`` uses it for scope, and ``classify_new``
     records the result on the queued message so routing can match on it later.
     """
-    host, text = _scope_of(item)
-    return tuple(sorted(product.id for product in policy.products if _matches_product(text, host, product)))
+    host, text, loose = _scope_of(item)
+    return tuple(
+        sorted(product.id for product in policy.products if _matches_product(text, host, product, loose=loose))
+    )
 
 
-def _names_excluded(text: str, host: str, policy: Policy) -> bool:
+def _names_excluded(text: str, host: str, policy: Policy, *, loose: bool = False) -> bool:
     by_id = {product.id: product for product in policy.products}
     # An exclusion may name a product the scope does not define.
     excluded = (by_id.get(name) or Product(name, (), (), False) for name in policy.excluded_products)
-    return any(_matches_product(text, host, product) for product in excluded)
+    return any(_matches_product(text, host, product, loose=loose) for product in excluded)
 
 
 def filter_reason(item: Item, policy: Policy) -> str:
@@ -419,8 +433,8 @@ def filter_reason(item: Item, policy: Policy) -> str:
     dropped, and nginx.org mixes news with security notes. The one implementation of the decision, so the
     page that explains a scope cannot disagree with the pass that applies it.
     """
-    host, text = _scope_of(item)
-    if _names_excluded(text, host, policy):
+    host, text, loose = _scope_of(item)
+    if _names_excluded(text, host, policy, loose=loose):
         return "excluded-product"
     if host == "lists.debian.org" or item.title.startswith("DSA-"):
         match = DSA_RE.match(item.title)
@@ -1027,12 +1041,47 @@ class Intel:
             return self._nvd_pace
         return max(0.0, min(self._nvd_pace, self._nvd_pace - elapsed))
 
-    def _nvd(self, cve: str) -> tuple[bool, float | None, bool]:
+    @contextlib.contextmanager
+    def _nvd_turn(self) -> Iterator[None]:
+        """The pace of one NVD request, whatever it asks for: the wait before it and the time it ended."""
         wait = self._nvd_wait()
+        if self._remaining is not None:
+            wait = min(wait, max(0.0, self._remaining()))  # the budget ends first: the request is then refused
         if wait > 0:
             self._sleep(wait)
-        response_headers: dict[str, str] = {}
         try:
+            yield
+        finally:
+            self._last_nvd = self._monotonic()
+
+    def nvd(self, query: str) -> tuple[int, Mapping[str, str], bytes]:
+        """One paced search of the NVD CVE API, for a source. It does not count towards ``MAX_NVD_CALLS``."""
+        if self.nvd_key_rejected:
+            raise SourceError("the NVD API was not asked: it rejected the configured nvd_api_key in this pass")
+        headers = {"Accept": "application/json", **({"apiKey": self._nvd_key} if self._nvd_key else {})}
+        with self._nvd_turn():
+            answer = self._http("GET", NVD_API_URL + query, headers, None)
+        self._judge_nvd_key(answer[0], answer[1])
+        return answer
+
+    def _judge_nvd_key(self, status: int, headers: Mapping[str, str]) -> None:
+        """Record what an answer says about the configured key; a failure without one says nothing.
+
+        NVD refuses an unknown, expired or inactive key with an empty 404 that only this header tells apart from
+        "no record".
+        """
+        if not self._nvd_key or status not in (200, 404):
+            return
+        self.nvd_key_rejected = status == 404 and "apikey" in header(headers, "message").lower()
+        if self.nvd_key_rejected:
+            LOG.warning(
+                "nvd: the configured nvd_api_key was rejected; no further NVD request in this pass, and the "
+                "scores it would have given stay unmeasured"
+            )
+
+    def _nvd(self, cve: str) -> tuple[bool, float | None, bool]:
+        response_headers: dict[str, str] = {}
+        with self._nvd_turn():
             # Without a key this sends no header at all: NVD then applies its anonymous limit, and the pace above
             # already respects it.
             status, document = (
@@ -1040,20 +1089,9 @@ class Intel:
                 if self._nvd_key
                 else self._get(NVD_URL + cve)
             )
-        finally:
-            self._last_nvd = self._monotonic()
-        if self._nvd_key:
-            # NVD refuses an unknown, expired or inactive key with an empty 404 that only this header tells apart
-            # from "no record".
-            if status == 404 and "apikey" in header(response_headers, "message").lower():
-                self.nvd_key_rejected = True
-                LOG.warning(
-                    "nvd: the configured nvd_api_key was rejected; no further NVD request in this pass, and the "
-                    "scores it would have given stay unmeasured"
-                )
-                return False, None, False
-            if status in (200, 404):
-                self.nvd_key_rejected = False
+        self._judge_nvd_key(status, response_headers)
+        if self.nvd_key_rejected:
+            return False, None, False
         if status == 404:
             return True, None, False
         # A 200 must carry the NVD envelope for *this* CVE: an error body, {} or another CVE's record is a
@@ -2280,6 +2318,7 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
         "cves": _stored_list(entry.get("cves")),
         "kev_only": _stored_list(entry.get("kev_only")),
         "products": _stored_list(entry.get("products")),
+        **({"by_name": True} if entry.get("by_name") is True else {}),
         "levels": dict(entry.get("levels") or {}),
         "scores": dict(entry.get("scores") or {}),
         "delivered_to": list(delivered_to),
@@ -2767,7 +2806,10 @@ def _left_scope(event: Mapping, policy: Policy | None) -> bool:
     if policy is None:
         return False
     matched = _stored_list(event.get("products"))
-    if _names_excluded(f"{' '.join(matched)} {event.get('source') or ''}", _host(event.get("link") or ""), policy):
+    heading, host = str(event.get("source") or ""), _host(event.get("link") or "")
+    if by_name := event.get("by_name") is True:
+        heading = heading.partition(": ")[0]  # an NVD record is matched on its product names, not its description
+    if _names_excluded(f"{' '.join(matched)} {heading}", host, policy, loose=by_name):
         return True
     return bool(matched and policy.products) and not set(matched) & {product.id for product in policy.products}
 
@@ -3365,6 +3407,8 @@ def classify_new(
                 "link": item.link,
                 "source_id": source_id,
                 "products": list(products),
+                # The heading then starts with the product names the item was matched on: see ``_left_scope``.
+                **({"by_name": True} if item.names else {}),
             }
             pending.append(queued)
             # Counted by the same rule as the entries already there: a warning queued inside the window is
@@ -3463,7 +3507,8 @@ def _former_rule_alerts(entry: dict, facts: CveFacts, kev: bool, judged_by: Thre
     """True when the rule that judged a watched CVE so far would raise it on the facts of this look.
 
     A rule changes everywhere at once, by an upgrade too, and the facts of a CVE can change in the same look. That
-    change is news, and the silent switch to the new rule must not swallow it. An unread KEV catalogue is no fact.
+    change is news, and the silent switch must not swallow it when the new rule reports it too: the caller sends only
+    what the new rule puts above the level that the reader knows. An unread KEV catalogue is no fact.
     """
     if facts.cvss is None:
         return False
@@ -4379,6 +4424,8 @@ def item_to_state(item: Item) -> dict:
         row["text_fields"] = dict(item.text_fields)
     if item.title_only:
         row["title_only"] = True
+    if item.names:
+        row["names"] = item.names
     return row
 
 
@@ -4423,6 +4470,7 @@ def item_from_state(row: object) -> Item:
         str(data.get("source_url", "")),
         **stored_text_keys(data),
         title_only=data.get("title_only") is True,
+        names=str(data.get("names") or ""),
     )
 
 

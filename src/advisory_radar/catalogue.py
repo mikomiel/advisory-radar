@@ -33,6 +33,8 @@ class SourceSpec:
     docs_anchor: str
     #: Keys whose value is a credential; the overlay accepts only an environment reference for them.
     secret_keys: tuple[str, ...] = ()
+    #: The ``interval`` of an entry that names none, when the publisher asks for a slower pace than every pass.
+    default_interval: str | None = None
 
 
 #: Config ``type`` -> what the source is and which keys it takes; one entry per ``SOURCE_BUILDERS`` key.
@@ -110,6 +112,16 @@ SOURCE_SPECS: dict[str, SourceSpec] = {
         optional=("enabled",),
         example={"id": "cisa-kev", "type": "kev"},
         docs_anchor="docs/sources.md",
+    ),
+    "nvd_recent": SourceSpec(
+        kind="nvd_recent",
+        summary="CVEs newly published in the NVD whose affected data names a product on your watchlist; off while the "
+        "watchlist has no products.",
+        required=(),
+        optional=("enabled",),
+        example={"id": "nvd-recent", "type": "nvd_recent"},
+        docs_anchor="docs/sources.md",
+        default_interval="2h",  # NVD asks automated clients for no more than one read every two hours
     ),
 }
 

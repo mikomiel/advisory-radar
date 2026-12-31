@@ -537,6 +537,14 @@ def test_facts_that_change_in_the_look_that_changes_the_rule_are_news(before, af
     assert state["pending"] == []
 
 
+def test_a_change_that_only_the_former_rule_reports_is_recorded_and_not_sent():
+    state = core.new_state()
+    classify(state, network(cna=[(3.0, LOCAL)]), rule=DEFAULT_THRESHOLDS)
+    for day in range(1, 4):
+        again(state, network(cna=[(7.5, DOS)]), now=NOW + day * DAY)
+    assert state["pending"] == [] and state["watch"][CVE]["judged"] == "suppressed"
+
+
 def test_an_upgrade_does_not_send_what_was_known_of_an_unscored_cve():
     """CISA's points alone make it critical under the new rule. They were there before, and no score came."""
 

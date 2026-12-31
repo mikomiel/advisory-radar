@@ -411,7 +411,7 @@ cannot change a verdict. Every page behind the login reads the state live.
 | `advisory_radar_enrichment_oldest_age_seconds` | seconds the longest-waiting CVE with outstanding enrichment has waited; `0` when none is outstanding |
 | `advisory_radar_ready` | `1` when `/readyz` would answer `200` |
 | `advisory_radar_state_readable` | `1` when the state document could be read; `0` means the scrape answered with only these two gauges (every other number is unknown, not zero) |
-| `advisory_radar_source_up{source}` | `1` when that source's last fetch succeeded, `0` when it failed; absent until the source has been polled once, and for a `kev` source that is off. The label is the configured source id, which the validator keeps a name — a whole `${NAME}` reference in an id is refused |
+| `advisory_radar_source_up{source}` | `1` when that source's last fetch succeeded, `0` when it failed; absent until the source has been polled once, and for a `kev` or `nvd_recent` source that is off. The label is the configured source id, which the validator keeps a name — a whole `${NAME}` reference in an id is refused |
 | `advisory_radar_source_last_success_timestamp_seconds{source}` | when that source last answered (`0` = never) |
 | `advisory_radar_source_items{source}` | entries in that source's last window |
 
@@ -847,7 +847,8 @@ Two upstreams reward configuration rather than credentials:
   hop, because a page's `ETag` says nothing about the feed it advertises.
 - **Per-source pace.** `interval: 30m` on a source entry (the same `<n><s|m|h>` spelling as
   `poll_interval`, and the same `168h` ceiling: a longer value is refused at start and on a reload) thins
-  only that source's fetching; an absent key follows the global interval. The pass
+  only that source's fetching; an absent key follows the global interval, except on an `nvd_recent`
+  source, which is then read every two hours. The pass
   still re-evaluates, escalates and delivers for every source, and a failed fetch is retried on the next
   pass rather than waiting out the interval. The key is accepted by every kind and is editable on `/config`.
 
