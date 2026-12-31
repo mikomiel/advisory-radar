@@ -2087,7 +2087,12 @@ def _impact(
         return say(obstacle)
     if _total_impact(facts):
         return say("total")
-    return say((_mild(vectors) if facts.complete else None) or "unknown")
+    if mild := _mild(vectors) if facts.complete else None:
+        return say(mild)
+    # Nothing measured says what the flaw does. The publisher may, as the KEV catalogue does in the name of a row.
+    return say(
+        "code" if _claims(vendor_text, _CODE_WORDS) else "bypass" if _claims(vendor_text, _BYPASS_WORDS) else "unknown"
+    )
 
 
 def _affected(facts: CveFacts, subject: str, room: int, language: str) -> str:
@@ -3319,7 +3324,8 @@ def classify_new(
                 thresholds=thresholds,
                 language=language,
                 kev=verdict.decider.identifier in kev,
-                vendor_text=f"{item.title}\n{item.summary}" if alone else "",
+                # The summary of a KEV row holds the required action, whose standard words read as a denial.
+                vendor_text=(item.title if item.title_only else f"{item.title}\n{item.summary}") if alone else "",
                 unmeasured=sum(not facts[cve].complete for cve in new_cves if cve != verdict.decider.identifier),
                 fixed=release.versions
                 if release
