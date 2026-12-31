@@ -168,7 +168,8 @@ UNSHOWN = "redirect not followed, Location: <an address that cannot be shown>"
         ENCODED_AUTHORITY,
     ],
 )
-def test_an_encoded_authority_is_not_shown_by_any_reader(location):
+def test_an_encoded_authority_is_not_shown_by_any_reader(monkeypatch, location):
+    monkeypatch.setattr(feeds, "private_destination", lambda url: False)  # keeps the test off real DNS
     redirect = (301, {"Location": location}, b"")
     page = b'<html><head><link rel="alternate" type="application/rss+xml" href="/f.xml"></head></html>'
     first = b'{"version": "https://jsonfeed.org/version/1.1", "next_url": "/2", "items": []}'
@@ -228,3 +229,25 @@ def test_a_pass_does_not_store_or_log_an_encoded_authority(tmp_path, caplog):
 )
 def test_only_a_plain_host_is_shown(location, shown):
     assert feeds._shown_location(location) == shown
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("These versions resolve a number of regressions and bugs.", "gitlab-no-security-fix"),
+        ("This patch release does not include any security fixes.", "gitlab-no-security-fix"),
+        ("Security fixes. CVE-2099-0001 - synthetic issue impacts GitLab CE/EE", ""),
+        ("Update: CVE-2099-0001 was fixed before. This patch release does not include any security fixes.", ""),
+        ("Security fixes. We have requested a CVE ID and will update this post.", ""),
+    ],
+)
+def test_a_gitlab_patch_release_without_a_security_fix_is_not_an_advisory(body, reason):
+    link = "https://docs.gitlab.com/releases/patches/patch-release-gitlab-99-0-1-released/"
+    [item] = core._items(
+        feeds.parse_rss(
+            f"<rss version='2.0'><channel><title>GitLab Patch Releases</title><item><title>GitLab Patch Release: 99.0.1"
+            f"</title><link>{link}</link><guid>g</guid><description>{body}</description></item></channel></rss>".encode()
+        )
+    )
+    policy = core.Policy((), (), (core.Product("gitlab", (), ("gitlab.com",), False),))
+    assert core.filter_reason(item, policy) == reason

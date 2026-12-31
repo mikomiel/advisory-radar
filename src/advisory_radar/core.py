@@ -169,6 +169,8 @@ MAX_ADOBE_FIELD = 700
 
 #: The canonical packaged watchlist preserves the legacy sender's package scope.
 NGINX_KEYWORDS = ("cve-", "security", "vulnerab")
+#: What a GitLab patch release without security fixes says of itself.
+GITLAB_NO_SECURITY_FIXES = "not include any security fixes"
 
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 GHSA_RE = re.compile(r"GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}", re.IGNORECASE)
@@ -400,6 +402,12 @@ def filter_reason(item: Item, policy: Policy) -> str:
         if not any(keyword in text for keyword in NGINX_KEYWORDS):
             return "nginx-keyword"
         return ""
+    if host == "docs.gitlab.com":  # its feed lists every patch release
+        text = f"{item.title} {item.summary}".lower()
+        if "cve-" not in text and (
+            GITLAB_NO_SECURITY_FIXES in text or not any(keyword in text for keyword in NGINX_KEYWORDS)
+        ):
+            return "gitlab-no-security-fix"
     return ""
 
 

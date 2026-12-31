@@ -2424,6 +2424,7 @@ _SCOPE_REASONS = {
     "no-product-match": "it matches none of the configured products",
     "debian-package": "it is a Debian item whose package matches no debian_source_packages pattern",
     "nginx-keyword": "it is an nginx.org item with no security keyword",
+    "gitlab-no-security-fix": "it is a GitLab patch release without a security fix",
 }
 #: A product row's field widths in characters, so an alias or a domain is readable without widening the table.
 _ALIASES_SIZE = 34
