@@ -2997,7 +2997,8 @@ def _former_rule_alerts(entry: dict, facts: CveFacts, kev: bool, judged_by: Thre
     """True when the rule that judged a watched CVE so far would raise it on the facts of this look.
 
     A rule changes everywhere at once, by an upgrade too, and the facts of a CVE can change in the same look. That
-    change is news, and the silent switch to the new rule must not swallow it. An unread KEV catalogue is no fact.
+    change is news, and the silent switch must not swallow it when the new rule reports it too: the caller sends only
+    what the new rule puts above the level that the reader knows. An unread KEV catalogue is no fact.
     """
     if facts.cvss is None:
         return False

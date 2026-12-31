@@ -145,6 +145,8 @@ Under `takeover` the first row that matches decides:
 - 8.0 and 9.0 in the vector rows are fixed. `critical_cvss` does not move them; it moves only the EPSS row.
 - A vector without its own score (GHSA/OSV) uses the CVE.org or NVD score of the CVE. The severity label of an OSV
   advisory never makes a CVE id critical.
+- Facts that an earlier release stored have no list of vectors. Until the next lookup, within a day as a rule, such a
+  CVE is critical when its CVSS is at or above `critical_cvss` with the remote, unauthenticated vector.
 - A truncated, contradictory or CVSS 2.0 vector counts as unknown, so it never leads to suppression by impact.
 - An advisory without a CVE id is judged by the vector of its GHSA record and the score of its severity label (HIGH
   counts as 8.9). Without a vector the numbers under [Risk thresholds](#risk-thresholds) decide.
@@ -163,7 +165,8 @@ when their exploitation is confirmed.
 
 A change of the rule, an upgrade included, sends nothing by itself. Each watched CVE is judged once under the new rule
 without a message. The exceptions are news: KEV, active exploitation, a first score that makes the CVE critical, and
-facts that changed in the same look and that the former rule would have reported too. After that, new evidence under the same rule, such as a
+facts that changed in the same look when both rules report the change. A change that the new rule does not send, such as
+a higher score for denial of service only, is only recorded. After that, new evidence under the same rule, such as a
 first score or a new vector, raises a CVE once. After an upgrade the dashboard shows a notice while a CVE that the old
 rule judged is still watched, for 14 days as a rule. It goes away at once when `config.yml` states `level_rule`.
 
