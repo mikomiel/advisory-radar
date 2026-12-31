@@ -3870,15 +3870,18 @@ def create_app(
         canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    def stale_form(request: Request, form: dict, document: dict):
+    def stale_form(request: Request, form: dict, document: dict, revision: int | None = None):
         """Refuse a form rendered against a different configuration.
 
         A second tab would rewrite the whole section from its own rows: the fingerprint it carries covers both
         the saved overlay and the YAML the rows came from, so any change is a refusal rather than a silent loss.
         This is the broader check -- it also catches a YAML edit, which moves no overlay revision; the revision
-        the form carries is the cross-process guarantee, enforced where the write happens.
+        the form carries is the cross-process guarantee, enforced where the write happens. A caller that writes
+        nothing and draws the form again passes the ``revision`` it read, and a form that carries another one is
+        refused too.
         """
-        if first(form, "fingerprint") == form_fingerprint(document):
+        moved = revision is not None and "revision" in form and first(form, "revision").strip() != str(revision)
+        if first(form, "fingerprint") == form_fingerprint(document) and not moved:
             return None
         return page(
             "Not saved",
@@ -5519,10 +5522,11 @@ def create_app(
 
         ``add_notifier`` and ``add_source`` name the type whose form is open; an unknown name opens none and is
         never echoed. ``draft`` is a refused submission of the form in ``draft_section`` and ``problem`` says why
-        it was refused: the page is drawn again, with the state the forms carry as it is now, and that form shows
-        what was typed. What it shows is only ever what was typed (a reference stays a reference), and a
-        credential position gets back a whole reference or nothing. ``result`` is a notice already rendered, such
-        as what a test of an unsaved source answered, shown above the sections.
+        it was refused: the page is drawn again and that form shows what was typed. When the configuration changed
+        since that form was rendered, the answer is the stale-form refusal instead: a draft beside the state of a
+        save it never saw could overwrite that save. What it shows is only ever what was typed (a reference stays
+        a reference), and a credential position gets back a whole reference or nothing. ``result`` is a notice
+        already rendered, such as what a test of an unsaved source answered, shown above the sections.
         """
         if not require_auth(request):
             return RedirectResponse("/login", status_code=303)
@@ -5565,6 +5569,12 @@ def create_app(
         # must stay visible and editable, and saving another section must not drop it.
         with SETTINGS_LOCK:
             document, form_error = form_document(dict(saved_document["settings"]))
+        if problem:
+            # Another process can save after the handler's own check. This compares the draft with the very read
+            # the hidden form state below comes from, so no save can fall between the two.
+            stale = stale_form(request, form_body(request), document, saved_revision)
+            if stale is not None:
+                return stale
         if form_error and not overlay_error:
             overlay_error = form_error
         sources = document.get("sources")

@@ -17,7 +17,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from advisory_radar import core, messages
+from advisory_radar import core, messages, web
 from advisory_radar.catalogue import NOTIFIER_SPECS, SOURCE_SPECS
 from advisory_radar.runtime import Runtime
 from advisory_radar.settings import save_settings
@@ -1507,3 +1507,56 @@ def test_a_redacted_route_field_can_be_replaced(tmp_path):
     response = page.post("/config/routes", **{"route:1:source": "nodejs", "route:1:notifiers": "ops"})
     assert response.status_code == 303, response.text
     assert page.overlay()["routes"][0]["match"] == {"source": "nodejs"}
+
+
+# --- a refused form and another process that saves before the refusal is drawn ----------------------------
+
+
+@pytest.mark.parametrize("other_settings", [{"digest": True}, {}], ids=["other settings", "only the revision moved"])
+@pytest.mark.parametrize(
+    ("action", "fields", "reason"),
+    [
+        pytest.param(
+            "/config/routes",
+            {"route:1:source": "[redacted]", "route:1:notifiers": "ops"},
+            "holds [redacted]",
+            id="routes: display text",
+        ),
+        pytest.param(
+            "/config/routes",
+            {"route:1:min_cvss": "abc", "route:1:notifiers": "ops"},
+            "must be a number",
+            id="routes: the validator",
+        ),
+        pytest.param("/config/notifiers", {"new:id": "n", "new:type": "ntfy"}, "ntfy needs", id="notifiers"),
+        pytest.param("/config/sources", {"new:type": "webhook", "new:interval": "30m"}, "needs an id", id="sources"),
+    ],
+)
+def test_a_refused_draft_never_gets_the_form_state_of_another_writers_save(
+    tmp_path, monkeypatch, action, fields, reason, other_settings
+):
+    page = Page(tmp_path, body=ONE)
+    form = {**page.state(), **fields}
+    plain = page.client.post(action, data=form, follow_redirects=False)
+    assert plain.status_code == 400 and reason in plain.text, "with no other writer the draft comes back"
+    given_back = submitted(plain.text, action)
+    assert {name: given_back[name] for name in ("fingerprint", "revision")} == {
+        name: form[name] for name in ("fingerprint", "revision")
+    }
+
+    read, saves = web.load_settings_document, []
+
+    def read_then_other_process_saves(path):
+        """The handler's own read, after which another instance on the same volume saves once."""
+        document = read(path)
+        if not saves:
+            saves.append(save_settings(path, other_settings, now=NOW))
+        return document
+
+    monkeypatch.setattr(web, "load_settings_document", read_then_other_process_saves)
+    refused = page.client.post(action, data=form, follow_redirects=False)
+
+    assert saves, "the other writer has to land between the read and the refusal"
+    assert refused.status_code == 409 and "changed since this page was loaded" in refused.text
+    assert "name='fingerprint'" not in refused.text and "name='revision'" not in refused.text
+    assert page.overlay() == other_settings
