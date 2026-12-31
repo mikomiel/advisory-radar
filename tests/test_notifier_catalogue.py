@@ -101,7 +101,7 @@ def test_the_form_keys_are_the_plain_keys_of_the_catalogue():
         assert not plain & set(NOTIFIER_SECRET_KEYS), f"{kind}: a credential position is never a plain text field"
         assert plain <= config._NOTIFIER_KEYS
     every = {key for spec in specs().values() for key in notifier_form_keys(spec)}
-    assert every == {"topic", "priority", "host", "port", "from", "to", "username", "use_tls", "implicit_tls"}
+    assert every == {"topic", "priority", "host", "port", "from", "to", "username", "use_tls", "implicit_tls", "room"}
 
 
 def test_every_example_validates_and_builds(tmp_path):
@@ -117,7 +117,7 @@ def test_every_example_validates_and_builds(tmp_path):
         for value in example.values():
             if isinstance(value, str) and "://" in value:
                 assert value.split("://", 1)[1].split("/", 1)[0].endswith(".example.net"), f"{kind}: {value}"
-        env = {name: "dummy-value" for name in ENV_PLACEHOLDER.findall(yaml.safe_dump(example))}
+        env = {name: "https://dummy.example.net/value" for name in ENV_PLACEHOLDER.findall(yaml.safe_dump(example))}
         cfg = load_config(config_file(tmp_path / kind, notifiers=[example]), env)
         assert [entry["type"] for entry in cfg.notifiers] == [kind]
         notifier = build_notifier(dict(cfg.notifiers[0]), env)
@@ -127,7 +127,11 @@ def test_every_example_validates_and_builds(tmp_path):
 
 def test_a_key_is_required_exactly_when_the_builder_cannot_do_without_it():
     for kind, spec in specs().items():
-        minimal = {"id": "n", "type": kind, **{key: spec.example[key] for key in spec.required}}
+        expanded = {
+            key: "https://dummy.example.net/value" if key in spec.secret_keys else spec.example[key]
+            for key in spec.required
+        }
+        minimal = {"id": "n", "type": kind, **expanded}
         assert build_notifier(dict(minimal), {}).id == "n", f"{kind}: the required keys alone must build"
         for key in spec.required:
             without = {name: value for name, value in minimal.items() if name != key}

@@ -122,6 +122,7 @@ def _snapshot(rng: random.Random, identifiers: list[str], at: int) -> dict:
         "ids": list(identifiers),
         "cves": list(identifiers),
         "kev_only": [],
+        "kev_cves": [],
         "products": [product],
         "levels": dict.fromkeys(identifiers, tag),
         "scores": {identifier: round(rng.uniform(7.0, 10.0), 1) for identifier in identifiers},

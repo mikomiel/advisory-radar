@@ -16,7 +16,7 @@ from .http import Http, RedactFilter, log_safe, urllib_http
 from .kev import load_kev
 from .notifiers import build_notifier
 from .plugins import Source, SourceWindow
-from .sources import build_source
+from .sources import KevReading, KevSource, build_source
 from .state import LockBusy, SourceError
 from .storage import Store, StoreUnavailable
 
@@ -105,13 +105,65 @@ def _adobe_turn(
 
 
 #: Top-level state maps owned per source id by ``source.commit(state)`` (feed validators and poll cursors).
-_SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf")
+_SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf", "kev")
+#: How the health error of a source stopped by a window gap starts. Releases before the ``window_gaps`` key recorded
+#: a gap only there, so ``in_window_gap`` still reads it.
+GAP_ERROR_PREFIX = "window gap:"
+
+
+def in_window_gap(state: Mapping, source_id: str) -> bool:
+    """Whether the source has a window gap that is neither accepted nor ended by a window that could be adopted.
+
+    ``window_gaps`` holds it apart from the health error, which any later outcome (an outage, a budget cut) replaces.
+    """
+    windows = state.get("windows")
+    if not isinstance(windows, dict) or source_id not in windows:
+        return False
+    gaps = state.get("window_gaps")
+    if isinstance(gaps, dict) and source_id in gaps:
+        return True
+    health = state.get("source_health")
+    record = health.get(source_id) if isinstance(health, dict) else None
+    return isinstance(record, dict) and str(record.get("error", "")).startswith(GAP_ERROR_PREFIX)
+
+
+def _open_gaps(state: dict) -> dict:
+    """The attached ``window_gaps`` map (source id -> epoch the gap was recorded); a damaged one is replaced."""
+    gaps = state.get("window_gaps")
+    if not isinstance(gaps, dict):
+        gaps = state["window_gaps"] = {}
+    return gaps
+
+
+def accept_gap(store: Store, source_id: str, now: int) -> bool:
+    """The operator accepts what one source's window gap lost; False, with nothing written, when it has no gap.
+
+    The stored window is dropped, so the next pass adopts the current one and classifies it as usual. The feed
+    record goes with it: a ``304`` against its validators would hide that window. Health stays, so what was
+    published since the last successful read is still news. The caller holds the store's lock.
+    """
+    state = store.load()
+    if state is None or not in_window_gap(state, source_id):
+        return False
+    state["windows"].pop(source_id)
+    _open_gaps(state).pop(source_id, None)
+    feeds_state = state.get("feeds")
+    if isinstance(feeds_state, dict):
+        feeds_state.pop(source_id, None)
+    state.setdefault("accepted_gaps", {})[source_id] = now
+    health = state.get("source_health")
+    record = health.get(source_id) if isinstance(health, dict) else None
+    if isinstance(record, dict) and str(record.get("error", "")).startswith(GAP_ERROR_PREFIX):
+        record["error"] = "the window gap was accepted; the next pass reads the source"  # still red until it does
+    store.save(state)
+    LOG.info("source %s: window gap accepted; the next pass adopts the current window", log_safe(source_id))
+    return True
 
 
 def _drop_removed_sources(
     state: dict, declared_ids: Collection[str], enabled_ids: Collection[str], *, complete: bool
 ) -> None:
-    """Discard a removed source's unclassified work, validators, cursors and health record.
+    """Discard a removed source's unclassified work, validators, cursors, window and health record.
 
     The first three have to go together. Dropping the carry while keeping the validators lets a re-added source
     with an unchanged feed answer ``304`` on its next read, so the candidates just discarded could not be
@@ -136,7 +188,7 @@ def _drop_removed_sources(
     else:
         for stale in [source_id for source_id in carried if source_id not in declared_ids]:
             carried.pop(stale, None)
-        for stored in (state.get(key) for key in _SOURCE_COMMIT_KEYS):
+        for stored in (state.get(key) for key in (*_SOURCE_COMMIT_KEYS, "windows", "window_gaps", "accepted_gaps")):
             if isinstance(stored, dict):
                 for stale in [source_id for source_id in stored if source_id not in declared_ids]:
                     stored.pop(stale, None)
@@ -154,7 +206,7 @@ def _fetch_due(record: object, now: int, interval: int) -> bool:
     window. A successful attempt becomes due once its age reaches the interval.
     """
     health = record if isinstance(record, dict) else {}
-    if health.get("ok") is not True:
+    if health.get("ok") is not True or health.get("off"):
         return True
     at = health.get("at")
     if not isinstance(at, int) or isinstance(at, bool):
@@ -168,7 +220,15 @@ def _epoch(value: object) -> int:
 
 
 def _record_health(
-    state: dict, source_id: str, now: int, *, ok: bool, items: int = 0, error: str = "", answered: bool = False
+    state: dict,
+    source_id: str,
+    now: int,
+    *,
+    ok: bool,
+    items: int = 0,
+    error: str = "",
+    answered: bool = False,
+    off: str = "",
 ) -> None:
     """Record this window's outcome for one source; the last success survives a later failure.
 
@@ -178,18 +238,22 @@ def _record_health(
     so is a window with problems (``answered``), which is red and so never sets ``ok_at``; a fetch that raised is
     neither. ``_last_success`` falls back to it for a source that has answered but never cleanly.
     The error text is the message a human needs, and the caller redacts it before it is stored.
+    ``off`` is why the configuration leaves the source nothing to do: no fault, but no answer either, so it sets
+    neither ``ok_at`` nor ``first_at``, and the reason is shown where an error would be.
     """
     health = state.setdefault("source_health", {})
     previous = health.get(source_id)
     previous = previous if isinstance(previous, dict) else {}
-    ok_at = now if ok else previous.get("ok_at", 0)
+    succeeded = ok and not off
+    ok_at = now if succeeded else previous.get("ok_at", 0)
     health[source_id] = {
         "at": now,
         "ok": ok,
         "ok_at": ok_at if isinstance(ok_at, int) and not isinstance(ok_at, bool) else 0,
-        "first_at": _epoch(previous.get("first_at")) or (now if ok or answered else 0),
+        "first_at": _epoch(previous.get("first_at")) or (now if succeeded or answered else 0),
         "items": items,
-        "error": error,
+        "error": off or error,
+        **({"off": True} if off else {}),
     }
 
 
@@ -233,6 +297,46 @@ def _namespaced(item: core.Item, source_id: str) -> core.Item:
     dropped silently.
     """
     return replace(item, guid=f"{source_id}:{item.guid}")
+
+
+def _adobe_follows(state: dict) -> tuple[frozenset[str], frozenset[str]]:
+    """The CVEs for which the Adobe Commerce pass still owes a message when one enters KEV, and those it reported so.
+
+    It writes one follow-up per bulletin: only while the bulletin is in Adobe's list and is on record as not exploited.
+    """
+    adobe = state.get("adobe")
+    adobe = adobe if isinstance(adobe, dict) else {}
+    seen, window = adobe.get("seen"), adobe.get("window")
+    if not isinstance(seen, dict) or not isinstance(window, list):
+        return frozenset(), frozenset()
+    owed = frozenset(
+        cve
+        for apsb in window
+        if isinstance(record := seen.get(apsb), dict) and record.get("exploited") is False
+        for cve in record.get("cves") or ()
+    )
+    return owed, frozenset(core.adobe_kev_told(state))
+
+
+def fetch_once(cfg: Config, source: Source, http: Http, now: int) -> SourceWindow:
+    """One read of a source outside a pass, for ``sources test`` and the probe: empty state, nothing written."""
+    if isinstance(source, KevSource):
+        policy = watchlist.load_policy(watchlist.active_path(cfg.watchlist_path, cfg.state_path))
+        today = now // core.DAY
+        source.reading = KevReading(policy, today)
+        if policy.products:
+            added: dict[str, int] = {}
+            rows: dict[str, dict[str, str]] = {}
+            cves, known = load_kev(
+                http,
+                cfg.state_path.with_name(KEV_CACHE_NAME),
+                save=False,
+                added=added,
+                rows=rows,
+                since=today - core.KEV_SWEEP_DAYS,
+            )
+            source.reading = KevReading(policy, today, cves, known, added, rows, probe=True)
+    return source.fetch(http, {})
 
 
 def _source_windows(state: dict) -> dict:
@@ -351,16 +455,35 @@ def _run_pass(
     # reaches disk, so the first window was lost and the 24h cache was never persisted.
     windows = _source_windows(state)
     stored_windows = dict(windows)  # what the previous pass observed, for the gap check
+    # Before anything below can replace the health error, which is all an earlier release recorded of a gap.
+    window_gaps = _open_gaps(state)
+    for source_id in windows:
+        if in_window_gap(state, source_id):
+            window_gaps.setdefault(source_id, now)
     cache = state.setdefault("cache", {})
     live_guids: set[str] = set()
-    gap = False
     source_ok = True
     # One request at the head of the refresh stage: left alone, one that trickles in would take the whole stage on
     # every pass and leave nothing for the re-scores and the drain behind it. It gets a share of what the stage has
     # left; a download that outlasts it is a failed fetch like any other, and ``load_kev`` uses the cached copy.
     kev_added: dict[str, int] = {}
+    kev_sources = [source for source in sources if isinstance(source, KevSource)]
+    kev_rows: dict[str, dict[str, str]] | None = {} if kev_sources and policy.products else None
     with upstream.at_most(KEV_SHARE):
-        kev, kev_known = load_kev(upstream, cfg.state_path.with_name(KEV_CACHE_NAME), save=not dry_run, added=kev_added)
+        kev, kev_known = load_kev(
+            upstream,
+            cfg.state_path.with_name(KEV_CACHE_NAME),
+            save=not dry_run,
+            added=kev_added,
+            rows=kev_rows,
+            since=now // core.DAY - core.KEV_SWEEP_DAYS,
+        )
+    adobe_owed, adobe_told = _adobe_follows(state)
+    covered = adobe_owed if cfg.adobe_commerce else frozenset()
+    for source in kev_sources:
+        source.reading = KevReading(
+            policy, now // core.DAY, kev, kev_known, kev_added, kev_rows or {}, covered, adobe_told
+        )
     intel = core.Intel(upstream, cache, clock, sleep, nvd_key=cfg.nvd_api_key, remaining=upstream.remaining)
     # Re-evaluate before classification: both share one NVD budget, and a busy news day must not starve a due
     # watch of the measurement that could escalate it. A watch created later this pass is evaluated next pass.
@@ -386,14 +509,20 @@ def _run_pass(
     )
     enrichment.served(state, work, outcomes)
     # After the re-evaluation, so that what it queued for a listed CVE is in the queue and not queued twice.
+    queued_before = len(state["pending"])
     core.sweep_kev(
         state,
         kev_added,
         now,
         thresholds=cfg.thresholds,
         source_thresholds=cfg.source_thresholds,
+        policy=policy,
         **language_kwargs,
     )
+    swept = len(state["pending"]) - queued_before
+    if swept and not dry_run:
+        store.save(state)  # an addition leaves the window: a crash later in the pass must not lose its message
+    kev_room = core.KEV_SWEEP_PER_PASS - swept  # one bound for the whole pass
 
     fetched_ids: set[str] = set()
     answered: list[tuple[object, object]] = []
@@ -410,13 +539,17 @@ def _run_pass(
     for source in _fetch_order(sources, state):
         interval = cfg.source_intervals.get(source.id)
         health = state.get("source_health")
-        if interval and not _fetch_due(health.get(source.id) if isinstance(health, dict) else None, now, interval):
+        record = health.get(source.id) if isinstance(health, dict) else None
+        # The catalogue of a ``kev`` source was read above whatever its interval says, so a failure is known now and
+        # must not wait to be recorded. The same holds for a watchlist without products, which turns it off.
+        overdue = source.kind == "kev" and not (kev_known and policy.products)
+        if interval and not overdue and not _fetch_due(record, now, interval):
             # Polling is throttled; re-evaluation, escalation and delivery still run for this source below, and
             # a source with carried candidates still joins the fairness rotation.
             LOG.debug("source %s: not due until %ds after its last fetch", source.id, interval)
             continue
-        if source.kind != "webhook" and upstream.expired():
-            # The fetch stage is over. A webhook source reads no network, so the budget cannot help it; this one
+        if source.kind not in ("webhook", "kev") and upstream.expired():
+            # The fetch stage is over. These two kinds read no network here, so the budget cannot help them; this one
             # is deferred whole, with no health recorded, and the next pass reads it first.
             deferred_ids.append(source.id)
             continue
@@ -451,6 +584,7 @@ def _run_pass(
             window.truncated,
             window.host,
             window.problems,
+            window.off,
         )
         previous = stored_windows.get(source.id)
         # Only a source that knows its own page size can prove it returned a complete window (a FreshRSS
@@ -458,24 +592,36 @@ def _run_pass(
         # there is undetectable; see docs/configuration.md#gap-detection.
         # An empty previous window proves nothing: the source had no entries, so "no overlap" is expected and a
         # gap there would reject every later full window forever.
-        if window.truncated and previous and not set(previous) & {item.guid for item in window.items}:
+        # A source already in a gap needs an overlap whatever its page size: a short window would otherwise end the gap
+        # and nobody would learn that the entries of the refused ones may be lost.
+        if (
+            (window.truncated or source.id in window_gaps)
+            and previous
+            and not set(previous) & {item.guid for item in window.items}
+        ):
+            reason = "the window is full and" if window.truncated else "a later window also"
             LOG.error(
-                "source %s: window gap: the window is full (%d entries) and shares none with the previous "
-                "pass; items may have been missed. Keeping the last trusted window and deferring this source",
+                "source %s: window gap: %s shares no entry with the last trusted one (%d entries read); items may have "
+                "been missed. Keeping the last trusted window and deferring this source. "
+                "To accept the loss, use Accept gap on /sources or run: advisory-radar accept-gap -- %s",
                 source.id,
+                reason,
                 len(window.items),
+                source.id,
             )
             # Fail closed: do not adopt a window we cannot trust. The next pass compares against the same
             # trusted window, so a genuinely recovered export clears the gap and a damaged one keeps failing.
-            gap = True
+            window_gaps.setdefault(source.id, now)
+            _discard_pending(source)
             _record_health(
                 state,
                 source.id,
                 now,
                 ok=False,
                 error=(
-                    "window gap: the window is full and shares no entry with the previous pass; "
-                    "the source is deferred until it answers a complete window"
+                    f"{GAP_ERROR_PREFIX} {reason} shares no entry with the previous pass; the source "
+                    "is deferred until it shares one again. To accept the loss, use Accept gap on /sources or run: "
+                    f"advisory-radar accept-gap -- {source.id}"
                 ),
             )
             continue
@@ -508,6 +654,9 @@ def _run_pass(
         turn = int(state.get("classify_turn", 0)) % len(units)
         units = units[turn:] + units[:turn]
         state["classify_turn"] = turn + 1
+        # A feed that names the same CVE in this pass says more than the catalogue row, so its item goes first. A row
+        # an earlier pass had to carry keeps its place in the rotation: busy feeds must not hold it back again.
+        units.sort(key=lambda unit: unit[0].kind == "kev" and not carried.get(unit[0].id))
 
     # What the state already owns, read once: an out-of-scope webhook retry must not record a disposition for
     # an identifier that a queued or parked message owns and will report itself.
@@ -545,7 +694,11 @@ def _run_pass(
         earlier = [core.item_from_state(row) for row in carried.pop(source.id, [])]
         # The policy may have changed while these waited: scope applies at classification time, not arrival.
         earlier = [item for item in earlier if core.passes_filter(item, policy)]
+        if source.kind == "kev" and not policy.products:
+            earlier = []  # an empty list means every product elsewhere, but turns this source off
         trusted = {item.guid for item in earlier}
+        if source.kind == "kev":
+            trusted.update(item.guid for item in items)  # its cursor decided that they are news, not their age
         if earlier:
             known = {item.guid for item in items}
             items = [item for item in earlier if item.guid not in known] + items
@@ -553,7 +706,7 @@ def _run_pass(
         if source.id not in seeded:
             # Bootstrap is per source: a source that failed on the first pass must still be seeded when it
             # recovers, or its history would be delivered as news.
-            candidates = core.seed(state, items, now)
+            candidates = core.seed(state, items, now, kev if kev_known else frozenset())
             seeded[source.id] = True
             LOG.info(
                 "first run on %s: %d older item(s) recorded as backlog, %d recent item(s) queued",
@@ -588,13 +741,35 @@ def _run_pass(
             out_of_time=intel.out_of_time,
             panel=panel,
         )
+        if left and intel.out_of_time():
+            budget_carried += len(left)  # carried either way; the spent budget makes the pass incomplete
+        if source.kind == "kev":
+            # A CVE already on record gets no item. The sweep above reports it, but not when the record is younger
+            # than the addition (a new feed's backlog, or a row that was listed late): that is this call. Carried rows
+            # count too, but not what another kind of source carried under this id: ``title_only`` marks a KEV row.
+            # No ``policy`` here: the row itself was matched against the scope in force, which outweighs the products
+            # an older message about the CVE named.
+            rows = {item.explicit[0]: item for item in items if item.title_only}
+            queued_before = len(state["pending"])
+            waiting = core.sweep_kev(
+                state,
+                {cve: item.published // core.DAY for cve, item in rows.items()},
+                now,
+                thresholds=cfg.thresholds,
+                source_thresholds=cfg.source_thresholds,
+                fresh=True,
+                limit=kev_room,
+                **language_kwargs,
+            )
+            kev_room -= len(state["pending"]) - queued_before
+            # The cursor moves past these rows, so the carry is what offers the ones over the bound again.
+            left += [rows[cve] for cve in waiting if rows[cve] not in left]
         if left:
             carried[source.id] = [core.item_to_state(item) for item in left]
-            if intel.out_of_time():
-                budget_carried += len(left)  # carried either way; the spent budget makes the pass incomplete
         new_window = [item.guid for item in window.items] if window is not None else None
         if window is not None:
             windows[source.id] = new_window
+            window_gaps.pop(source.id, None)  # adopted, so there is a trusted window again
             # Health follows the same rule as the validators: recorded only once this window's candidates are
             # durable, so a crash between fetch and classification cannot report a source healthy for work it
             # never queued.
@@ -606,7 +781,7 @@ def _run_pass(
                 LOG.error("source %s: %s", source.id, log_safe(error))
                 _record_health(state, source.id, now, ok=False, items=len(window.items), error=error, answered=True)
             else:
-                _record_health(state, source.id, now, ok=True, items=len(window.items))
+                _record_health(state, source.id, now, ok=True, items=len(window.items), off=window.off)
         # A source that tracks a cursor advances it only now: the same write carries the candidates, so a crash
         # between fetch and classification cannot skip an advisory forever.
         commit = getattr(source, "commit", None)
@@ -725,8 +900,10 @@ def _run_pass(
         )
     core.record_kev(state, kev, kev_known, kev_added, now)
 
+    # Also a gap that an earlier pass found: the source is broken until it ends, even when this pass did not read it.
+    gap = any(source.id in window_gaps for source in sources)
     if dry_run:
-        for entry in state["pending"][: core.DELIVERY_CAP]:
+        for entry in core.delivery_window(state, now, cfg.quiet_hours, kev):
             print(f"[dry-run] tag={entry['tag']}\n{entry['title']}\n{entry['body']}")
         LOG.info("dry run: nothing sent, no state written")
         return 0 if source_ok and adobe_ok and not gap else 1
@@ -734,6 +911,11 @@ def _run_pass(
     if watching is not None:
         applicability.record_facts(state, intel.affected, now)
     if state["pending"] and notifiers:
+        for entry in state["pending"]:
+            if not (entry.get("queued_at") or entry.get("first_attempt_at")):
+                # From a release without ``queued_at``. The ``matrix`` notifier derives its transaction id from the
+                # clock, so a retry after a crash needs the clock of the first try.
+                entry |= {"queued_at": now, "queued_late": True}
         store.save(state)  # pending is durable before the first POST
     queued, parked_before = len(state["pending"]), len(state["parked"])
     if not notifiers and state["pending"]:
@@ -777,6 +959,11 @@ def _run_pass(
             core._audit_ids(state["parked"][-1]),
         )
     code = 0 if delivered and not state["parked"] and not gap and adobe_ok and source_ok else 1
+    # Kept across passes until NVD answers the key again: most passes ask NVD nothing.
+    if not cfg.nvd_api_key or intel.nvd_key_rejected is False:
+        state.pop("nvd_key_rejected", None)
+    elif intel.nvd_key_rejected:
+        state["nvd_key_rejected"] = True
     runs = state.setdefault("runs", [])
     record = {
         # ``at`` is the pass start, which is what the record has always held; ``finished_at`` is what

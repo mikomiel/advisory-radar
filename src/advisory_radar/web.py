@@ -785,14 +785,17 @@ def _age_text(seconds: int) -> str:
 
 
 def _source_health_state(record: object, interval: object, now: int) -> str:
-    """One source's health as /sources and the dashboard both read it: ok, failing, stale or never.
+    """One source's health as /sources and the dashboard both read it: ok, failing, stale, off or never.
 
     ``stale`` is a recorded success older than two fetch intervals: the interval decides when the next fetch
     is due, so two missed windows mean nothing is polling, not that the feed is down. A source with no
-    interval is fetched every pass, so only its recorded outcome is judged.
+    interval is fetched every pass, so only its recorded outcome is judged. ``off`` is a source that the rest of
+    the configuration leaves nothing to do (``SourceWindow.off``): not a fault, and not an answer.
     """
     if not isinstance(record, dict) or not record:
         return "never"
+    if record.get("off") is True:
+        return "off"
     if record.get("ok") is not True:
         return "failing"
     at = record.get("at")
@@ -1601,6 +1604,11 @@ def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
         advisories = [
             other for other in cache.values() if isinstance(other, dict) and cve in _stored_strings(other.get("cves"))
         ]
+        # A CVE without a score of its own is judged on the label of such an advisory (``core.level_of``).
+        used = score(entry.get("cvss"))
+        labels = [value for other in advisories if score(value := other.get("cvss")) != unknown]
+        if used == unknown and labels:
+            used = f"{score(max(labels))} (OSV label, approximate)"
         cwes = [cwe for source in (entry, *advisories) for cwe in _stored_strings(held(source).get("cwe"))]
         rows = "".join(
             f"<tr><td>{esc(row[0])}</td><td>{esc(row[1]) or unknown}</td><td>{score(row[2])}</td>"
@@ -1615,7 +1623,7 @@ def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
             + _facts(
                 [
                     ("Measured (UTC)", esc(_when(entry.get("at"))) or unknown),
-                    ("CVSS score used", score(entry.get("cvss"))),
+                    ("CVSS score used", used),
                     ("Exploitation (SSVC)", esc(ssvc.get("Exploitation") or entry.get("ssvc") or "") or unknown),
                     ("Automatable (SSVC)", esc(ssvc.get("Automatable") or "") or unknown),
                     ("Technical impact (SSVC)", esc(ssvc.get("Technical Impact") or "") or unknown),
@@ -1671,7 +1679,10 @@ def _seen_advisory(
     if unsent is not None and outcome in UNSENT_OUTCOMES:
         vectors = " · ".join(f"<code>{esc(vector)}</code>" for vector in _stored_strings(unsent.get("vectors")))
         facts += [
-            ("Why it was not sent", esc(_field(unsent.get("reason"))) or "<span class='muted'>not recorded</span>"),
+            (
+                "Why it was not sent then",
+                esc(_field(unsent.get("reason"))) or "<span class='muted'>not recorded</span>",
+            ),
             *([("CVSS vector", vectors)] if vectors else []),
             ("Identifiers", _identifier_list(unsent.get("ids"))),
             *([evidence] if evidence else []),
@@ -1680,13 +1691,8 @@ def _seen_advisory(
         told = any(event.get("outcome") == "delivered" for _, event in events)
         return (
             f"<p class='lead'><b>{esc(_field(unsent.get('title')))}</b></p>"
-            + (
-                "<p>This advisory was recorded without a message at first. A message that names it was delivered; it "
-                "is listed under Notifications.</p>"
-                if told
-                else "<p>This advisory was judged and no message was delivered for it, so a tag and a message text "
-                "were not recorded.</p>"
-            )
+            "<p>When this advisory was first seen, it was judged and no message was delivered for it, so a tag and a "
+            f"message text were not recorded.{' What happened later is listed below.' if events else ''}</p>"
             + (
                 "<p>It was recorded as a warning, and <code>warnings: panel</code> keeps warnings here. If it becomes "
                 "critical while it is watched, or is added to CISA KEV later, one message is sent.</p>"
@@ -2195,6 +2201,10 @@ def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None, *,
         "reference, and a url that embeds a variable is set in the YAML file. An address on a private network is "
         "refused unless the YAML sets <code>allow_private_sources</code>.</p>"
         if "url" in keys
+        else "<p class='muted small'>This type needs no address: it reads the CISA KEV catalogue that every pass "
+        "downloads, and reports the new rows that name a product on your <a href='/watchlist'>watchlist</a>. "
+        "Without products there it is off.</p>"
+        if spec.kind == "kev"
         else "<p class='muted small'>This type has no address to read: items are pushed to "
         f"<code>{esc(prefix)}/webhooks/&lt;id&gt;</code>, so the id is what names it.</p>"
     )
@@ -2487,6 +2497,8 @@ class _InventoryView:
         if found.stale and found.reason != "stale":
             extra += f" The inventory is {found.age_days} days old (limit {self.max_age_days})."
         source = f"{self.stored.format} {self.stored.name}, imported {_when(self.stored.imported_at)} UTC"
+        if self.stored.oldest_file and (found.stale or self.stored.data_at < self.stored.imported_at):
+            source += f", oldest data in {self.stored.oldest_file} (unchanged since {_when(self.stored.data_at)} UTC)"
         return label, (
             f"{_badge(name, tone)} {esc(text)}.{esc(extra)}"
             f"<br><span class='muted small'>From {esc(source)}. Text relevance is shown separately above.</span>"
@@ -2520,7 +2532,7 @@ def _inventory_body(
     """The Inventory page: what is stored, how to replace it, and where the drop directory stands."""
     if view.stored is not None:
         stored = view.stored
-        age = max(0, view.now - stored.imported_at)
+        age = max(0, view.now - stored.data_at)
         stale = age > view.max_age_days * 86400
         facts = [
             ("Format", _badge(stored.format)),
@@ -2544,6 +2556,9 @@ def _inventory_body(
                 else "only the packages the scan found something in; an absent package says nothing",
             )
         )
+        if stored.oldest_file:
+            oldest = f"{esc(stored.oldest_file)}, unchanged since {esc(_when(stored.data_at))} UTC"
+            facts.append(("Oldest data", oldest))
         facts.append(
             (
                 "Age",
@@ -2620,6 +2635,7 @@ _SCOPE_REASONS = {
     "no-product-match": "it matches none of the configured products",
     "debian-package": "it is a Debian item whose package matches no debian_source_packages pattern",
     "nginx-keyword": "it is an nginx.org item with no security keyword",
+    "gitlab-no-security-fix": "it is a GitLab patch release without a security fix",
 }
 #: A product row's field widths in characters, so an alias or a domain is readable without widening the table.
 _ALIASES_SIZE = 34
@@ -3334,7 +3350,7 @@ def create_app(
                 runtime.cfg.source_intervals.get(str(source.get("id", ""))),
                 now,
             )
-            != "ok"
+            not in ("ok", "off")
         )
         rows = inbox_rows(state, now=now, quiet_hours=runtime.cfg.quiet_hours)
         today = _day_text(now)
@@ -3460,6 +3476,17 @@ def create_app(
                         "CVE enrichment",
                         f"{coverage.measured} measured · {coverage.deferred} deferred · {coverage.failed} failed · "
                         f"{coverage.kev_only} KEV-only",
+                    ),
+                    *(
+                        [
+                            (
+                                "NVD API key",
+                                f"{_badge('rejected', 'warning')} NVD refused it when last asked: check "
+                                "<code>nvd_api_key</code>. Scores only NVD has stay unmeasured.",
+                            )
+                        ]
+                        if state.get("nvd_key_rejected") is True and runtime.cfg.nvd_api_key
+                        else []
                     ),
                     (
                         "Oldest outstanding enrichment",
@@ -4091,15 +4118,18 @@ def create_app(
         canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    def stale_form(request: Request, form: dict, document: dict):
+    def stale_form(request: Request, form: dict, document: dict, revision: int | None = None):
         """Refuse a form rendered against a different configuration.
 
         A second tab would rewrite the whole section from its own rows: the fingerprint it carries covers both
         the saved overlay and the YAML the rows came from, so any change is a refusal rather than a silent loss.
         This is the broader check -- it also catches a YAML edit, which moves no overlay revision; the revision
-        the form carries is the cross-process guarantee, enforced where the write happens.
+        the form carries is the cross-process guarantee, enforced where the write happens. A caller that writes
+        nothing and draws the form again passes the ``revision`` it read, and a form that carries another one is
+        refused too.
         """
-        if first(form, "fingerprint") == form_fingerprint(document):
+        moved = revision is not None and "revision" in form and first(form, "revision").strip() != str(revision)
+        if first(form, "fingerprint") == form_fingerprint(document) and not moved:
             return None
         return page(
             "Not saved",
@@ -4685,21 +4715,25 @@ def create_app(
                 f"<code>{esc(prefix)}/webhooks/{identifier}</code> with the bearer secret.",
                 "warning",
             )
-        url = expanded.get("url")
-        if not isinstance(url, str) or not url:
-            return False, _notice("This source has no url to fetch.", "critical")
-        scheme = _url_scheme(url)
-        if not scheme:
-            return False, _notice("That url cannot be read as a URL.", "critical")
-        if scheme not in ("http", "https"):
-            return False, _notice("Only http and https URLs can be fetched.", "critical")
-        if adding and not runtime.cfg.allow_private_sources and private_destination(url, resolve):
-            return False, _notice(esc(PRIVATE_SOURCE_REFUSAL), "critical")
+        if kind != "kev":  # its one address is CISA's and is not configured
+            url = expanded.get("url")
+            if not isinstance(url, str) or not url:
+                return False, _notice("This source has no url to fetch.", "critical")
+            scheme = _url_scheme(url)
+            if not scheme:
+                return False, _notice("That url cannot be read as a URL.", "critical")
+            if scheme not in ("http", "https"):
+                return False, _notice("Only http and https URLs can be fetched.", "critical")
+            if adding and not runtime.cfg.allow_private_sources and private_destination(url, resolve):
+                return False, _notice(esc(PRIVATE_SOURCE_REFUSAL), "critical")
         try:
-            window = build_source(expanded, runtime.environment).fetch(http, {})
+            source = build_source(expanded, runtime.environment)
+            window = pipeline.fetch_once(runtime.cfg, source, http, int(clock()))
         except Exception as exc:  # a probe reports every failure the pass would meet, and never a traceback
             message = pipeline.redact(f"{type(exc).__name__}: {exc}", secrets)
             return False, _notice(esc(message), "critical")
+        if window.off:
+            return False, _notice(esc(sentence(window.off)), "warning")
         return True, probe_window(window, secrets)
 
     def probe_result(request: Request, form: dict[str, list[str]], *, active: str) -> HTMLResponse:
@@ -4923,7 +4957,12 @@ def create_app(
         )
 
     def commit_overlay(
-        request: Request, overlay: dict, *, notice: str = "", refuse: Callable[[str], HTMLResponse] | None = None
+        request: Request,
+        overlay: dict,
+        *,
+        notice: str = "",
+        refuse: Callable[[str], HTMLResponse] | None = None,
+        check: Callable[[list[str]], str] | None = None,
     ):
         """Validate, build, save and apply one overlay; nothing is written when any step refuses.
 
@@ -4936,7 +4975,9 @@ def create_app(
         an OPML import counted what it added and skipped -- into a rendered page; every other caller keeps
         the redirect that leaves a reloadable form. ``refuse`` takes the redacted reason an overlay was refused
         for -- validation, a build, or the file's own rules -- and draws the page the caller wants instead of the
-        bare "Not saved" one, so a form can give itself back with what was typed.
+        bare "Not saved" one, so a form can give itself back with what was typed. ``check`` goes with it: it gets the
+        secrets of the live and of the new configuration right before the write and returns why the overlay must not
+        be written, or an empty string.
         """
         if runtime.config_path is None or runtime.overlay_path is None:
             return page(
@@ -4967,7 +5008,7 @@ def create_app(
         except (ConfigError, ValueError, KeyError) as exc:
             # Redacted before rendering: a builder error can carry a value expanded from the environment.
             if refuse is not None:
-                return refuse(pipeline.redact(str(exc), values))
+                return refuse((check(values) if check else "") or pipeline.redact(str(exc), values))
             message = esc(pipeline.redact(str(exc), values))
             return page(
                 "Not saved",
@@ -4976,6 +5017,8 @@ def create_app(
                 actions=sign_out_form(request),
                 status_code=400,
             )
+        if refuse is not None and check is not None and (reason := check(values)):
+            return refuse(reason)
         try:
             stored = save_settings(runtime.overlay_path, overlay, now=int(clock()), expected_revision=expected_revision)
         except StaleSettings:
@@ -5552,11 +5595,17 @@ def create_app(
                 missing = missing if updated["enabled"] else []
                 if missing:
                     return refuse_notifier(request, form, f"{identifier} ({spec.kind}) needs {', '.join(missing)}.")
-                if spec.kind == "ntfy":
+                # Judge what the loader will see: the merge carries a YAML credential dropped above back in.
+                merged = {**{key: entry[key] for key in spec.secret_keys if key in entry}, **updated}
+                credentials = ("token", "username", "password")
+                # The loader does not build a disabled entry, so one this save leaves as it was is not judged.
+                if spec.kind == "ntfy" and (
+                    updated["enabled"] or any(merged.get(key) != entry.get(key) for key in credentials)
+                ):
                     has_token, has_username, has_password = (
-                        updated.get(key) is not None
-                        and (bool(updated[key].strip()) if isinstance(updated[key], str) else True)
-                        for key in ("token", "username", "password")
+                        merged.get(key) is not None
+                        and (bool(merged[key].strip()) if isinstance(merged[key], str) else True)
+                        for key in credentials
                     )
                     if has_token and (has_username or has_password):
                         return refuse_notifier(
@@ -5602,16 +5651,35 @@ def create_app(
         configured = base.get("routes")
         rows = max(ROUTE_FORM_ROWS, len(configured)) if isinstance(configured, list) else ROUTE_FORM_ROWS
         routes = []
+        drawn = []  # every row in its place, so that a refused form keeps each row beside its stored rule
+        secrets = secret_values(runtime.cfg)
+        saved = overlay.get("routes")
+        placeholders = set()  # the ones that stand for no value the form knows
+        entered: list[tuple[int, dict, str, str]] = []  # every text the settings file does not have yet
         for index in range(1, rows + 1):
             prefix = f"route:{index}"
             match = {}
+            stored = configured[index - 1] if isinstance(configured, list) and index <= len(configured) else None
+            stored = stored.get("match") if isinstance(stored, dict) else None
+            stored = stored if isinstance(stored, dict) else {}
+            # The inputs show redacted text. An untouched one keeps a value that the settings file already has.
+            for key in ("source", "product", "ids", "min_cvss", "epss_gte"):
+                value = first(form, f"{prefix}:{key}").strip()
+                written = str(stored.get(key, ""))
+                shown = pipeline.redact(written, secrets)
+                if saved is not None and value and value in (shown.strip(), written):
+                    match[key] = stored[key]
+                elif value:
+                    entered.append((index, match, key, value))
+                    if value != written and "[redacted]" in value:
+                        placeholders.add((index, key))
             for key in ("source", "tag", "product", "ids"):
                 value = first(form, f"{prefix}:{key}").strip()
                 if value:
-                    match[key] = value
+                    match.setdefault(key, value)
             for key in ("min_cvss", "epss_gte"):
                 value = first(form, f"{prefix}:{key}").strip()
-                if not value:
+                if not value or key in match:
                     continue
                 try:
                     match[key] = float(value)
@@ -5631,9 +5699,9 @@ def create_app(
             if inv:
                 match["inventory"] = inv
             selected = [value for value in form.get(f"{prefix}:notifiers", []) if value]
-            if not match and not selected:
-                continue  # an entirely empty row is not a rule
-            routes.append({"match": match, "notifiers": selected})
+            drawn.append({"match": match, "notifiers": selected})
+            if match or selected:  # an entirely empty row is not a rule
+                routes.append(drawn[-1])
         default = [value for value in form.get("default", []) if value]
         if default and not routes:
             return page(
@@ -5654,13 +5722,27 @@ def create_app(
         else:
             overlay.pop("routes", None)
             overlay.pop("default", None)
-        return commit_overlay(
-            request,
-            overlay,
-            refuse=lambda m: render_config(
-                request, draft_section="routes", draft_routes=(routes, default), problem=m, status_code=400
-            ),
-        )
+
+        def check(secrets: list[str]) -> str:
+            """Refuse a credential, typed or of the YAML: the settings file must not get one, nor the page show it."""
+            # Also the values from before a reload: a rotated credential that the YAML still spells out is one.
+            known = RedactFilter((*secrets, *runtime._redactor.raw)).secrets
+            reason = ""
+            for index, match, key, value in entered:
+                if (index, key) in placeholders or any(secret in value for secret in known):
+                    match[key] = pipeline.redact(value, known)
+                    reason = reason or (
+                        f"routes[{index}]: match.{key} holds a configured secret, or [redacted] in place of one; "
+                        "use another value, or change the routes in the YAML"
+                    )
+            return reason
+
+        def refuse(message: str) -> HTMLResponse:
+            return render_config(
+                request, draft_section="routes", draft_routes=(drawn, default), problem=message, status_code=400
+            )
+
+        return commit_overlay(request, overlay, refuse=refuse, check=check)
 
     @app.post("/reload", dependencies=[Depends(require_csrf)])
     def reload_configuration(request: Request):
@@ -5713,10 +5795,12 @@ def create_app(
 
         ``add_notifier`` and ``add_source`` name the type whose form is open; an unknown name opens none and is
         never echoed. ``draft`` is a refused submission of the form in ``draft_section`` and ``problem`` says why
-        it was refused: the page is drawn again, with the state the forms carry as it is now, and that form shows
-        what was typed. What it shows is only ever what was typed (a reference stays a reference), and a
-        credential position gets back a whole reference or nothing. ``result`` is a notice already rendered, such
-        as what a test of an unsaved source answered, shown above the sections.
+        it was refused: the page is drawn again and that form shows what was typed. When the configuration that
+        this page reads is not the one that form was rendered from, the answer is the stale-form refusal instead: a
+        draft beside the state of a save it never saw could overwrite that save. What it shows is only ever what
+        was typed (a reference stays a reference), and a credential position gets back a whole reference or nothing.
+        ``result`` is a notice already rendered, such as what a test of an unsaved source answered, shown above the
+        sections.
         """
         if not require_auth(request):
             return RedirectResponse("/login", status_code=303)
@@ -5759,6 +5843,13 @@ def create_app(
         # must stay visible and editable, and saving another section must not drop it.
         with SETTINGS_LOCK:
             document, form_error = form_document(dict(saved_document["settings"]))
+        if problem:
+            # Another process can save after the handler's own check. This compares the draft with the very read
+            # the hidden form state below comes from, so the page never joins a draft with a save it did not see. A
+            # save after this read is like one after the answer: the write refuses the form by its revision.
+            stale = stale_form(request, form_body(request), document, saved_revision)
+            if stale is not None:
+                return stale
         if form_error and not overlay_error:
             overlay_error = form_error
         sources = document.get("sources")
@@ -6088,6 +6179,7 @@ def create_app(
                 ("link", "Link"),
                 ("source_title", "Feed title"),
                 ("summary", "Summary"),
+                ("ids", "Identifiers, when a webhook declares them"),
             )
         )
         return (
@@ -6116,7 +6208,7 @@ def create_app(
             values["link"],
             values["summary"],
             None,
-            (),
+            core.extract_ids(values["title"], values["summary"], values["link"], values["ids"]),  # as a source does
             source_title=values["source_title"],
         )
         matched = core.matched_products(item, policy)
@@ -6222,7 +6314,7 @@ def create_app(
         params = request.query_params
         # As typed, not trimmed: the pass reads an advisory's own text, and the Debian rule anchors its title, so a
         # preview that tidied the input would answer for an advisory the pass would judge differently.
-        values = {name: params.get(name) or "" for name in ("title", "link", "source_title", "summary")}
+        values = {name: params.get(name) or "" for name in ("title", "link", "source_title", "summary", "ids")}
         notices = ""
         if saved is not None:
             notices += _notice(f"Scope <code>{esc(saved)}</code> saved. The next pass reads it.", "ok")
@@ -6825,11 +6917,14 @@ def create_app(
         now = int(clock())
         state_error = False
         try:
-            stored_health = load_state().get("source_health")
+            stored_state = load_state()
         except (SourceError, StoreUnavailable):
-            stored_health = None
+            stored_state = {}
             state_error = True
+        stored_health = stored_state.get("source_health")
         health = stored_health if isinstance(stored_health, dict) else {}
+        accepted = stored_state.get("accepted_gaps")
+        accepted = accepted if isinstance(accepted, dict) else {}
         added_ids = added_source_ids(saved_overlay()[0])
         rows = []
         for source in runtime.cfg.sources:
@@ -6841,7 +6936,7 @@ def create_app(
             badge = f" {_badge('added', 'neutral')}" if identifier in added_ids else ""
             # The same read the dashboard counts with: a filter and the number that led here cannot disagree.
             state = _source_health_state(record, runtime.cfg.source_intervals.get(identifier), now)
-            if wanted == "unhealthy" and state == "ok":
+            if wanted == "unhealthy" and state in ("ok", "off"):
                 continue
             if wanted and wanted != "unhealthy" and state != wanted:
                 continue
@@ -6849,12 +6944,28 @@ def create_app(
                 "never": "<span class='muted small'>not polled yet</span>",
                 "failing": _badge("failing", "critical"),
                 "stale": _badge("stale", "warning"),
+                "off": _badge("off", "neutral"),
                 "ok": _badge("ok", "ok"),
             }[state]
+            if accepted.get(identifier):
+                tone += f"<br><span class='muted small'>gap accepted {esc(_when(accepted[identifier]))} UTC</span>"
             error = pipeline.redact(str(record.get("error") or ""), secret_values(runtime.cfg))
             # 0 is the state's "never", not midnight 1970: a source that has not succeeded must say so.
             attempt = _when(record.get("at")) if record.get("at") else "never"
             success = _when(record.get("ok_at")) if record.get("ok_at") else "never"
+            # A gap error names the way out, so it is shown whole, with the button under it. A later failure replaces
+            # that error but not the gap, so the cell then says why the button is there.
+            gap = pipeline.in_window_gap(stored_state, identifier)
+            gap_error = error.startswith(pipeline.GAP_ERROR_PREFIX)
+            error_cell = (esc(error) if gap_error else _short(error, 90)) if error else ""
+            if gap:
+                if not gap_error:
+                    error_cell += "<br><span class='muted small'>still in a window gap</span>"
+                error_cell += (
+                    f"<form method='post' action='/sources/accept-gap'>{csrf}"
+                    f"<input type='hidden' name='id' value='{esc(identifier)}'>"
+                    "<button class='btn btn-danger'>Accept gap</button></form>"
+                )
             rows.append(
                 f"<tr><td><b>{esc(identifier)}</b>{badge}<br>"
                 f"<span class='muted small'>{esc(kind)}{' · ' + esc(origin) if origin else ''}</span></td>"
@@ -6862,7 +6973,7 @@ def create_app(
                 f"<td class='mono nowrap'>{esc(attempt)}</td>"
                 f"<td class='mono nowrap'>{esc(success)}</td>"
                 f"<td class='num'>{esc(str(_number(record.get('items'))))}</td>"
-                f"<td>{_short(error, 90) if error else ''}</td>"
+                f"<td>{error_cell}</td>"
                 f"<td><form method='post' action='/sources/probe'>{csrf}"
                 f"<input type='hidden' name='id' value='{esc(identifier)}'>"
                 f"<button class='btn'>Test</button></form></td></tr>"
@@ -6887,7 +6998,7 @@ def create_app(
         filter_form = (
             "<form class='toolbar' method='get' action='/sources'>"
             "<label>State<select name='state'>"
-            + "".join(state_option(value) for value in ("", "ok", "failing", "stale", "never", "unhealthy"))
+            + "".join(state_option(value) for value in ("", "ok", "failing", "stale", "off", "never", "unhealthy"))
             + "</select></label>"
             "<div class='toolbar-actions'><button class='btn btn-primary'>Filter</button>"
             "<a class='btn btn-quiet' href='/sources'>Reset</a></div></form>"
@@ -6921,6 +7032,63 @@ def create_app(
             "<code>advisory-radar sources test &lt;id&gt;</code>.</p>"
         )
         return page("Sources", body, active="/sources", actions=sign_out_form(request))
+
+    def gap_refusal(request: Request, message: str, status_code: int):
+        return page(
+            "Not changed",
+            f"<p>{esc(message)}</p><p><a href='/sources'>Back to the sources</a></p>",
+            active="/sources",
+            actions=sign_out_form(request),
+            status_code=status_code,
+        )
+
+    def gap_source(request: Request) -> tuple[str, object]:
+        """The source id the form names, and the refusal to answer when no configured source has it."""
+        identifier = first(form_body(request), "id")
+        if identifier in runtime.cfg.declared_source_ids:
+            return identifier, None
+        return identifier, gap_refusal(request, "No configured source has this id, so nothing was changed.", 404)
+
+    @app.post("/sources/accept-gap", dependencies=[Depends(require_csrf)])
+    def accept_gap_preview(request: Request):
+        """Say what accepting the gap does, and change nothing: the form on that page confirms it."""
+        if not require_auth(request):
+            return RedirectResponse("/login", status_code=303)
+        identifier, refusal = gap_source(request)
+        if refusal is not None:
+            return refusal
+        if not pipeline.in_window_gap(load_state(), identifier):
+            return gap_refusal(request, "This source is not in a window gap, so nothing was changed.", 409)
+        body = (
+            _notice(
+                f"Entries of <b>{esc(identifier)}</b> that left its window unread are lost. The next pass reads "
+                "the current window and classifies what it has not seen.",
+                "critical",
+            )
+            + '<div class="bulk">'
+            + f"<form method='post' action='/sources/accept-gap/confirm'>{csrf_field(request)}"
+            + f"<input type='hidden' name='id' value='{esc(identifier)}'>"
+            + "<button class='btn btn-danger'>Accept the loss</button></form>"
+            + "<a class='btn' href='/sources'>Cancel</a></div>"
+        )
+        return page("Accept window gap", body, active="/sources", actions=sign_out_form(request))
+
+    @app.post("/sources/accept-gap/confirm", dependencies=[Depends(require_csrf)])
+    def accept_gap_confirm(request: Request):
+        if not require_auth(request):
+            return RedirectResponse("/login", status_code=303)
+        identifier, refusal = gap_source(request)
+        if refusal is not None:
+            return refusal
+        store = runtime.cfg.store()
+        try:
+            with store.lock(blocking=False):
+                accepted = pipeline.accept_gap(store, identifier, int(clock()))
+        except LockBusy:
+            return gap_refusal(request, "A pass holds the state lock, so nothing was changed. Try again shortly.", 409)
+        if not accepted:
+            return gap_refusal(request, "This source is not in a window gap, so nothing was changed.", 409)
+        return RedirectResponse("/sources", status_code=303)
 
     @app.get("/runs", response_class=HTMLResponse)
     def runs_page(request: Request):
@@ -7099,7 +7267,7 @@ def create_app(
         # (``tenant-${X}``) is a naming choice its author publishes in routes and logs as well. The charset is
         # ``[A-Za-z0-9._-]+``, so a value never needs escaping, and the label set is bounded by the configuration
         # rather than by anything a feed says. A source nobody has polled yet has no sample: absent is honest
-        # there, where 0 would claim it failed.
+        # there, where 0 would claim it failed. The same goes for one that is off.
         raw_health = state.get("source_health")
         health = raw_health if isinstance(raw_health, dict) else {}
         configured = [str(source.get("id", "")) for source in runtime.cfg.sources]
@@ -7111,7 +7279,7 @@ def create_app(
             samples = []
             for identifier in configured:
                 record = health.get(identifier)
-                if not isinstance(record, dict):
+                if not isinstance(record, dict) or record.get("off") is True:
                     continue
                 value = int(bool(record.get(key))) if key == "ok" else _number(record.get(key))
                 samples.append(f'advisory_radar_{name}{{source="{identifier}"}} {value}')

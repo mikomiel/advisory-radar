@@ -417,6 +417,26 @@ def test_a_stale_inventory_that_still_says_applies_notes_its_age(tmp_path):
     assert "45 days old (limit 30)" in shown
 
 
+def test_a_merge_made_old_by_one_file_names_it_on_both_pages(tmp_path):
+    client, token, runtime = make_client(tmp_path, state=advisory_state((GHSA_A, [GHSA_A, CVE_A])))
+    sign_in(client, token)
+    drop, state = tmp_path / "drop", {}
+    drop.mkdir()
+    (drop / "host<a>.json").write_bytes(cyclonedx(sbom_component(PACKAGE, "2.3.1")))
+    (drop / "host-b.json").write_bytes(cyclonedx(sbom_component("b-lib", "1.0.0")))
+    path = inventory.inventory_path(runtime.cfg.state_path)
+    inventory.pick_up(drop, state, path, NOW - 45 * 86400, mode="merge")
+    (drop / "host-b.json").write_bytes(cyclonedx(sbom_component("b-lib", "2.0.0")))
+    inventory.pick_up(drop, state, path, NOW, mode="merge")
+    shown = evidence(client)
+    assert shown.startswith("unknown") and "45 days old (limit 30)" in shown
+    assert "oldest data in host<a>.json" in shown
+    page = client.get("/inventory").text
+    assert facts(page)["Oldest data"].startswith("host<a>.json, unchanged since")
+    assert "stale after 30 days" in facts(page)["Age"]
+    assert "host<a>" not in page and "host<a>" not in client.get(f"/advisories/{_advisory_token(GHSA_A)}").text
+
+
 @pytest.mark.parametrize(
     ("sbom", "stored_at", "expected"),
     [

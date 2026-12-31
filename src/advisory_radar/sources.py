@@ -1,19 +1,22 @@
-"""Built-in source plugins: generic RSS/Atom, the FreshRSS GReader export, changedetection.io, webhooks and CSAF."""
+"""Built-in source plugins: RSS/Atom, the FreshRSS GReader export, changedetection.io, webhooks, CSAF and CISA KEV."""
 
 from __future__ import annotations
 
 import hashlib
 import time
 import urllib.parse
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from . import csaf, feeds, messages
 from .catalogue import SOURCE_SPECS
 from .config import _bool_option
-from .core import Item, _host, dsa_id, extract_ids, stored_text_keys
+from .core import DAY, KEV_SWEEP_DAYS, Item, _host, dsa_id, extract_ids, passes_filter, stored_text_keys
 from .http import Http, header, json_text, parse_json
+from .kev import KEV_ROW_FIELDS
 from .plugins import Source, SourceWindow
+from .state import SourceError
+from .watchlist import Policy
 
 
 def _english(key: str, **fields: str) -> str:
@@ -123,7 +126,11 @@ class RssSource:
             if fresh is None:
                 if same_feed and not isinstance(stored.get("window"), list) and trusted:
                     self._window = sorted(trusted)  # first opt-in poll answered 304; keep the fallback baseline
-            elif not problems and not export.truncated:
+            # The first read after ``accept-gap`` sets the baseline even when the walk was cut short: the old one
+            # is gone, and without a new one a long feed would stop at the same limit on every pass.
+            elif (not problems and not export.truncated) or (
+                self.id in state.get("accepted_gaps", {}) and self.id not in state.get("windows", {})
+            ):
                 self._window = [entry.guid for entry in export.items]
         else:
             export, fresh = feeds.fetch_any(http, self.url, validators)
@@ -612,6 +619,160 @@ class WebhookSource:
         return SourceWindow(self.id, items, False, "")
 
 
+@dataclass(frozen=True)
+class KevReading:
+    """What one read of the KEV catalogue gave (``kev.load_kev``), and the scope and day it is judged by."""
+
+    policy: Policy
+    today: int
+    cves: frozenset[str] = frozenset()
+    known: bool = False
+    added: Mapping[str, int] = field(default_factory=dict)
+    rows: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    #: CVEs another part of the pass still owes a message when they enter KEV (the Adobe Commerce follow-up).
+    covered: frozenset[str] = frozenset()
+    #: CVEs that such a follow-up has reported as listed.
+    told: frozenset[str] = frozenset()
+    #: A read outside a pass: show the rows in scope of the last ``KEV_SWEEP_DAYS`` instead of starting a cursor.
+    probe: bool = False
+
+
+#: A row may appear this many days after its ``dateAdded`` and still count as new.
+KEV_LATE_DAYS = 7
+KEV_PAGE = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+KEV_UNNAMED = "the row lacks a vendor, product or vulnerability name"
+KEV_OFF = "off: the watchlist has no products to match the KEV catalogue with; add one on /watchlist"
+
+
+class KevSource:
+    """The rows that are new in the CISA KEV catalogue and name a watched product.
+
+    It sends no request: the pass has read the catalogue already and hands it over in ``reading`` before ``fetch``.
+
+    State, under ``state["kev"][id]``: ``day``, the day of the last read, and ``known``, the CVEs the catalogue then
+    listed with a ``dateAdded`` of at most ``KEV_LATE_DAYS`` before it. A row is new when it is not older than that and
+    not in ``known``, so a gap between two reads loses nothing. A row out of scope becomes known like any other, so a
+    product added later does not bring it back. ``covered``, absent when empty, holds the new rows left to an Adobe
+    Commerce follow-up. Being owed is not being told: such a row is an item, whatever its age, once no follow-up is owed
+    for it and none has named it. It does not wait for one longer than ``KEV_LATE_DAYS`` before it gets too old, so a
+    bulletin list that stays unreadable or refused does not lose it. The first read only records the cursor: its rows
+    are never items, and their ids stay free for a vendor advisory. The rows an Adobe follow-up owes at that read are
+    the exception: they are held in ``covered`` like later ones. No row older than ``KEV_SWEEP_DAYS`` is
+    read. One that was read in time and then waited for room in the queue is reported however long that took.
+
+    A row without its names cannot be judged. It is a problem in each read, until it has them or is no longer recent.
+    One that the first read listed is known all the same: with its names it would have been no item either.
+    """
+
+    kind = "kev"
+
+    def __init__(self, source_id: str) -> None:
+        self.id = source_id
+        self.reading: KevReading | None = None
+        self._cursor: dict | None = None
+
+    def _stored(self, state: dict) -> tuple[int, frozenset[str], frozenset[str]] | None:
+        group = state.get("kev")
+        stored = group.get(self.id) if isinstance(group, dict) else None
+        if stored is None:
+            return None
+        day = stored.get("day") if isinstance(stored, dict) else None
+        lists = (stored.get("known"), stored.get("covered", [])) if isinstance(stored, dict) else (None, None)
+        if type(day) is not int or any(
+            not isinstance(cves, list) or any(not isinstance(cve, str) for cve in cves) for cves in lists
+        ):
+            raise SourceError(f"the stored KEV cursor of {self.id} is invalid; not starting over")
+        return day, frozenset(lists[0]), frozenset(lists[1])
+
+    def fetch(self, http: Http, state: dict) -> SourceWindow:
+        self._cursor = None
+        reading = self.reading
+        if reading is None:
+            raise SourceError("the KEV catalogue was not read")
+        if not reading.policy.products:
+            self._cursor = {}  # forgotten, so that the first read with products is a first read again
+            return SourceWindow(self.id, (), False, _host(KEV_PAGE), off=KEV_OFF)
+        if not reading.known:
+            raise SourceError("the KEV catalogue could not be read; its new rows are reported once it can be")
+        problems: list[str] = []
+        oldest = reading.today - KEV_SWEEP_DAYS
+        undated = reading.cves - reading.added.keys()
+        stored = self._stored(state)
+        held = stored[2] if stored is not None else frozenset()
+        if stored is not None:
+            # A clock that stepped back must not hide rows until it has caught up, hence the smaller of the two.
+            last, known = min(stored[0], reading.today), stored[1]
+            floor = max(oldest, last - KEV_LATE_DAYS)
+            if last < oldest:
+                problems.append(
+                    f"not read for {reading.today - last} days: rows older than {KEV_SWEEP_DAYS} days skipped"
+                )
+        else:
+            floor = oldest
+            known = frozenset() if reading.probe else (reading.added.keys() | undated) - reading.covered
+        if undated:
+            problems.append(f"{len(undated)} row(s) carry no usable dateAdded, so a new one among them is not reported")
+        items: list[Item] = []
+        current = {cve for cve, day in reading.added.items() if day >= reading.today - KEV_LATE_DAYS}
+        unread: set[str] = set()
+        left = set(held & undated)
+        for cve, day in sorted(reading.added.items(), key=lambda pair: (pair[1], pair[0])):
+            if day < oldest or cve in reading.told:
+                continue
+            new = cve in held or (day >= floor and cve not in known)
+            if not new and cve not in current:
+                continue
+            row = reading.rows.get(cve, {})
+            item = self._item(cve, day, row)
+            in_scope = passes_filter(item, reading.policy)
+            measured = in_scope or all(row.get(key, "").strip() for key in KEV_ROW_FIELDS[:3])
+            if not new:
+                if not measured:
+                    problems.append(f"{cve}: {KEV_UNNAMED}")
+            elif cve in reading.covered and day > oldest + KEV_LATE_DAYS:
+                if in_scope or not measured:
+                    left.add(cve)
+            elif in_scope:
+                items.append(item)
+            elif not measured:
+                # Out of scope is a measurement, and a row without its names was not measured: it stays unknown.
+                unread.add(cve)
+                if cve in held:
+                    left.add(cve)  # still owed when it is too old to count as new
+                problems.append(f"{cve}: {KEV_UNNAMED}")
+        self._cursor = {"day": reading.today, "known": sorted((current - unread) | (known & undated))}
+        if left:
+            self._cursor["covered"] = sorted(left)
+        return SourceWindow(self.id, tuple(items), False, _host(KEV_PAGE), tuple(problems))
+
+    @staticmethod
+    def _item(cve: str, day: int, row: Mapping[str, str]) -> Item:
+        vendor, product, name, description, action = (row.get(key, "").strip() for key in KEV_ROW_FIELDS)
+        return Item(
+            cve,
+            ": ".join(part for part in (f"{vendor} {product}".strip(), name) if part) or cve,
+            f"https://www.cve.org/CVERecord?id={cve}",
+            f"{description} {action}".strip(),
+            day * DAY,
+            (cve,),
+            "CISA KEV",
+            KEV_PAGE,
+            title_only=True,
+        )
+
+    def commit(self, state: dict) -> None:
+        """Advance the cursor only once the pipeline has captured this window's items, as the other sources do."""
+        if self._cursor is None:
+            return
+        group = state.get("kev")
+        group = group if isinstance(group, dict) else {}
+        group.pop(self.id, None)
+        if self._cursor:
+            group[self.id] = self._cursor
+            state["kev"] = group
+        self._cursor = None
+
+
 class WebhookPayloadRefused(ValueError):
     """A webhook payload the intake contract refuses.
 
@@ -739,6 +900,7 @@ SOURCE_BUILDERS = {
     "changedetection": lambda cfg, env: ChangedetectionSource(cfg["id"], cfg["url"], cfg["api_key"], cfg.get("tag")),
     "webhook": lambda cfg, env: WebhookSource(cfg["id"]),
     "csaf": lambda cfg, env: CsafSource(cfg["id"], cfg["url"]),
+    "kev": lambda cfg, env: KevSource(cfg["id"]),
 }
 
 
@@ -754,6 +916,8 @@ __all__ = [
     "ChangedetectionSource",
     "CsafSource",
     "FreshRssSource",
+    "KevReading",
+    "KevSource",
     "RssSource",
     "SOURCE_BUILDERS",
     "SOURCE_SPECS",
