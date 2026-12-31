@@ -1107,6 +1107,13 @@ def test_to_plain_is_one_pass_and_drops_the_backslash_a_cut_left():
     assert to_plain("- **x \\…**") == "- x …"
 
 
+@pytest.mark.parametrize("scheme", ["HTTPS", "Https"])
+def test_an_autolink_loses_its_brackets_whatever_the_case_of_its_scheme(scheme):
+    # `core._autolink` keeps the spelling of the feed, and a URL scheme has no case.
+    link = f"{scheme}://vendor.example.com/adv"
+    assert to_plain(core._autolink(link)) == link
+
+
 @pytest.mark.parametrize("filler", ["x", "漏"])
 def test_ntfy_cuts_by_bytes_and_keeps_the_advisory_link(filler):
     entry = {"title": "T", "body": f"\n{filler * 3600}\n- <{_ADVISORY}>", "tag": "warning", "link": _ADVISORY}
@@ -1173,7 +1180,8 @@ def test_pushover_and_slack_cut_by_characters_and_keep_the_link():
     assert pushed["url"] == _ADVISORY
     blocks = _slack_sent(entry)["blocks"]
     assert blocks[0]["text"]["text"] == "漏" * 150
-    assert blocks[1]["text"]["text"] == "漏" * 3000
+    assert len(blocks[1]["text"]["text"]) == 3000
+    assert blocks[1]["text"]["text"].endswith(f"漏…\n{_ADVISORY}")
     assert blocks[2]["text"]["text"] == f"<{_ADVISORY}|Advisory>"
 
 
@@ -1191,10 +1199,114 @@ def test_slack_escapes_the_link_and_pushover_omits_an_oversized_url():
 )
 def test_pushover_and_slack_send_no_hidden_or_private_link(monkeypatch, link):
     monkeypatch.setattr(core, "HIDDEN_SOURCE_HOSTS", frozenset({"feed-mirror.example.com"}))
-    entry = {"title": "T", "body": "\nbody", "tag": "warning", "link": link}
+    entry = {"title": "T", "body": f"\nbody {core._autolink(link)}", "tag": "warning", "link": link}
     pushed = _pushover_sent(entry)
     assert "url" not in pushed and "url_title" not in pushed
-    assert [block["type"] for block in _slack_sent(entry)["blocks"]] == ["header", "section"]
+    blocks = _slack_sent(entry)["blocks"]
+    assert [block["type"] for block in blocks] == ["header", "section"]
+    calls: list = []
+    NtfyNotifier("n", "https://ntfy.example", "alerts").send(entry, recording_http(calls))
+    for message in (pushed["message"], blocks[1]["text"]["text"], json.loads(calls[0][3])["message"]):
+        assert message.startswith("body ")
+        assert not link.startswith("https://") or message == "body …"
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://127.0.0.1/private?ref=x1y2",
+        "https://127.0.0.1/x1y2/" + "a" * 3000,
+        "https://v.example.com/x1y2/" + "a" * 3000,
+    ],
+)
+def test_no_plain_text_channel_shows_a_private_or_cut_link_of_a_rendered_message(monkeypatch, caplog, link):
+    import smtplib
+
+    title, body = core.render(
+        tag="warning",
+        heading="Demo",
+        line="none",
+        note="",
+        ids=[],
+        summary="text",
+        link=link,
+        source_title="Demo",
+        source_url="",
+        feed_host="feeds.example.com",
+        published=None,
+        language="en",
+    )
+    entry = {"title": title, "body": body, "tag": "warning", "link": link}
+    mails: list = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs): ...
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def ehlo(self): ...
+
+        def send_message(self, message):
+            mails.append(message.get_content())
+            return {}
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    SmtpNotifier("s", "h", 25, "a@example.com", ["b@example.com"], None, None, False, False).send(entry, None)
+    calls: list = []
+    NtfyNotifier("n", "https://ntfy.example", "alerts").send(entry, recording_http(calls))
+    with caplog.at_level("INFO"):
+        LogNotifier("l").send(entry, None)
+    shown = [
+        mails[0],
+        caplog.text,
+        json.loads(calls[0][3])["message"],
+        _pushover_sent(entry)["message"],
+        _slack_sent(entry)["blocks"][1]["text"]["text"],
+        json.loads(_matrix_call(entry)[3])["body"],
+    ]
+    assert all("Severity" in text for text in shown)
+    assert not [text for text in shown if "x1y2" in text or "127.0.0.1" in text]
+
+
+def test_a_push_message_never_ends_in_a_part_of_a_link():
+    long_link = "https://vendor.example.com/" + "a" * 1100
+    body = f"\n- Advisory: {core._autolink(long_link)}\n- more"
+    entry = {"title": "T", "body": body, "tag": "warning", "link": long_link}
+    assert _pushover_sent(entry)["message"] == "- Advisory: …"
+    # 1000 characters of two bytes each: within the 1024 characters, so the link stays whole.
+    wide_link = "https://vendor.example.com/" + "é" * 900
+    entry = {"title": "T", "body": f"\n{'x' * 200}\n{core._autolink(wide_link)}", "tag": "warning", "link": wide_link}
+    assert _pushover_sent(entry)["message"] == f"{'x' * 95}…\n{wide_link}"
+
+
+@pytest.mark.parametrize("room", range(560, 1240, 7))
+def test_no_copy_of_a_repeated_link_is_cut(room):
+    link = "https://vendor.example.com/" + "a" * 573
+    other = "HTTPS://other.example.com/" + "b" * 200
+    body = (
+        f"\n- Advisory: {core._autolink(link)}\n{'é' * (room - 540)}\n- Channel: {core._autolink(link)} {other}\n- end"
+    )
+    entry = {"title": "T", "body": body, "tag": "warning", "link": link}
+    calls: list = []
+    NtfyNotifier("n", "https://ntfy.example", "alerts").send(
+        {**entry, "body": body + "é" * 3000}, recording_http(calls)
+    )
+    texts = [
+        _pushover_sent(entry)["message"],
+        json.loads(calls[0][3])["message"],
+        _slack_sent({**entry, "body": "x" * (room + 1200) + body})["blocks"][1]["text"]["text"],
+        json.loads(_matrix_call({**entry, "body": "x" * (room + 2200) + body})[3])["body"],
+    ]
+    assert all(len(text) <= limit for text, limit in zip(texts, (1024, 3500, 3000, 4000), strict=True))
+    for text in texts:
+        assert link in text
+        shown = re.findall(r"https?://\S*", text, re.IGNORECASE)
+        assert set(shown) <= {link, other}
+        assert not re.search(r"(?i)\bh(t(t(p(s(:/?)?)?)?)?)?…", text)
 
 
 @pytest.mark.parametrize(

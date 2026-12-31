@@ -13,6 +13,7 @@ import re
 
 import pytest
 from fastapi.testclient import TestClient
+from test_secrets_store import EMPTY_YAML, NEW, OLD, STORED, spellings
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from advisory_radar.catalogue import NOTIFIER_SPECS
@@ -23,7 +24,6 @@ from advisory_radar.secrets_store import DESTINATION_KEYS, read_records
 from advisory_radar.settings import save_settings
 from advisory_radar.web import FORM_BODY_LIMIT, create_app
 from test_config_forms import NEW_FIELDS, NOW, Page, block, confirm, notifier_rows
-from test_secrets_store import EMPTY_YAML, NEW, OLD, STORED, spellings
 
 LOG = logging.getLogger("advisory_radar")
 SECURE, PLAIN = "https://radar.example.com", "http://radar.example.com"

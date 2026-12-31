@@ -106,12 +106,64 @@ def _adobe_turn(
 
 #: Top-level state maps owned per source id by ``source.commit(state)`` (feed validators and poll cursors).
 _SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf")
+#: How the health error of a source stopped by a window gap starts. Releases before the ``window_gaps`` key recorded
+#: a gap only there, so ``in_window_gap`` still reads it.
+GAP_ERROR_PREFIX = "window gap:"
+
+
+def in_window_gap(state: Mapping, source_id: str) -> bool:
+    """Whether the source has a window gap that is neither accepted nor ended by a window that could be adopted.
+
+    ``window_gaps`` holds it apart from the health error, which any later outcome (an outage, a budget cut) replaces.
+    """
+    windows = state.get("windows")
+    if not isinstance(windows, dict) or source_id not in windows:
+        return False
+    gaps = state.get("window_gaps")
+    if isinstance(gaps, dict) and source_id in gaps:
+        return True
+    health = state.get("source_health")
+    record = health.get(source_id) if isinstance(health, dict) else None
+    return isinstance(record, dict) and str(record.get("error", "")).startswith(GAP_ERROR_PREFIX)
+
+
+def _open_gaps(state: dict) -> dict:
+    """The attached ``window_gaps`` map (source id -> epoch the gap was recorded); a damaged one is replaced."""
+    gaps = state.get("window_gaps")
+    if not isinstance(gaps, dict):
+        gaps = state["window_gaps"] = {}
+    return gaps
+
+
+def accept_gap(store: Store, source_id: str, now: int) -> bool:
+    """The operator accepts what one source's window gap lost; False, with nothing written, when it has no gap.
+
+    The stored window is dropped, so the next pass adopts the current one and classifies it as usual. The feed
+    record goes with it: a ``304`` against its validators would hide that window. Health stays, so what was
+    published since the last successful read is still news. The caller holds the store's lock.
+    """
+    state = store.load()
+    if state is None or not in_window_gap(state, source_id):
+        return False
+    state["windows"].pop(source_id)
+    _open_gaps(state).pop(source_id, None)
+    feeds_state = state.get("feeds")
+    if isinstance(feeds_state, dict):
+        feeds_state.pop(source_id, None)
+    state.setdefault("accepted_gaps", {})[source_id] = now
+    health = state.get("source_health")
+    record = health.get(source_id) if isinstance(health, dict) else None
+    if isinstance(record, dict) and str(record.get("error", "")).startswith(GAP_ERROR_PREFIX):
+        record["error"] = "the window gap was accepted; the next pass reads the source"  # still red until it does
+    store.save(state)
+    LOG.info("source %s: window gap accepted; the next pass adopts the current window", log_safe(source_id))
+    return True
 
 
 def _drop_removed_sources(
     state: dict, declared_ids: Collection[str], enabled_ids: Collection[str], *, complete: bool
 ) -> None:
-    """Discard a removed source's unclassified work, validators, cursors and health record.
+    """Discard a removed source's unclassified work, validators, cursors, window and health record.
 
     The first three have to go together. Dropping the carry while keeping the validators lets a re-added source
     with an unchanged feed answer ``304`` on its next read, so the candidates just discarded could not be
@@ -136,7 +188,7 @@ def _drop_removed_sources(
     else:
         for stale in [source_id for source_id in carried if source_id not in declared_ids]:
             carried.pop(stale, None)
-        for stored in (state.get(key) for key in _SOURCE_COMMIT_KEYS):
+        for stored in (state.get(key) for key in (*_SOURCE_COMMIT_KEYS, "windows", "window_gaps", "accepted_gaps")):
             if isinstance(stored, dict):
                 for stale in [source_id for source_id in stored if source_id not in declared_ids]:
                     stored.pop(stale, None)
@@ -344,9 +396,13 @@ def _run_pass(
     # reaches disk, so the first window was lost and the 24h cache was never persisted.
     windows = _source_windows(state)
     stored_windows = dict(windows)  # what the previous pass observed, for the gap check
+    # Before anything below can replace the health error, which is all an earlier release recorded of a gap.
+    window_gaps = _open_gaps(state)
+    for source_id in windows:
+        if in_window_gap(state, source_id):
+            window_gaps.setdefault(source_id, now)
     cache = state.setdefault("cache", {})
     live_guids: set[str] = set()
-    gap = False
     source_ok = True
     # One request at the head of the refresh stage: left alone, one that trickles in would take the whole stage on
     # every pass and leave nothing for the re-scores and the drain behind it. It gets a share of what the stage has
@@ -440,24 +496,36 @@ def _run_pass(
         # there is undetectable; see docs/configuration.md#gap-detection.
         # An empty previous window proves nothing: the source had no entries, so "no overlap" is expected and a
         # gap there would reject every later full window forever.
-        if window.truncated and previous and not set(previous) & {item.guid for item in window.items}:
+        # A source already in a gap needs an overlap whatever its page size: a short window would otherwise end the gap
+        # and nobody would learn that the entries of the refused ones may be lost.
+        if (
+            (window.truncated or source.id in window_gaps)
+            and previous
+            and not set(previous) & {item.guid for item in window.items}
+        ):
+            reason = "the window is full and" if window.truncated else "a later window also"
             LOG.error(
-                "source %s: window gap: the window is full (%d entries) and shares none with the previous "
-                "pass; items may have been missed. Keeping the last trusted window and deferring this source",
+                "source %s: window gap: %s shares no entry with the last trusted one (%d entries read); items may have "
+                "been missed. Keeping the last trusted window and deferring this source. "
+                "To accept the loss, use Accept gap on /sources or run: advisory-radar accept-gap -- %s",
                 source.id,
+                reason,
                 len(window.items),
+                source.id,
             )
             # Fail closed: do not adopt a window we cannot trust. The next pass compares against the same
             # trusted window, so a genuinely recovered export clears the gap and a damaged one keeps failing.
-            gap = True
+            window_gaps.setdefault(source.id, now)
+            _discard_pending(source)
             _record_health(
                 state,
                 source.id,
                 now,
                 ok=False,
                 error=(
-                    "window gap: the window is full and shares no entry with the previous pass; "
-                    "the source is deferred until it answers a complete window"
+                    f"{GAP_ERROR_PREFIX} {reason} shares no entry with the previous pass; the source "
+                    "is deferred until it shares one again. To accept the loss, use Accept gap on /sources or run: "
+                    f"advisory-radar accept-gap -- {source.id}"
                 ),
             )
             continue
@@ -576,6 +644,7 @@ def _run_pass(
         new_window = [item.guid for item in window.items] if window is not None else None
         if window is not None:
             windows[source.id] = new_window
+            window_gaps.pop(source.id, None)  # adopted, so there is a trusted window again
             # Health follows the same rule as the validators: recorded only once this window's candidates are
             # durable, so a crash between fetch and classification cannot report a source healthy for work it
             # never queued.
@@ -689,8 +758,10 @@ def _run_pass(
         cut_short += 1
     _set_deferred(state, deferred_ids)
 
+    # Also a gap that an earlier pass found: the source is broken until it ends, even when this pass did not read it.
+    gap = any(source.id in window_gaps for source in sources)
     if dry_run:
-        for entry in state["pending"][: core.DELIVERY_CAP]:
+        for entry in core.delivery_window(state, now, cfg.quiet_hours):
             print(f"[dry-run] tag={entry['tag']}\n{entry['title']}\n{entry['body']}")
         LOG.info("dry run: nothing sent, no state written")
         return 0 if source_ok and adobe_ok and not gap else 1
@@ -698,6 +769,11 @@ def _run_pass(
     if watching is not None:
         applicability.record_facts(state, intel.affected, now)
     if state["pending"] and notifiers:
+        for entry in state["pending"]:
+            if not (entry.get("queued_at") or entry.get("first_attempt_at")):
+                # From a release without ``queued_at``. The ``matrix`` notifier derives its transaction id from the
+                # clock, so a retry after a crash needs the clock of the first try.
+                entry["queued_at"] = now
         store.save(state)  # pending is durable before the first POST
     queued, parked_before = len(state["pending"]), len(state["parked"])
     if not notifiers and state["pending"]:
@@ -740,6 +816,11 @@ def _run_pass(
             core._audit_ids(state["parked"][-1]),
         )
     code = 0 if delivered and not state["parked"] and not gap and adobe_ok and source_ok else 1
+    # Kept across passes until NVD answers the key again: most passes ask NVD nothing.
+    if not cfg.nvd_api_key or intel.nvd_key_rejected is False:
+        state.pop("nvd_key_rejected", None)
+    elif intel.nvd_key_rejected:
+        state["nvd_key_rejected"] = True
     runs = state.setdefault("runs", [])
     record = {
         # ``at`` is the pass start, which is what the record has always held; ``finished_at`` is what

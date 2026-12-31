@@ -46,7 +46,7 @@ import urllib.parse
 import uuid
 from collections.abc import Callable
 
-from . import messages
+from . import delivery, messages
 from .http import Http, log_safe, parse_json
 
 #: The application logger: ``pipeline.attach_redaction`` installs the secret filter on it, and a logger
@@ -78,8 +78,8 @@ def _signature(secret: str, timestamp: str, body: bytes) -> str:
 
 
 #: One token of the Markdown ``core.render`` writes: an escaped URL scheme, a lone backslash left where a digest
-#: line was cut, an escaped character, our own ``<https://…>`` autolink, or a bold marker.
-_MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<(https://[^<>\s\\]*)>|\*\*")
+#: line was cut, an escaped character, our own ``<https://…>`` autolink, whole or cut, or a bold marker.
+_MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<((?i:https)://[^<>\s\\]*)(>?)|\*\*")
 
 
 def to_plain(text: str) -> str:
@@ -87,12 +87,15 @@ def to_plain(text: str) -> str:
 
     One left-to-right pass, so an escaped character is never read again as markup. A feed-supplied scheme gets a
     zero-width space, so a client that links bare URLs does not make a vendor's URL live; our own autolink becomes
-    a normal URL. The ``> `` quote prefix and the zero-width space after ``@`` stay.
+    a normal URL. It is left out when ``_safe_click_url`` refuses the address, such as an IP address or an internal
+    name, and when ``core.render`` cut it. The ``> `` quote prefix and the zero-width space after ``@`` stay.
     """
 
     def plain(match: re.Match) -> str:
         if match[0] == "\\://":
             return ":\u200b//"
+        if match[2] and (not match[3] or _safe_click_url(match[2]) is None):
+            return "…"
         return match[1] or match[2] or ""
 
     return _MARKUP.sub(plain, text)
@@ -225,6 +228,12 @@ _NON_PUBLIC_NAMES = frozenset({"localhost", "local", "internal", "home.arpa"})
 _NON_PUBLIC_SUFFIXES = tuple(f".{name}" for name in _NON_PUBLIC_NAMES)
 
 
+def non_public_name(host: str) -> bool:
+    """Whether ``host`` is a name that cannot be on the public internet: a single label or a special-use suffix."""
+    name = host.rstrip(".").lower()
+    return "." not in name or name.endswith(_NON_PUBLIC_SUFFIXES) or name in _NON_PUBLIC_NAMES
+
+
 def _safe_click_url(link: object) -> str | None:
     """Return ``link`` only when it is safe to send to ntfy as a ``click`` URL.
 
@@ -241,9 +250,7 @@ def _safe_click_url(link: object) -> str | None:
         return None
     host = core._host(link)
     normalized = host.rstrip(".")
-    if not normalized or normalized in _NON_PUBLIC_NAMES or "." not in normalized:
-        return None
-    if normalized.endswith(_NON_PUBLIC_SUFFIXES):
+    if non_public_name(normalized):
         return None
     if host in core.HIDDEN_SOURCE_HOSTS or normalized in core.HIDDEN_SOURCE_HOSTS:
         return None
@@ -262,29 +269,30 @@ def _safe_click_url(link: object) -> str | None:
 #: ntfy's documented message limit is in bytes; the character limit is the older, narrower cap.
 _NTFY_MESSAGE_CHARS = 3500
 _NTFY_MESSAGE_BYTES = 4096
+_LIVE_URL = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
-def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS) -> str:
-    """``text`` within ``chars`` and ntfy's byte cap, never splitting a character and keeping the link it printed.
+def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS, size: int = _NTFY_MESSAGE_BYTES) -> str:
+    """``text`` within ``chars`` characters and ``size`` bytes, keeping the link it printed.
 
-    The ``matrix`` notifier cuts with it too.
-
-    Pushover passes 1024 characters, which UTF-8 can never carry past the byte cap.
+    The cut never splits a character or a URL: a URL that does not fit is left out whole.
     """
 
-    def cut(count: int, size: int) -> str:
-        return text[:count].encode()[:size].decode(errors="ignore")
+    def cut(count: int, room: int) -> str:
+        kept = text[:count].encode()[:room].decode(errors="ignore")
+        for url in _LIVE_URL.finditer(text):
+            if url.start() < len(kept) <= url.end():  # also a whole one: the ellipsis behind it would join it
+                return text[: url.start()]
+        return kept
 
-    if cut(chars, _NTFY_MESSAGE_BYTES) == text:
+    if len(text) <= chars and len(text.encode()) <= size:
         return text
-    kept = cut(chars - 1, _NTFY_MESSAGE_BYTES - 3) + "…"
+    head = cut(chars - 1, size - 3)
     url = link.replace("@", "%40") if isinstance(link, str) else ""  # the spelling ``core._autolink`` prints
     tail = f"…\n{url}"
-    whole = url in kept and not kept.endswith(f"{url}…")  # an ellipsis right behind it would join the link
-    if not url or url not in text or whole or len(tail.encode()) > chars:
-        return kept
-    head = cut(chars - len(tail), _NTFY_MESSAGE_BYTES - len(tail.encode()))
-    return head[: text.index(url)] + tail  # no half a URL before the whole one
+    if not url or url not in text or url in head or len(tail) > chars or len(tail.encode()) > size:
+        return head + "…"
+    return cut(chars - len(tail), size - len(tail.encode())) + tail
 
 
 def _non_blank_optional(value: str | None, name: str, notifier_id: str) -> str | None:
@@ -424,9 +432,10 @@ class SlackWebhookNotifier:
             return {"type": "plain_text", "text": text[:limit], "emoji": False}
 
         title = to_plain(entry["title"])
+        body = to_plain(entry["body"]).strip() or title
         blocks = [
             {"type": "header", "text": plain(title, 150)},
-            {"type": "section", "text": plain(to_plain(entry["body"]).strip() or title, 3000)},
+            {"type": "section", "text": plain(_fit_message(body, entry.get("link"), 3000, 12000), 3000)},
         ]
         if (link := _safe_click_url(entry.get("link"))) is not None:
             # The guard already refuses ``<``, ``>`` and ``|``, so the URL cannot end the link early.
@@ -445,13 +454,12 @@ _MATRIX_MESSAGE_CHARS = 4000
 def _matrix_txn_id(entry: dict) -> str:
     """The transaction id of one message: the same on every retry, so a lost answer does not post it twice.
 
-    Only what delivery never rewrites goes in, not the attempt bookkeeping. The queue time separates equal texts
-    queued at different times. A message with no queue clock, such as a test send, is never the same message
-    twice, so it gets a random part instead.
+    A message with no queue time, such as a test send, is never the same message twice, so its id is random.
     """
-    stamp = entry.get("queued_at") or entry.get("first_attempt_at") or uuid.uuid4().hex
-    identity = [stamp, entry.get("kind"), entry.get("ids"), entry["title"], entry["body"]]
-    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    covers = entry.get("covers") or [delivery.identity(entry)]
+    if not covers[0][0]:
+        return uuid.uuid4().hex
+    return hashlib.sha256(json.dumps(covers).encode()).hexdigest()
 
 
 class MatrixNotifier:

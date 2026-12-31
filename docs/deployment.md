@@ -893,7 +893,8 @@ Two upstreams reward configuration rather than credentials:
 - **NVD key.** `nvd_api_key: ${NVD_API_KEY}` in the config raises NVD's anonymous limit from 5 requests per
   30 s to 50 (free, requested at <https://nvd.nist.gov/developers/request-an-api-key>). The per-pass budget
   (`MAX_NVD_CALLS`) is unchanged, so a key buys **time, not breadth**: the same lookups wait 0.6 s
-  each instead of 6 s, so a pass finishes sooner.
+  each instead of 6 s, so a pass finishes sooner. What a rejected key does is in
+  [Capped CVEs](configuration.md#capped-cves).
 - **Conditional GET.** An `rss` source keeps the publisher's `ETag`/`Last-Modified` in the state, so an
   unchanged feed answers `304` and costs one round trip instead of the whole document. A URL that answers an
   HTML page is followed once through the page's feed autodiscovery link; no validator is stored for that
