@@ -159,7 +159,8 @@ warnings. It is not a prediction: in a sample of the CVEs that the KEV catalogue
 from the score alone. The others are sent as a warning, or recorded, and are raised to critical
 when their exploitation is confirmed.
 
-**The old rule.** `level_rule: cvss` restores the levels and texts of earlier releases: critical is a CVSS at or above
+**The old rule.** `level_rule: cvss` restores the levels of earlier releases, not their wording
+([what a message says](#what-a-message-says) does not depend on the rule): critical is a CVSS at or above
 `critical_cvss` with a remote, unauthenticated, no-interaction vector or with a high EPSS, and only a CVSS below
 `suppress_below_cvss` is suppressed.
 
@@ -223,9 +224,7 @@ you care about more than the rest can be watched more strictly without editing t
 source with no block follows the global numbers, and a disabled source's block is not
 resolved until the source is enabled.
 
-Under `level_rule: cvss` a message's note names the bar that decided it (`CVSS >= 7.5, remote attack, ...`), so the
-text cannot claim a threshold the configuration no longer has. Changing a threshold is a
-change of rules, not of the world, so it does not send the backlog out: each watched CVE
+Changing a threshold is a change of rules, not of the world, so it does not send the backlog out: each watched CVE
 records the numbers it was judged under — its source's block when it has one — and the first
 evaluation after a change records the new verdict without telling anyone. A change to a
 source's block re-baselines only the CVEs that source queued, and a change to the global block
@@ -250,8 +249,8 @@ entry. Neither lowers what the numbers in force make of the CVE.
 
 `/thresholds`, linked from `/config`, previews one advisory: give it a CVSS, its vector (under
 `level_rule: takeover`), an EPSS, its KEV and SSVC state, an inventory verdict (`applies`,
-`not_affected`, `unknown`), a source, a product and the advisory's identifiers, and it shows the level, the reason, the exact metrics
-line and note the message would carry, and which route and notifiers would receive it. It
+`not_affected`, `unknown`), a source, a product and the advisory's identifiers, and it shows the level, the reason, the values
+it was judged on, and which route and notifiers would receive it. It
 judges the advisory with the previewed source's own block when it has one, says which numbers
 it used, and reads the live configuration without writing anything, so the link can be shared.
 Under `takeover` it judges that one vector and assumes that no other provider gave one, and that
@@ -475,22 +474,63 @@ and comparing `"sha256=" + digest` with the header using `hmac.compare_digest`; 
 would leak timing information. With no secret, no signature headers are sent and the request is
 byte-for-byte the one earlier versions sent.
 
+## What a message says
+
+A message about an advisory has at most five lines and 400 characters, title included. A synthetic example:
+
+```
+CRITICAL: nginx - remote code execution, no login needed
+CVE-2099-10002 (+3 more) - CVSS 9.8 - not in CISA KEV
+Affected: before 1.31.2. Fixed version: see the link
+<https://vendor.example.com/advisory/10002>
+```
+
+1. The first word is the level, or `EXPLOITED` when CISA KEV or CISA SSVC confirms exploitation. A later escalation
+   starts with `NOW`. Then come the product (or the advisory's heading, cut to fit) and what the vulnerability allows.
+   A routing `tag` is still `critical` or `warning`.
+2. The CVE that decided the level, how many more the advisory names, its CVSS when one was measured, and its
+   exploitation status. A CVE that only a GitHub advisory rates gets a score that stands for the rating, marked
+   `(approximate)`. `not in CISA KEV` is a fact about the KEV catalogue. It does not say that there are
+   no attacks: the vendor may know of some before CISA does, and the link says more. When the catalogue could not be
+   read, or the advisory has no CVE id, the status is `unknown`. A high EPSS is
+   a forecast and is never written as exploitation.
+3. The affected versions from the CVE.org record of that CVE, and the fixed version. The fixed version comes from a PHP
+   or Node.js release page, or from a record that states one affected range with an end. Otherwise it is `unknown`.
+   `see the link` replaces it when the CVEs of the advisory have different fixes, and for a Debian advisory, because
+   Debian ships a fix under its own version. Another distribution can do so too: the link decides. A `…` says that more
+   versions are affected than the line names.
+4. In an escalation, what you were told before, and the day.
+5. The link. It is never cut. The other lines are shortened first, then the versions are left out. The limit of 400
+   holds for links of up to 150 characters. A link that is not a public `https` address is left out.
+
+`remote code execution` and `login bypass` are written only when a CWE id of the CVE, or the name of its row in the KEV
+catalogue, says so. A CWE id counts only with a network vector, and the name alone only when no provider gave a vector.
+When providers disagree, the vector with a high impact and the fewest obstacles counts, as in the
+[level rule](#level-rule). The advisory page lists all of them. The text of a feed is not used, because it can be about
+another vulnerability. Without such evidence a critical takeover is a `remote takeover risk`, and one that is critical only
+because CISA rates it automatable with total impact, without a network vector, is `total impact (CISA)`.
+
+An Adobe Commerce bulletin keeps the same limits. It names the bulletin, whether it is exploited, the highest CVSS,
+whether a login is needed, the fixed versions, and the link. When the page has no such versions but mentions a hotfix,
+the message says `see the link`. A critical one also asks whether customers must be told.
+When both KEV and Adobe's page were read and neither reports exploitation, it says `not in CISA KEV` too.
+
+Everything else, such as all identifiers, the EPSS value, the vectors and the source, is on the advisory page
+(`/advisories/<id>`). A message that an earlier release queued is delivered as it was written.
+
 ## Message language
 
-`language` sets the language of the words the service writes into a notification: the level word
-of the title, the labels and notes of the body, the action line, escalation and digest messages,
-the Adobe Commerce bulletin messages and the `test-notify` message. The values are `en` (the
+`language` sets the language of the words the service writes into a notification: the advisory messages, the
+escalations, the digests, the Adobe Commerce bulletin messages and the `test-notify` message. The values are `en` (the
 default) and `pl`, in lowercase. Any other value is refused when the configuration loads.
 
 ```yaml
 language: pl                 # en (the default) or pl
 ```
 
-English is the wording the service has always used, so a configuration without the key sends
-exactly the messages earlier versions sent. Only text the service writes is translated. The
-heading and excerpt of an advisory come from its feed and stay as the publisher wrote them, apart
-from four things the service writes itself: the short excerpt for a PHP or Node.js release it
-read from the release page, the summary of a changed changedetection.io watch
+Only text the service writes is translated. The
+heading and text of an advisory come from its feed and stay as the publisher wrote them, apart
+from three things the service writes itself: the summary of a changed changedetection.io watch
 (`Page changed (last_changed=...)`), the words of a native changedetection.io webhook payload
 that names neither a watch title nor a URL (the title `change`) or that carries no diff (the
 summary `page changed`), and the sentence that opens the summary of a CSAF item (`Vendor
@@ -1078,7 +1118,8 @@ The window ends the daily re-scores, not the reading of the KEV catalogue. Every
 the CVEs this installation has on record, however old, and costs no request for it. A CVE that was added to KEV on or
 after the day (UTC) it was first seen here gets one critical escalation. That holds whether its first message was a
 warning, was already critical for another reason such as its vector, or was never sent (recorded as backlog or
-suppressed). The message quotes the first one when the state still has it.
+suppressed). The message has the title and the link of the first one when the state still has them, and says what
+you were told.
 
 - To hear about an addition whose CVE is not on record, add a [`kev` source](sources.md#cisa-kev-catalogue).
 - An entry outside the watchlist's scope, a CVE that was already listed when its first message was written, and an

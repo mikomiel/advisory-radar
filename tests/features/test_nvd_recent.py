@@ -134,7 +134,7 @@ def test_a_new_cve_of_a_watched_product_is_one_message(tmp_path):
         clock.advance(2 * HOUR)
     [post] = net.posts
     assert post["ids"] == [cve(1001)]
-    assert "Acme Widget: A flaw" in post["title"] and len(post["title"]) <= 200
+    assert ": widget - " in post["title"] and len(post["title"]) <= 200
     assert f"<https://nvd.nist.gov/vuln/detail/{cve(1001)}>" in post["body"]
     assert "[here](" not in post["body"] and "@everyone" not in post["body"] and "x" * 500 not in post["body"]
     [event] = stored(tmp_path)["deliveries"].values()
@@ -183,7 +183,7 @@ def test_each_affected_product_is_judged_on_its_own(tmp_path):
     ]
     assert run(cfg, net, clock) == 0
     assert net.sent() == [[cve(1001)]]
-    assert "Acme Widget:" in net.posts[0]["title"], "the title names the product that matched"
+    assert ": widget - " in net.posts[0]["title"], "the title names the product that matched"
 
 
 def test_a_name_does_not_span_two_affected_products_and_survives_a_carry():

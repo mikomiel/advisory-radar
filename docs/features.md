@@ -14,6 +14,8 @@ turns critical, and never re-sends what you already received.
   (optionally signed), SMTP, and `log` (writes each message to the application log and delivers
   nothing, for a shadow run); digests per routing group and local quiet hours for non-critical
   messages
+- [Short messages](configuration.md#what-a-message-says) of at most five lines: the product, what the vulnerability
+  allows, whether it is exploited, the versions and the link. The full evidence is on the advisory page
 - A [level rule](configuration.md#level-rule) that keeps critical for a remote takeover risk or known exploitation, and
   records what can only stop a service, or has a low impact, without a message; `level_rule: cvss` decides by the score
 - Severity decision per CVE with a 14-day re-evaluation window and one escalation per level. A new CVE

@@ -183,170 +183,64 @@ def webhook_pass(tmp_path: Path, language: str, entries: list[dict]) -> Notifier
     return notifier
 
 
-CRITICAL_PL = lines(
-    "- **Ważność:** CVSS 9.8 · EPSS 0.50 (p99) · SSVC brak",
-    "- **Identyfikatory:** CVE-2026-4242",
-    "- **Opublikowano:** 2026-10-21",
-    "- **Uwaga:** CVSS ≥ 9.0, atak zdalny bez logowania i bez udziału użytkownika (wektor CVSS).",
-    "",
-    "> Fixes CVE-2026-4242.",
-    "",
-    "**Działanie:** sprawdź, czy wdrożono podatną wersję.",
-    "",
-    "- **Biuletyn:** <https://vendor.example.com/a1>",
-    "- **Źródło:** T — <https://feeds.example.com/>",
-)
-CRITICAL_EN = lines(
-    "- **Severity:** CVSS 9.8 · EPSS 0.50 (p99) · SSVC none",
-    "- **IDs:** CVE-2026-4242",
-    "- **Published:** 2026-10-21",
-    "- **Note:** CVSS >= 9.0, remote attack, no privileges, no user interaction (CVSS vector).",
-    "",
-    "> Fixes CVE-2026-4242.",
-    "",
-    "**Action:** check whether the vulnerable version is deployed.",
-    "",
-    "- **Advisory:** <https://vendor.example.com/a1>",
-    "- **Source:** T — <https://feeds.example.com/>",
-)
-WARNING_PL = lines(
-    "- **Ważność:** CVSS 6.0 · EPSS 0.01 (p30) · SSVC brak",
-    "- **Identyfikatory:** CVE-2026-4242",
-    "- **Opublikowano:** 2026-10-21",
-    "",
-    "> Fixes CVE-2026-4242.",
-    "",
-    "**Działanie:** sprawdź, czy wdrożono podatną wersję.",
-    "",
-    "- **Biuletyn:** <https://vendor.example.com/a1>",
-    "- **Źródło:** T — <https://feeds.example.com/>",
-)
+ADVISORY = "<https://vendor.example.com/a1>"
+NO_VERSIONS_EN = "Affected: unknown. Fixed version: unknown  "
+NO_VERSIONS_PL = "Podatne: brak danych. Poprawka: brak danych  "
+CRITICAL_TITLE_EN = "CRITICAL: Vendor advisory CVE-2026-4242 - remote takeover risk, no login needed"
+CRITICAL_TITLE_PL = "KRYTYCZNE: Vendor advisory CVE-2026-4242 - ryzyko zdalnego przejęcia, bez logowania"
+FORECAST_TITLE_PL = "KRYTYCZNE: Vendor advisory CVE-2026-4242 - wysoka prognoza ataków (EPSS), bez logowania"
+WARNING_TITLE_PL = "OSTRZEŻENIE: Vendor advisory CVE-2026-4242 - brak czytelnego wektora CVSS"
+CRITICAL_EN = lines("CVE-2026-4242 - CVSS 9.8 - not in CISA KEV  ", NO_VERSIONS_EN, ADVISORY)
+CRITICAL_PL = lines("CVE-2026-4242 - CVSS 9.8 - brak w CISA KEV  ", NO_VERSIONS_PL, ADVISORY)
+WARNING_PL = lines("CVE-2026-4242 - CVSS 6.0 - brak w CISA KEV  ", NO_VERSIONS_PL, ADVISORY)
 ESCALATION_PL = lines(
-    "- **Ważność:** CVSS 6.0 · EPSS 0.01 (p30) · SSVC brak · KEV",
-    "- **Identyfikatory:** CVE-2026-4242",
-    "- **Uwaga:** Zmiana: CVE trafiło do katalogu CISA KEV (wykorzystywane w praktyce).",
-    "",
-    "> Wcześniej wysłane jako ostrzeżenie \\(2026-10-21\\): Vendor advisory CVE-2026-4242",
-    "",
-    "**Działanie:** jeśli wersja z biuletynu jest już wdrożona, nic do zrobienia; jeśli nie, załataj priorytetowo.",
-    "",
-    "- **Biuletyn:** <https://vendor.example.com/a1>",
+    "CVE-2026-4242 - CVSS 6.0 - wykorzystywane (CISA KEV)  ",
+    NO_VERSIONS_PL,
+    "Wcześniej wysłane jako ostrzeżenie (2026-10-21)  ",
+    ADVISORY,
 )
-ADOBE_DECISION_PL = "**Do decyzji: sprawdź, czy trzeba powiadomić użytkowników (łatanie może leżeć po ich stronie)**"
 ADOBE_NEW_PL = lines(
-    "- **Biuletyn Adobe:** APSB26-02",
-    "- **Priorytet Adobe:** 1",
-    "- **Najwyższy CVSS:** 9.8",
-    "- **Uwierzytelnienie wymagane:** nie",
-    "- **Wykorzystywana:** nie",
-    "- **Wersje dotknięte:** Adobe Commerce → 2.4.7, 2.4.6-p5",
-    "- **Wersje naprawione:** Adobe Commerce → 2.4.7-p1, 2.4.6-p6",
-    "- **Hotfix:** Apply the hotfix.",
-    "",
-    ADOBE_DECISION_PL,
-    "",
-    f"- **Biuletyn:** <{ADOBE_PAGE}apsb26-02.html>",
+    "Brak w CISA KEV - maks. CVSS: 9.8 - wymaga konta: nie  ",
+    "Poprawka: Adobe Commerce 2.4.7-p1, 2.4.6-p6  ",
+    "Do decyzji: czy powiadomić klientów?  ",
+    f"<{ADOBE_PAGE}apsb26-02.html>",
 )
 ADOBE_KEV_PL = lines(
-    "- **Biuletyn Adobe:** APSB26-01",
-    "- **Priorytet Adobe:** 1",
-    "- **Wykorzystywana:** tak (CISA KEV)",
-    "- **CVE w KEV:** CVE-2026-1001",
-    "",
-    ADOBE_DECISION_PL,
-    "",
-    f"- **Biuletyn:** <{ADOBE_PAGE}apsb26-01.html>",
+    "CVE-2026-1001 - ataki: tak (CISA KEV) - maks. CVSS: brak danych - wymaga konta: brak danych  ",
+    "Poprawka: patrz link  ",
+    "Do decyzji: czy powiadomić klientów?  ",
+    f"<{ADOBE_PAGE}apsb26-01.html>",
 )
-# The words a source writes itself. The excerpt is escaped like every excerpt, so ``_`` and the brackets carry a
-# backslash. None of these items names a CVE, so each is a warning of unknown severity.
-PAGE_CHANGE_EN = lines(
-    "- **Severity:** unknown (no CVE id and no OSV score)",
-    "- **Published:** 2026-10-21",
-    "",
-    f"> Page changed \\(last\\_changed={CHANGED}\\).",
-    "",
-    "**Action:** check whether the vulnerable version is deployed.",
-    "",
-    f"- **Advisory:** <{SHOP}>",
-    f"- **Source:** Shop item — <{SHOP}>",
-)
-PAGE_CHANGE_PL = lines(
-    "- **Ważność:** nieznana (brak identyfikatora CVE i brak oceny w OSV)",
-    "- **Opublikowano:** 2026-10-21",
-    "",
-    f"> Strona uległa zmianie \\(last\\_changed={CHANGED}\\).",
-    "",
-    "**Działanie:** sprawdź, czy wdrożono podatną wersję.",
-    "",
-    f"- **Biuletyn:** <{SHOP}>",
-    f"- **Źródło:** Shop item — <{SHOP}>",
-)
+# The words a source writes itself, escaped like all feed text. None of these items names a CVE, so each is a warning
+# of unknown severity and shows those words.
+UNSCORED_EN = " - not scored yet, details may change"
+UNSCORED_PL = " - jeszcze bez oceny, szczegóły mogą się zmienić"
+UNKNOWN_EN = ("Exploitation status unknown  ", NO_VERSIONS_EN)
+UNKNOWN_PL = ("Nie wiadomo, czy są ataki  ", NO_VERSIONS_PL)
+PAGE_CHANGE_EN = lines(*UNKNOWN_EN, f"Page changed \\(last\\_changed={CHANGED}\\).  ", f"<{SHOP}>")
+PAGE_CHANGE_PL = lines(*UNKNOWN_PL, f"Strona uległa zmianie \\(last\\_changed={CHANGED}\\).  ", f"<{SHOP}>")
 #: A native webhook payload with a title and a URL but no diff.
-NO_DIFF_EN = lines(
-    "- **Severity:** unknown (no CVE id and no OSV score)",
-    "",
-    "> page changed",
-    "",
-    "**Action:** check whether the vulnerable version is deployed.",
-    "",
-    f"- **Advisory:** <{SHOP}>",
-    f"- **Source:** changedetection.io — <{SHOP}>",
-)
-NO_DIFF_PL = lines(
-    "- **Ważność:** nieznana (brak identyfikatora CVE i brak oceny w OSV)",
-    "",
-    "> strona uległa zmianie",
-    "",
-    "**Działanie:** sprawdź, czy wdrożono podatną wersję.",
-    "",
-    f"- **Biuletyn:** <{SHOP}>",
-    f"- **Źródło:** changedetection.io — <{SHOP}>",
-)
+NO_DIFF_EN = lines(*UNKNOWN_EN, "page changed  ", f"<{SHOP}>")
+NO_DIFF_PL = lines(*UNKNOWN_PL, "strona uległa zmianie  ", f"<{SHOP}>")
 #: A native webhook payload with no diff, no title and no URL.
-NO_TITLE_EN = lines(
-    "- **Severity:** unknown (no CVE id and no OSV score)",
-    "",
-    "> page changed",
-    "",
-    "**Action:** check whether the vulnerable version is deployed.",
-    "",
-    "- **Source:** changedetection.io",
-)
-NO_TITLE_PL = lines(
-    "- **Ważność:** nieznana (brak identyfikatora CVE i brak oceny w OSV)",
-    "",
-    "> strona uległa zmianie",
-    "",
-    "**Działanie:** sprawdź, czy wdrożono podatną wersję.",
-    "",
-    "- **Źródło:** changedetection.io",
-)
+NO_TITLE_EN = lines(*UNKNOWN_EN, "page changed")
+NO_TITLE_PL = lines(*UNKNOWN_PL, "strona uległa zmianie")
 #: The escalation of an advisory that was measured LOW, so it was recorded and never sent.
 FROM_SUPPRESSED_EN = lines(
-    "- **Severity:** CVSS 3.0 · EPSS 0.01 (p30) · SSVC none · KEV",
-    "- **IDs:** CVE-2026-4242",
-    "- **Note:** Change: CVE added to the CISA KEV catalog (exploited in the wild).",
-    "",
-    "> Previously recorded and not sent \\(2026-10-21\\): Vendor advisory CVE-2026-4242",
-    "",
-    "**Action:** if the advisory version is already deployed, nothing to do; otherwise patch promptly.",
-    "",
-    "- **Advisory:** <https://vendor.example.com/a1>",
+    "CVE-2026-4242 - CVSS 3.0 - exploited (CISA KEV)  ",
+    NO_VERSIONS_EN,
+    "Previously recorded and not sent (2026-10-21)  ",
+    ADVISORY,
 )
 FROM_SUPPRESSED_PL = lines(
-    "- **Ważność:** CVSS 3.0 · EPSS 0.01 (p30) · SSVC brak · KEV",
-    "- **Identyfikatory:** CVE-2026-4242",
-    "- **Uwaga:** Zmiana: CVE trafiło do katalogu CISA KEV (wykorzystywane w praktyce).",
-    "",
-    "> Wcześniej zapisane i niewysłane \\(2026-10-21\\): Vendor advisory CVE-2026-4242",
-    "",
-    "**Działanie:** jeśli wersja z biuletynu jest już wdrożona, nic do zrobienia; jeśli nie, załataj priorytetowo.",
-    "",
-    "- **Biuletyn:** <https://vendor.example.com/a1>",
+    "CVE-2026-4242 - CVSS 3.0 - wykorzystywane (CISA KEV)  ",
+    NO_VERSIONS_PL,
+    "Wcześniej zapisane i niewysłane (2026-10-21)  ",
+    ADVISORY,
 )
 PAGE_CHANGE = [
-    ("en", "WARNING: Shop item — changedetection.io", PAGE_CHANGE_EN),
-    ("pl", "OSTRZEŻENIE: Shop item — changedetection.io", PAGE_CHANGE_PL),
+    ("en", f"WARNING: Shop item — changedetection.io{UNSCORED_EN}", PAGE_CHANGE_EN),
+    ("pl", f"OSTRZEŻENIE: Shop item — changedetection.io{UNSCORED_PL}", PAGE_CHANGE_PL),
 ]
 
 
@@ -452,21 +346,21 @@ def test_a_yaml_language_survives_a_saved_overlay_and_a_reload(tmp_path):
         runtime.detach_redaction()
 
 
-# --- English is unchanged --------------------------------------------------------------------
+# --- English is the default --------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("extra", ["", "language: en\n"])
-def test_english_is_the_default_and_its_text_is_unchanged(tmp_path, extra):
+def test_a_message_is_english_by_default(tmp_path, extra):
     cfg = load_config(write_config(tmp_path, extra + "level_rule: cvss\n"), {})
     notifier = Notifier()
     assert run_pass(cfg, serve(feed(("a1", "CVE-2026-4242")), {"CVE-2026-4242": CRITICAL}), notifier) == 0
-    assert one_message(notifier) == ("critical", "CRITICAL: Vendor advisory CVE-2026-4242", CRITICAL_EN)
+    assert one_message(notifier) == ("critical", CRITICAL_TITLE_EN, CRITICAL_EN)
 
 
 def test_the_helpers_the_routing_preview_calls_stay_english():
     """``web`` previews a verdict through these with no language argument; the setting must never reach it."""
     assert core.metrics_line(9.8, None, None, None, False) == "CVSS 9.8 · EPSS none · SSVC none"
-    assert core.reason_note("epss", DEFAULT_THRESHOLDS) == "Likely exploitation (EPSS), unconfirmed."
+    assert core.level_detail(facts(), True, thresholds=DEFAULT_THRESHOLDS) == "not scored yet"
     assert core.LEVEL_LABEL == {"critical": "CRITICAL", "warning": "WARNING"}
 
 
@@ -477,14 +371,14 @@ def test_a_critical_advisory_in_polish(tmp_path):
     cfg = load_config(write_config(tmp_path, "language: pl\nlevel_rule: cvss\n"), {})
     notifier = Notifier()
     assert run_pass(cfg, serve(feed(("a1", "CVE-2026-4242")), {"CVE-2026-4242": CRITICAL}), notifier) == 0
-    assert one_message(notifier) == ("critical", "KRYTYCZNE: Vendor advisory CVE-2026-4242", CRITICAL_PL)
+    assert one_message(notifier) == ("critical", CRITICAL_TITLE_PL, CRITICAL_PL)
 
 
 def test_a_warning_advisory_in_polish(tmp_path):
     cfg = load_config(write_config(tmp_path, "language: pl\n"), {})
     notifier = Notifier()
     assert run_pass(cfg, serve(feed(("a1", "CVE-2026-4242")), {"CVE-2026-4242": WARNING}), notifier) == 0
-    assert one_message(notifier) == ("warning", "OSTRZEŻENIE: Vendor advisory CVE-2026-4242", WARNING_PL)
+    assert one_message(notifier) == ("warning", WARNING_TITLE_PL, WARNING_PL)
 
 
 def test_an_escalation_in_polish(tmp_path):
@@ -495,10 +389,10 @@ def test_an_escalation_in_polish(tmp_path):
     # Two days later CISA lists the CVE: the reader of the warning is told it is now critical.
     assert run_pass(cfg, serve(advisory, intel, kev=("CVE-2026-4242",)), notifier, now=NOW + 2 * DAY) == 0
     first, escalation = notifier.sent
-    assert (first["tag"], first["title"]) == ("warning", "OSTRZEŻENIE: Vendor advisory CVE-2026-4242")
+    assert (first["tag"], first["title"]) == ("warning", WARNING_TITLE_PL)
     assert (escalation["tag"], escalation["title"], escalation["body"]) == (
         "critical",
-        "KRYTYCZNE: CVE-2026-4242 teraz krytyczne",
+        "TERAZ ATAKOWANE: Vendor advisory CVE-2026-4242 - skutki jeszcze nieznane",
         ESCALATION_PL,
     )
 
@@ -512,8 +406,8 @@ def test_a_digest_in_polish(tmp_path):
         "critical",
         "KRYTYCZNE: zestawienie 2 biuletynów",
         lines(
-            "- **KRYTYCZNE: Vendor advisory CVE-2026-4242** (CVE-2026-4242)",
-            "- **OSTRZEŻENIE: Vendor advisory CVE-2026-4243** (CVE-2026-4243)",
+            f"- **{FORECAST_TITLE_PL}** (CVE-2026-4242)",
+            f"- **{WARNING_TITLE_PL.replace('4242', '4243')}** (CVE-2026-4243)",
         ),
     )
 
@@ -549,7 +443,7 @@ def test_adobe_bulletins_in_polish(tmp_path, monkeypatch):
     )
     assert (by_kind["adobe-kev"]["tag"], by_kind["adobe-kev"]["title"], by_kind["adobe-kev"]["body"]) == (
         "critical",
-        "KRYTYCZNE: Adobe Commerce APSB26-01",
+        "TERAZ ATAKOWANE: Adobe Commerce APSB26-01",
         ADOBE_KEV_PL,
     )
 
@@ -615,11 +509,9 @@ def test_the_routing_tag_stays_english_so_a_tag_route_still_matches(tmp_path):
     urgent, calm = Notifier("urgent"), Notifier("calm")
     advisories = feed(("a1", "CVE-2026-4242"), ("a2", "CVE-2026-4243"))
     assert run_pass(cfg, serve(advisories, {"CVE-2026-4242": CRITICAL, "CVE-2026-4243": WARNING}), urgent, calm) == 0
-    assert [(sent["tag"], sent["title"]) for sent in urgent.sent] == [
-        ("critical", "KRYTYCZNE: Vendor advisory CVE-2026-4242")
-    ]
+    assert [(sent["tag"], sent["title"]) for sent in urgent.sent] == [("critical", FORECAST_TITLE_PL)]
     assert [(sent["tag"], sent["title"]) for sent in calm.sent] == [
-        ("warning", "OSTRZEŻENIE: Vendor advisory CVE-2026-4243")
+        ("warning", WARNING_TITLE_PL.replace("4242", "4243"))
     ]
 
 
@@ -651,10 +543,20 @@ def test_a_carried_page_change_keeps_the_words_the_source_wrote(tmp_path, langua
 @pytest.mark.parametrize(
     ("language", "payload", "title", "body"),
     [
-        ("en", {"watch_uuid": "u1", "watch_title": "Shop", "watch_url": SHOP}, "WARNING: Shop", NO_DIFF_EN),
-        ("pl", {"watch_uuid": "u1", "watch_title": "Shop", "watch_url": SHOP}, "OSTRZEŻENIE: Shop", NO_DIFF_PL),
-        ("en", {"watch_uuid": "u2"}, "WARNING: change", NO_TITLE_EN),
-        ("pl", {"watch_uuid": "u2"}, "OSTRZEŻENIE: zmiana", NO_TITLE_PL),
+        (
+            "en",
+            {"watch_uuid": "u1", "watch_title": "Shop", "watch_url": SHOP},
+            f"WARNING: Shop{UNSCORED_EN}",
+            NO_DIFF_EN,
+        ),
+        (
+            "pl",
+            {"watch_uuid": "u1", "watch_title": "Shop", "watch_url": SHOP},
+            f"OSTRZEŻENIE: Shop{UNSCORED_PL}",
+            NO_DIFF_PL,
+        ),
+        ("en", {"watch_uuid": "u2"}, f"WARNING: change{UNSCORED_EN}", NO_TITLE_EN),
+        ("pl", {"watch_uuid": "u2"}, f"OSTRZEŻENIE: zmiana{UNSCORED_PL}", NO_TITLE_PL),
     ],
     ids=["no-diff-en", "no-diff-pl", "no-title-en", "no-title-pl"],
 )
@@ -664,14 +566,16 @@ def test_a_native_webhook_change_speaks_the_configured_language(tmp_path, langua
     assert one_message(notifier) == ("warning", title, body)
 
 
-@pytest.mark.parametrize(("language", "title"), [("en", "WARNING: change"), ("pl", "OSTRZEŻENIE: change")])
+@pytest.mark.parametrize(
+    ("language", "title"), [("en", f"WARNING: change{UNSCORED_EN}"), ("pl", f"OSTRZEŻENIE: change{UNSCORED_PL}")]
+)
 def test_sender_words_that_equal_the_services_own_are_not_translated(tmp_path, language, title):
     """The marker says who wrote the words; the words themselves decide nothing."""
     payload = {"watch_uuid": "u3", "watch_title": "change", "diff": "page changed"}
     notifier = webhook_pass(tmp_path, language, [webhook_item_from_payload(payload)])
     tag, sent_title, body = one_message(notifier)
     assert (tag, sent_title) == ("warning", title)
-    assert "> page changed" in body.splitlines()
+    assert "page changed" in [line.rstrip() for line in body.splitlines()]
 
 
 def test_an_inbox_entry_stored_before_the_marker_existed_keeps_its_stored_words(tmp_path):
@@ -685,8 +589,8 @@ def test_an_inbox_entry_stored_before_the_marker_existed_keeps_its_stored_words(
         "source_url": SHOP,
     }
     tag, title, body = one_message(webhook_pass(tmp_path, "pl", [legacy]))
-    assert (tag, title) == ("warning", "OSTRZEŻENIE: Shop")
-    assert "> page changed" in body.splitlines()
+    assert (tag, title) == ("warning", f"OSTRZEŻENIE: Shop{UNSCORED_PL}")
+    assert "page changed" in [line.rstrip() for line in body.splitlines()]
 
 
 def test_a_stored_marker_this_version_cannot_write_is_ignored(tmp_path, caplog):
@@ -698,16 +602,16 @@ def test_a_stored_marker_this_version_cannot_write_is_ignored(tmp_path, caplog):
     }
     caplog.set_level(logging.WARNING, logger="advisory_radar")
     tag, title, body = one_message(webhook_pass(tmp_path, "pl", [entry]))
-    assert (tag, title) == ("warning", "OSTRZEŻENIE: Shop")
-    assert "> page changed" in body.splitlines()
+    assert (tag, title) == ("warning", f"OSTRZEŻENIE: Shop{UNSCORED_PL}")
+    assert "page changed" in [line.rstrip() for line in body.splitlines()]
     assert "cannot write" in caplog.text
 
 
 @pytest.mark.parametrize(
     ("language", "title", "body"),
     [
-        ("en", "CRITICAL: CVE-2026-4242 now CRITICAL", FROM_SUPPRESSED_EN),
-        ("pl", "KRYTYCZNE: CVE-2026-4242 teraz krytyczne", FROM_SUPPRESSED_PL),
+        ("en", "NOW EXPLOITED: Vendor advisory CVE-2026-4242 - impact not known yet", FROM_SUPPRESSED_EN),
+        ("pl", "TERAZ ATAKOWANE: Vendor advisory CVE-2026-4242 - skutki jeszcze nieznane", FROM_SUPPRESSED_PL),
     ],
     ids=["en", "pl"],
 )
@@ -730,39 +634,6 @@ def test_an_escalation_of_a_suppressed_advisory_in_each_language(tmp_path, langu
 
 def facts(cvss=None, epss=None, *, remote=False, complete=True):
     return core.CveFacts(cvss, None, epss, None, complete, remote_unauth=remote)
-
-
-def test_a_long_id_list_the_published_day_a_note_and_a_source_in_polish(monkeypatch):
-    monkeypatch.setattr(core, "HIDDEN_SOURCE_HOSTS", frozenset())
-    ids = [f"CVE-2026-{number:04d}" for number in range(1, 13)]
-    title, body = core.render(
-        "warning",
-        "Some advisory (v1)",
-        ids,
-        "CVSS 5.0",
-        "A note.",
-        "https://vendor.example.com/a",
-        "Vendor text",
-        NOW,
-        "feeds.example.com",
-        "Feed",
-        "https://feeds.example.com/",
-        language="pl",
-    )
-    assert title == "OSTRZEŻENIE: Some advisory \\(v1\\)"
-    assert body == lines(
-        "- **Ważność:** CVSS 5.0",
-        f"- **Identyfikatory:** {', '.join(ids[:10])} (+2 więcej)",
-        "- **Opublikowano:** 2026-10-21",
-        "- **Uwaga:** A note.",
-        "",
-        "> Vendor text",
-        "",
-        "**Działanie:** sprawdź, czy wdrożono podatną wersję.",
-        "",
-        "- **Biuletyn:** <https://vendor.example.com/a>",
-        "- **Źródło:** Feed — <https://feeds.example.com/>",
-    )
 
 
 @pytest.mark.parametrize(
@@ -809,7 +680,7 @@ def test_a_long_id_list_the_published_day_a_note_and_a_source_in_polish(monkeypa
             (
                 "critical",
                 "CVE-2026-2: CVSS 9.8 · EPSS brak · SSVC brak (+2 CVE więcej)",
-                "CVSS ≥ 9.0, atak zdalny bez logowania i bez udziału użytkownika (wektor CVSS).",
+                "",
             ),
         ),
         (
@@ -830,7 +701,7 @@ def test_a_long_id_list_the_published_day_a_note_and_a_source_in_polish(monkeypa
             None,
             True,
             {},
-            ("critical", "CVSS 9.5 · EPSS 0.50 · SSVC brak", "Prawdopodobne wykorzystanie (EPSS), niepotwierdzone."),
+            ("critical", "CVSS 9.5 · EPSS 0.50 · SSVC brak", ""),
         ),
     ],
     ids=["no-id", "osv-approximate", "ghsa-decides", "more-cves", "unscored", "epss"],
@@ -840,28 +711,6 @@ def test_the_verdict_line_and_note_in_polish(ids, scores, osv, complete, extra, 
         ids, scores, frozenset(), True, osv, complete, thresholds=DEFAULT_THRESHOLDS, language="pl", **extra
     )
     assert (verdict.tag, verdict.line, verdict.note) == expected
-
-
-def test_the_reason_and_change_notes_in_polish():
-    notes = {
-        reason: (
-            core.reason_note(reason, DEFAULT_THRESHOLDS, language="pl"),
-            core.change_note(reason, DEFAULT_THRESHOLDS, language="pl"),
-        )
-        for reason in ("kev", "ssvc", "remote", "epss")
-    }
-    assert notes == {
-        "kev": ("", "Zmiana: CVE trafiło do katalogu CISA KEV (wykorzystywane w praktyce)."),
-        "ssvc": ("", "Zmiana: CISA oznaczyła aktywne wykorzystanie (SSVC)."),
-        "remote": (
-            "CVSS ≥ 9.0, atak zdalny bez logowania i bez udziału użytkownika (wektor CVSS).",
-            "Zmiana: pojawiła się ocena CVSS ≥ 9.0 dla ataku zdalnego bez logowania i bez udziału użytkownika.",
-        ),
-        "epss": (
-            "Prawdopodobne wykorzystanie (EPSS), niepotwierdzone.",
-            "Zmiana: ryzyko wykorzystania (EPSS) na poziomie co najmniej 0.1; niepotwierdzone.",
-        ),
-    }
 
 
 class Lookups:
@@ -891,7 +740,7 @@ class Lookups:
         return {cve: facts(5.0) for cve in cves}
 
 
-def test_release_excerpts_and_the_unreadable_page_note_in_polish(tmp_path):
+def test_release_versions_and_the_unreadable_page_in_polish(tmp_path):
     write_config(tmp_path)
     policy = load_policy(tmp_path / "watchlist.json")
 
@@ -925,17 +774,14 @@ def test_release_excerpts_and_the_unreadable_page_note_in_polish(tmp_path):
         (),
     )
     release = core.PhpRelease(("CVE-2026-1111",), (), ("8.4.26", "8.3.30"))
-    assert (
-        "> Wydanie bezpieczeństwa PHP; poprawione wersje: 8.4.26, 8.3.30"
-        in classify(php, Lookups(php=release)).splitlines()
-    )
+    assert "Poprawka: 8.4.26, 8.3.30" in classify(php, Lookups(php=release))
     page = core.NodejsRelease(("CVE-2026-9999",), ("26.x", "24.x"))
-    assert "> Wydanie bezpieczeństwa Node.js; linie: 26.x, 24.x" in classify(node, Lookups(node=page)).splitlines()
+    assert "Poprawka: nowe wydania 26.x, 24.x" in classify(node, Lookups(node=page))
     # The page stayed unreadable past the retry clock: the item goes out once, as a warning that says why.
     state = core.new_state()
     state["enrich_retry"] = {"g-php": NOW - core.ENRICH_RETRY_SECONDS - 5}
     unreadable = classify(php, Lookups(php=None), state).splitlines()
-    assert "- **Uwaga:** Nie udało się odczytać listy CVE ze źródła; ważność nieznana." in unreadable
+    assert "Nie udało się odczytać listy CVE ze źródła.  " in unreadable
 
 
 def test_adobe_fact_values_in_polish():
@@ -945,20 +791,19 @@ def test_adobe_fact_values_in_polish():
         return core._adobe_new_message(bulletin, detail, exploited, "pl")["body"].splitlines()
 
     nothing = body(None, "unknown")
-    for line in (
-        "- **Priorytet Adobe:** nieznany",
-        "- **Najwyższy CVSS:** brak szczegółów",
-        "- **Uwierzytelnienie wymagane:** brak szczegółów",
-        "- **Wykorzystywana:** brak danych",
-        "- **Wersje dotknięte:** brak szczegółów",
-        "- **Wersje naprawione:** brak szczegółów",
-    ):
-        assert line in nothing
+    assert nothing[1:3] == [
+        "Ataki: brak danych - maks. CVSS: brak danych - wymaga konta: brak danych  ",
+        "Poprawka: brak danych  ",
+    ]
     only_moderate = adobe.Detail((adobe.CveDetail("CVE-2026-1", "moderate", False, 4.0),), (), (), "", False)
-    assert "- **Uwierzytelnienie wymagane:** brak CVE krytycznych" in body(only_moderate, "no")
-    login = adobe.Detail((adobe.CveDetail("CVE-2026-1", "critical", True, 9.0),), (), (), "", False)
-    assert "- **Uwierzytelnienie wymagane:** tak" in body(login, "yes")
-    assert "- **Wykorzystywana:** tak" in body(login, "yes")
+    assert "wymaga konta: nie dotyczy" in body(only_moderate, "no")[1]
+    login = adobe.Detail(
+        (adobe.CveDetail("CVE-2026-1", "critical", True, 9.0),), (), (), "No hotfix is available.", False
+    )
+    assert body(login, "yes")[1:3] == [
+        "Ataki: tak - maks. CVSS: 9.0 - wymaga konta: tak  ",
+        "Poprawka: patrz link  ",
+    ]
 
 
 def test_digest_words_in_polish():

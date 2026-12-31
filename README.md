@@ -25,6 +25,16 @@ deduplicated alert per new advisory to the channels you choose.
 - Keeps state in one JSON document, SQLite or PostgreSQL; `/healthz` and
   `/metrics` are unauthenticated for probes and scrapers.
 
+An alert is [at most five lines](docs/configuration.md#what-a-message-says); the evidence is on the advisory page. A
+synthetic example:
+
+```
+CRITICAL: nginx - remote code execution, no login needed
+CVE-2099-10002 (+3 more) - CVSS 9.8 - not in CISA KEV
+Affected: before 1.31.2. Fixed version: see the link
+<https://vendor.example.com/advisory/10002>
+```
+
 ## Install
 
 Each release publishes a `linux/amd64` and `linux/arm64` image to
