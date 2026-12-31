@@ -52,6 +52,7 @@ def test_accepting_a_gap_lets_the_source_continue_from_its_current_window(tmp_pa
     assert accepted["feeds"] == {"s2": {"etag": "kept"}}, "a 304 against the old validators would hide the window"
     assert "s1" not in accepted["windows"]
     assert accepted["accepted_gaps"] == {"s1": NOW + 120}
+    assert accepted["source_health"]["s1"]["error"] == "the window gap was accepted; the next pass reads the source"
 
     assert _pass(cfg, [_window("1002")], notifier, NOW + 180) == 0
     assert len(notifier.sent) == 2, "the unseen entry of the current window is classified"
@@ -250,6 +251,32 @@ def test_a_gap_can_be_accepted_during_a_later_outage(tmp_path, how, previous_rel
     assert _pass(cfg, [_window("1002")], Notifier(), NOW + 420) == 0
     _outage(cfg, how, NOW + 480)
     assert _cli(tmp_path, "s1", NOW + 540) == 1
+
+
+def test_a_refused_window_leaves_no_validators_for_a_source_that_still_carries_work(tmp_path):
+    """Its commit runs for the candidates of an earlier pass and must not write what the refused fetch staged."""
+
+    class StagingSource(WindowSource):
+        staged = None
+
+        def fetch(self, http, state):
+            self.staged = {"etag": self._items[0].guid}
+            return super().fetch(http, state)
+
+        def commit(self, state):
+            if self.staged is not None:
+                state.setdefault("feeds", {})["s1"] = self.staged
+                self.staged = None
+
+    cfg = config(tmp_path)
+    _pass(cfg, [StagingSource("s1", [item("1001", "Advisory CVE-2099-1001")], truncated=True)], Notifier(), NOW)
+    before = _state(cfg)
+    before["carry"] = {"s1": [core.item_to_state(item("1500", "Advisory CVE-2099-1500"))]}
+    cfg.store().save(before)
+    refused = StagingSource("s1", [item("2001", "Advisory CVE-2099-2001")], truncated=True)
+    assert _pass(cfg, [refused], Notifier(), NOW + 60) == 1
+    assert "src:1500" in _state(cfg)["seen"], "the carried candidate was classified"
+    assert _state(cfg)["feeds"] == before["feeds"]
 
 
 def test_a_window_that_overlaps_again_ends_the_gap(tmp_path):

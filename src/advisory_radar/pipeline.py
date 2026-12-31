@@ -151,6 +151,10 @@ def accept_gap(store: Store, source_id: str, now: int) -> bool:
     if isinstance(feeds_state, dict):
         feeds_state.pop(source_id, None)
     state.setdefault("accepted_gaps", {})[source_id] = now
+    health = state.get("source_health")
+    record = health.get(source_id) if isinstance(health, dict) else None
+    if isinstance(record, dict) and str(record.get("error", "")).startswith(GAP_ERROR_PREFIX):
+        record["error"] = "the window gap was accepted; the next pass reads the source"  # still red until it does
     store.save(state)
     LOG.info("source %s: window gap accepted; the next pass adopts the current window", log_safe(source_id))
     return True
@@ -512,6 +516,7 @@ def _run_pass(
             # Fail closed: do not adopt a window we cannot trust. The next pass compares against the same
             # trusted window, so a genuinely recovered export clears the gap and a damaged one keeps failing.
             window_gaps.setdefault(source.id, now)
+            _discard_pending(source)
             _record_health(
                 state,
                 source.id,
