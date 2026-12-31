@@ -1547,6 +1547,17 @@ def test_a_rotated_secret_is_not_copied_out_of_the_yaml(tmp_path, saved):
         assert not page.overlay_file.exists()
 
 
+def test_a_secret_file_replaced_after_the_last_reload_is_known_to_the_routes_form(tmp_path):
+    secret = tmp_path / "ops-url"
+    secret.write_text("https://ntfy.example.net/OLD-SECRET\n")
+    page = Page(tmp_path, body=CONFIG.replace("OPS_HOOK", "OPS_URL_FILE"), extra_env={"OPS_URL_FILE": str(secret)})
+    secret.write_text("https://ntfy.example.net/NEW-SECRET\n")
+    fields = {"route:1:source": "https://ntfy.example.net/NEW-SECRET", "route:1:notifiers": "ops"}
+    response = page.post("/config/routes", **fields)
+    assert "routes[1]: match.source holds a configured secret" in response.text
+    assert "NEW-SECRET" not in response.text and not page.overlay_file.exists()
+
+
 def test_a_long_route_value_without_a_secret_is_saved(tmp_path):
     page = Page(tmp_path)
     pattern = "CVE-2099-" + "1" * 5000

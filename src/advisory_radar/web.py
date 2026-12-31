@@ -4721,7 +4721,12 @@ def create_app(
         )
 
     def commit_overlay(
-        request: Request, overlay: dict, *, notice: str = "", refuse: Callable[[str], HTMLResponse] | None = None
+        request: Request,
+        overlay: dict,
+        *,
+        notice: str = "",
+        refuse: Callable[[str], HTMLResponse] | None = None,
+        check: Callable[[list[str]], str] | None = None,
     ):
         """Validate, build, save and apply one overlay; nothing is written when any step refuses.
 
@@ -4734,7 +4739,9 @@ def create_app(
         an OPML import counted what it added and skipped -- into a rendered page; every other caller keeps
         the redirect that leaves a reloadable form. ``refuse`` takes the redacted reason an overlay was refused
         for -- validation, a build, or the file's own rules -- and draws the page the caller wants instead of the
-        bare "Not saved" one, so a form can give itself back with what was typed.
+        bare "Not saved" one, so a form can give itself back with what was typed. ``check`` goes with it: it gets the
+        secrets of the live and of the new configuration right before the write and returns why the overlay must not
+        be written, or an empty string.
         """
         if runtime.config_path is None or runtime.overlay_path is None:
             return page(
@@ -4765,7 +4772,7 @@ def create_app(
         except (ConfigError, ValueError, KeyError) as exc:
             # Redacted before rendering: a builder error can carry a value expanded from the environment.
             if refuse is not None:
-                return refuse(pipeline.redact(str(exc), values))
+                return refuse((check(values) if check else "") or pipeline.redact(str(exc), values))
             message = esc(pipeline.redact(str(exc), values))
             return page(
                 "Not saved",
@@ -4774,6 +4781,8 @@ def create_app(
                 actions=sign_out_form(request),
                 status_code=400,
             )
+        if refuse is not None and check is not None and (reason := check(values)):
+            return refuse(reason)
         try:
             stored = save_settings(runtime.overlay_path, overlay, now=int(clock()), expected_revision=expected_revision)
         except StaleSettings:
@@ -5408,31 +5417,26 @@ def create_app(
         routes = []
         drawn = []  # every row in its place, so that a refused form keeps each row beside its stored rule
         secrets = secret_values(runtime.cfg)
-        # Also the values from before a reload: a rotated credential that the YAML still spells out is one.
-        # The current ones are added because a reload publishes them a moment before the filter has them.
-        known_secrets = RedactFilter((*secrets, *runtime._redactor.raw)).secrets
         saved = overlay.get("routes")
-        unshowable = ""
+        placeholders = set()  # the ones that stand for no value the form knows
+        entered: list[tuple[int, dict, str, str]] = []  # every text the settings file does not have yet
         for index in range(1, rows + 1):
             prefix = f"route:{index}"
             match = {}
             stored = configured[index - 1] if isinstance(configured, list) and index <= len(configured) else None
             stored = stored.get("match") if isinstance(stored, dict) else None
             stored = stored if isinstance(stored, dict) else {}
-            # The inputs show redacted text. An untouched one keeps a value that the settings file already has. Any
-            # other value that holds a credential, typed or of the YAML, is refused: the file must not get one.
+            # The inputs show redacted text. An untouched one keeps a value that the settings file already has.
             for key in ("source", "product", "ids", "min_cvss", "epss_gte"):
                 value = first(form, f"{prefix}:{key}").strip()
                 written = str(stored.get(key, ""))
                 shown = pipeline.redact(written, secrets)
                 if saved is not None and value and value in (shown.strip(), written):
                     match[key] = stored[key]
-                elif value != written and "[redacted]" in value or any(secret in value for secret in known_secrets):
-                    unshowable = unshowable or (
-                        f"routes[{index}]: match.{key} holds a configured secret, or [redacted] in place of one; "
-                        "use another value, or change the routes in the YAML"
-                    )
-                    match[key] = pipeline.redact(value, known_secrets)  # the page is drawn with the current ones only
+                elif value:
+                    entered.append((index, match, key, value))
+                    if value != written and "[redacted]" in value:
+                        placeholders.add((index, key))
             for key in ("source", "tag", "product", "ids"):
                 value = first(form, f"{prefix}:{key}").strip()
                 if value:
@@ -5483,14 +5487,26 @@ def create_app(
             overlay.pop("routes", None)
             overlay.pop("default", None)
 
+        def check(secrets: list[str]) -> str:
+            """Refuse a credential, typed or of the YAML: the settings file must not get one, nor the page show it."""
+            # Also the values from before a reload: a rotated credential that the YAML still spells out is one.
+            known = RedactFilter((*secrets, *runtime._redactor.raw)).secrets
+            reason = ""
+            for index, match, key, value in entered:
+                if (index, key) in placeholders or any(secret in value for secret in known):
+                    match[key] = pipeline.redact(value, known)
+                    reason = reason or (
+                        f"routes[{index}]: match.{key} holds a configured secret, or [redacted] in place of one; "
+                        "use another value, or change the routes in the YAML"
+                    )
+            return reason
+
         def refuse(message: str) -> HTMLResponse:
             return render_config(
                 request, draft_section="routes", draft_routes=(drawn, default), problem=message, status_code=400
             )
 
-        if unshowable:
-            return refuse(unshowable)
-        return commit_overlay(request, overlay, refuse=refuse)
+        return commit_overlay(request, overlay, refuse=refuse, check=check)
 
     @app.post("/reload", dependencies=[Depends(require_csrf)])
     def reload_configuration(request: Request):
