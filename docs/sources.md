@@ -407,7 +407,11 @@ of a bulletin that is not yet reported as exploited is left to the KEV follow-up
 When that follow-up can no longer come, because the bulletin left Adobe's list first or `adobe_commerce`
 was switched off, the source reports the row itself, until the row is 30 days old. It also does so when no
 follow-up came within 23 days, for example because Adobe's list could not be read. This also holds for
-a row that the first pass of the source found waiting for its follow-up.
+a row that the first pass of the source found waiting for its follow-up. A bulletin gets no follow-up later
+when every one of its CVEs in KEV was already reported so.
+
+A new row that finds no room in the queue is carried to the next pass. The limit of 30 days is about the
+reading: a row that was read in time is still sent when the queue has room only later.
 
 **What fails.** When the catalogue cannot be read, the source is down in `/sources`, in
 `advisory_radar_source_up` and in the exit code of the pass, also when a cached copy exists. The next good

@@ -657,7 +657,8 @@ class KevSource:
     for it and none has named it. It does not wait for one longer than ``KEV_LATE_DAYS`` before it gets too old, so a
     bulletin list that stays unreadable or refused does not lose it. The first read only records the cursor: its rows
     are never items, and their ids stay free for a vendor advisory. The rows an Adobe follow-up owes at that read are
-    the exception: they are held in ``covered`` like later ones. No row older than ``KEV_SWEEP_DAYS`` is reported.
+    the exception: they are held in ``covered`` like later ones. No row older than ``KEV_SWEEP_DAYS`` is
+    read. One that was read in time and then waited for room in the queue is reported however long that took.
 
     A row without its names cannot be judged. It is a problem in each read, until it has them or is no longer recent.
     One that the first read listed is known all the same: with its names it would have been no item either.

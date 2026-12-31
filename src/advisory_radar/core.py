@@ -3066,9 +3066,10 @@ def sweep_kev(
     ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
     when its CVE went on record after ``dateAdded``, or as already listed (``_unsent``).
 
-    At most ``limit`` messages are queued. The CVEs still owed after that are returned: the catalogue offers them again
-    in the next pass, except the ``fresh`` ones, which the caller must carry. A ``fresh`` CVE whose first message is
-    still queued or parked, and does not name KEV, is returned as well: its escalation follows that message.
+    At most ``limit`` messages are queued, and none while ``MAX_PARKED`` critical ones wait: those are never held for
+    quiet hours, so nothing is being delivered. The CVEs still owed after that are returned: the catalogue offers them
+    again in the next pass, except the ``fresh`` ones, which the caller must carry. A ``fresh`` CVE whose first message
+    is still queued or parked, and does not name KEV, is returned as well: its escalation follows that message.
     """
     deliveries = state.get("deliveries")
     deliveries = deliveries if isinstance(deliveries, dict) else {}
@@ -3102,7 +3103,8 @@ def sweep_kev(
                 del owed[cve]
     # Oldest addition first: it is the next one to leave the window.
     ordered = sorted(owed, key=lambda cve: (owed[cve], cve))
-    ready = [cve for cve in ordered if cve in state["seen"]][:limit]
+    room = max(0, MAX_PARKED - sum(entry.get("tag") == "critical" for entry in state["pending"]))
+    ready = [cve for cve in ordered if cve in state["seen"]][: min(limit, room)]
     for cve in ready:
         record = state["seen"][cve]
         reference = record.get("delivery")
@@ -3371,6 +3373,14 @@ def _adobe_list(http: Http, stored: object) -> tuple[adobe.Bulletin, ...] | str:
     return bulletins
 
 
+def _kev_reported(state: Mapping) -> set[str]:
+    """Every CVE that a queued, parked or delivered message already names as listed in KEV."""
+    deliveries = state.get("deliveries")
+    events = deliveries.values() if isinstance(deliveries, dict) else ()
+    messages = (*state["pending"], *state.get("parked", ()), *events)
+    return {cve for message in messages if isinstance(message, dict) for cve in _kev_cves(message) or ()}
+
+
 def adobe_pass(
     state: dict,
     http: Http,
@@ -3475,7 +3485,13 @@ def adobe_pass(
             if kev_known:
                 record["exploited"] = bool(listed)
             continue
-        if listed and not record["exploited"]:
+        if not listed or record["exploited"]:
+            continue
+        # The ``kev`` source reports a CVE itself when this pass was off or failed for too long.
+        reported = {*_stored_list(record.get("kev_told")), *_kev_reported(state)}
+        if reported.issuperset(listed):
+            record["kev_told"] = listed  # kept here, because the delivery events are pruned
+        else:
             state["pending"].append(_queued(_adobe_kev_message(bulletin, listed, language), now))
             record["exploited"] = True
             record["kev_told"] = listed  # what the follow-up names; the ``kev`` source reports the others

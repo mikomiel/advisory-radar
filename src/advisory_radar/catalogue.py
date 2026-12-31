@@ -194,6 +194,21 @@ NOTIFIER_SPECS: dict[str, NotifierSpec] = {
         docs_anchor="docs/notifiers.md#matrix_webhook",
         secret_keys=("url",),
     ),
+    "matrix": NotifierSpec(
+        kind="matrix",
+        summary="A Matrix room through the client-server API, sent as unencrypted plain text.",
+        required=("url", "token", "room"),
+        optional=("enabled",),
+        example={
+            "id": "matrix-room",
+            "type": "matrix",
+            "url": "${MATRIX_HOMESERVER_URL}",
+            "token": "${MATRIX_ACCESS_TOKEN}",
+            "room": "!abc:example.org",
+        },
+        docs_anchor="docs/notifiers.md#matrix",
+        secret_keys=("url", "token"),
+    ),
     "ntfy": NotifierSpec(
         kind="ntfy",
         summary="An ntfy topic, published through the server's JSON API.",
