@@ -16,7 +16,11 @@ import yaml
 GITHUB = Path(__file__).resolve().parents[1] / ".github"
 DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 REVIEW = {"contents": "read", "pull-requests": "read", "checks": "read", "statuses": "write"}
-MERGE_GUARD = {"merge-guard-review.yml": "gate", "merge-guard-merge.yml": "merge"}
+MERGE_GUARD = {
+    "merge-guard-review.yml": "gate",
+    "merge-guard-merge.yml": "merge",
+    "merge-guard-advance.yml": "advance",
+}
 MERGE = {
     "contents": "write",
     "pull-requests": "write",
@@ -63,7 +67,7 @@ def test_the_legacy_automation_is_removed():
             assert workflow(name)["jobs"][job_id]["if"] == (
                 "github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule'"
             ), name
-        else:
+        elif job_id == "gate":
             assert "if" not in workflow(name)["jobs"][job_id], name
 
 
@@ -94,9 +98,38 @@ def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(name, job_
     assert execute["with"] == {"mode": mode, "token": "${{ github.token }}"}
 
 
-def test_both_merge_guard_workflows_run_one_commit():
-    """The gate and the merger must apply the same rules. The pin itself is not written here."""
-    pins = {workflow(name)["jobs"][job]["steps"][1]["uses"] for name, job in MERGE_GUARD.items()}
+def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests():
+    document = workflow("merge-guard-advance.yml")
+    assert triggers(document) == {
+        "workflow_run": {"workflows": ["merge-guard merge"], "types": ["completed"]},
+        "schedule": [{"cron": "37 * * * *"}],
+    }
+    assert document["permissions"] == {"contents": "read"}
+    assert document["concurrency"]["cancel-in-progress"] is False
+    (job,) = document["jobs"].values()
+    assert set(job) == {"if", "runs-on", "timeout-minutes", "environment", "steps"}
+    assert job["if"] == "github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped'"
+    # Only the default branch can use this environment, which holds the key.
+    assert job["environment"] == {"name": "merge-guard-advance", "deployment": False}
+    checkout, token, execute = job["steps"]
+    assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
+    assert re.fullmatch(r"actions/create-github-app-token@[0-9a-f]{40}", token["uses"])
+    assert token["with"] == {
+        "client-id": "${{ vars.ADVANCE_APP_CLIENT_ID }}",
+        "private-key": "${{ secrets.ADVANCE_APP_PRIVATE_KEY }}",
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
+        "permission-actions": "read",
+        "permission-checks": "read",
+        "permission-issues": "read",
+        "permission-statuses": "read",
+    }
+    assert execute["with"] == {"mode": "advance", "token": "${{ steps.app-token.outputs.token }}"}
+
+
+def test_the_merge_guard_workflows_run_one_commit():
+    """They must apply the same rules. The pin itself is not written here."""
+    pins = {workflow(name)["jobs"][job]["steps"][-1]["uses"] for name, job in MERGE_GUARD.items()}
     assert len(pins) == 1
 
 
@@ -225,6 +258,7 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one():
             ],
             "dependency_update_exemption": False,
         },
+        "advance": {"enabled": True, "include_sensitive": True},
     }
 
 
