@@ -183,6 +183,16 @@ def _digest_line(entry: dict, language: str) -> str:
     return f"- **{_one_line(entry.get('title')) or untitled}**{_line_ids(entry)}"
 
 
+def identity(entry: dict) -> list:
+    """What makes one queued message that message: the same on every retry, and different for each other message.
+
+    Only what delivery never rewrites goes in, not the attempt bookkeeping. The queue time separates equal texts
+    queued at different times. A digest is the list of these, because its own text follows the configured language.
+    """
+    stamp = entry.get("queued_at") or entry.get("first_attempt_at")
+    return [stamp, entry.get("kind"), entry.get("ids"), entry.get("title"), entry.get("body")]
+
+
 def digest_message(entries: Sequence[dict], *, language: str = DEFAULT_LANGUAGE) -> dict:
     """One queue-entry-shaped message covering every entry; delivery posts it through the existing interface.
 
@@ -215,16 +225,12 @@ def digest_message(entries: Sequence[dict], *, language: str = DEFAULT_LANGUAGE)
     while lines and len(_digest_body(lines, omitted, language)) > budget:
         lines.pop()
         omitted += 1
-    # The newest queue time: the same advisories retried give the same value, and an equal text queued later does
-    # not (the ``matrix`` notifier derives its transaction id from it).
-    clocks = (entry.get("queued_at") or entry.get("first_attempt_at") for entry in entries)
-    stamps = [clock for clock in clocks if isinstance(clock, int)]
     return {
-        **({"queued_at": max(stamps)} if stamps else {}),
         "title": title,
         "body": _digest_body(lines, omitted, language),
         "tag": tag,
         "kind": "digest",
+        "covers": [identity(entry) for entry in entries],
         "ids": _union_ids(entries),
         "link": "",
         "source": "digest",
