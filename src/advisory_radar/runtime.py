@@ -61,9 +61,9 @@ def read_config(
     base = load_document(config_path)
     overlay_path = settings.settings_path(_state_path(base, environment))
     # The overlay first: a save writes the secrets before the overlay, so an overlay read here never precedes the
-    # secrets it needs.
+    # secrets it needs. Secrets that are newer than the overlay count as missing until the next load.
     overlay = settings.load_settings_document(overlay_path)
-    stored = secrets_store.load(secrets_store.secrets_path(overlay_path), environment)
+    stored = secrets_store.load(secrets_store.secrets_path(overlay_path), environment, overlay["revision"])
     if stored.damaged:
         LOG.error("%s; stored secrets are treated as missing", stored.problem)
     document = load_document(config_path, settings=overlay["settings"])
@@ -178,7 +178,11 @@ class Runtime:
         """The store as it is on disk now, which is what the next load will use."""
         if self.overlay_path is None:
             return secrets_store.StoredSecrets()
-        return secrets_store.load(secrets_store.secrets_path(self.overlay_path), self.environment)
+        try:
+            revision = settings.load_settings_document(self.overlay_path)["revision"]
+        except ConfigError:
+            revision = self.overlay["revision"]
+        return secrets_store.load(secrets_store.secrets_path(self.overlay_path), self.environment, revision)
 
     def detach_redaction(self) -> None:
         """Remove this runtime's filter, so a stopped or failed configuration stops filtering."""

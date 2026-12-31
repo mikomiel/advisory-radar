@@ -141,6 +141,7 @@ def test_the_file_holds_the_value_with_mode_0600_and_the_overlay_only_the_marker
                 "dest": {"url": MARKER},
                 "values": {"url": "https://n.example.com", "token": NEW},
                 "set_at": NOW,
+                "revision": 2,
             }
         },
     }
@@ -227,7 +228,7 @@ def test_no_host_is_resolved_when_a_url_is_checked(monkeypatch):
 
 
 def good_document() -> dict:
-    record = {"type": "ntfy", "dest": {"url": "${U}"}, "values": {"token": OLD}, "set_at": NOW}
+    record = {"type": "ntfy", "dest": {"url": "${U}"}, "values": {"token": OLD}, "set_at": NOW, "revision": 1}
     return {"schema": "advisory-radar-secrets.v1", "notifiers": {"phone": record}}
 
 
@@ -255,6 +256,7 @@ DAMAGED = {
     "padded value": damage(lambda d, r: r["values"].update(token=f" {OLD}")),
     "no values": damage(lambda d, r: r.update(values={})),
     "set_at": damage(lambda d, r: r.update(set_at=True)),
+    "revision": damage(lambda d, r: r.update(revision="1")),
     "http url": damage(lambda d, r: r["values"].update(url="http://ntfy.example.com")),
 }
 
@@ -584,8 +586,25 @@ def test_a_crash_between_the_writes_never_sends_a_value_to_another_destination(r
         radar.save([{**notifier, "host": "other.example.com"}], {"n": {"password": NEW}})
     assert radar.settings.read_bytes() == before and NEW in radar.secrets.read_text()
     runtime = radar.runtime()
-    assert "destination changed" in runtime.cfg.missing_secrets["n"]
+    assert "did not finish" in runtime.cfg.missing_secrets["n"]
     assert runtime.notifiers[0].send(entry(), radar.http) == 0
+
+
+def test_a_crash_never_leaves_a_stored_destination_in_use_that_no_overlay_names(radar, monkeypatch):
+    """The overlay holds the same marker for the old and the new url, so only the revision tells them apart."""
+    hook = {"id": "n", "type": "webhook", "url": MARKER}
+    radar.save([hook], {"n": {"url": "https://old.example.com/placeholder"}})
+    with monkeypatch.context() as patch:
+        crash_before_the_overlay(patch)
+        with pytest.raises(Crash):
+            radar.save([hook], {"n": {"url": "https://new.example.com/placeholder"}})
+    for _ in range(2):  # another save does not bring the value back either
+        runtime = radar.runtime()
+        assert "n" in runtime.cfg.missing_secrets
+        assert runtime.notifiers[0].send(entry(), radar.http) == 0 and radar.requests == []
+        radar.save([hook])
+    radar.save([hook], {"n": {"url": "https://new.example.com/placeholder"}})
+    assert radar.runtime().cfg.missing_secrets == {}
 
 
 def test_a_crash_between_the_writes_of_a_rotation_or_a_removal_is_safe(radar, monkeypatch):
@@ -594,7 +613,7 @@ def test_a_crash_between_the_writes_of_a_rotation_or_a_removal_is_safe(radar, mo
     crash_before_the_overlay(monkeypatch)
     with pytest.raises(Crash):
         radar.save([{"id": "n", "type": "gotify", **fields}], {"n": {"token": NEW}})
-    assert radar.runtime().notifiers[0].token == NEW, "the destination is the one it was entered for"
+    assert isinstance(radar.runtime().notifiers[0], UnavailableNotifier)
     with pytest.raises(Crash):
         radar.save([])
     assert isinstance(radar.runtime().notifiers[0], UnavailableNotifier)
