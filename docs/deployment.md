@@ -365,9 +365,12 @@ does not list under overlay_references: ADVISORY_RADAR_STORED_SECRET`.
 1. Stop the service and copy the data volume or directory.
 2. Define every entry of the `notifiers` list in `settings.json` under `notifiers:` in `config.yml`, with the
    same `id` and the same fields, `enabled: false` included. Write each credential as `${NAME}` or `${NAME_FILE}`
-   and set that variable. Where `config.yml` already has the id, copy only what you changed on `/config`, such as
-   `enabled` or a topic. The running program takes the credentials of such an entry from `config.yml`, and with
-   them the `url`, or for `smtp` the `host`, `port` and TLS keys: leave those alone. For a type that the older
+   and set that variable. Where `config.yml` already has the id, the running program uses the value in
+   `settings.json`, references included. Copy every value that differs into `config.yml`, and remove there each
+   field that you cleared on `/config`. Keep a credential that only `config.yml` holds, `headers` included. Two
+   values are used from `config.yml`, so do not copy them: the `url` of an entry that has `headers`, `key`,
+   `password`, `token` or `secret` there, and the `host`, `port`, `use_tls` and `implicit_tls` of an `smtp` entry
+   that has a `password` there. For a type that the older
    release does not know, define a channel of another type under the same id.
 3. Set `enabled: false` on every notifier in `config.yml` whose id is not in that list, because it does not run
    now. Then delete the whole `notifiers` key from `settings.json`. Leave `routes` and `default` as they are in
