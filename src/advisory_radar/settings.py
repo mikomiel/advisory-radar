@@ -314,9 +314,10 @@ def save_settings(
     ``secrets`` holds the credentials entered with this save, by notifier id and key; the overlay carries the marker
     in their place. ``secrets.json`` is written first. After a crash between the two writes the new record names a later
     revision than the overlay, so it counts as missing. The other order would leave an overlay pointing at a new
-    destination beside the old values. Every save also removes
-    the records no notifier uses. A ``secrets.json`` that cannot be read as this program's own file is never
-    replaced: a save that enters a credential is refused then.
+    destination beside the old values. Every save also removes the records no notifier uses. A save that enters nothing
+    does that after the overlay is written, so a failed write loses no credential that is still in use. It first drops
+    the records of an unfinished save, because its own revision would make them count. A ``secrets.json`` that cannot be
+    read as this program's own file is never replaced: a save that enters a credential is refused then.
     """
     validate_settings(settings)
     with state_lock(path):
@@ -345,9 +346,16 @@ def save_settings(
         if damage and secrets:
             raise ConfigError(f"{damage}, so nothing was saved; move that file away and enter the credentials again")
         updated = updated_records(records, settings, secrets or {}, now=now, revision=document["revision"])
-        if not damage and updated != records:
-            write_records(secrets_file, updated)
+        first = (
+            updated
+            if secrets
+            else {key: record for key, record in records.items() if record["revision"] <= previous["revision"]}
+        )
+        if not damage and first != records:
+            write_records(secrets_file, first)
         save_json(path, document)
+        if not damage and updated != first:
+            write_records(secrets_file, updated)
         return document
 
 

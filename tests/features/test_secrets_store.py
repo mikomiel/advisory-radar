@@ -621,6 +621,39 @@ def test_a_crash_between_the_writes_of_a_rotation_or_a_removal_is_safe(radar, mo
     assert isinstance(radar.runtime().notifiers[0], UnavailableNotifier)
 
 
+def test_a_removal_whose_overlay_is_not_written_keeps_the_credential(radar, monkeypatch):
+    fields, values = STORED["gotify"]
+    radar.save([{"id": "n", "type": "gotify", **fields}], {"n": values})
+    before = radar.secrets.read_bytes()
+    with monkeypatch.context() as patch:
+        crash_before_the_overlay(patch)
+        with pytest.raises(Crash):
+            radar.save([])
+    assert radar.secrets.read_bytes() == before and radar.runtime().cfg.missing_secrets == {}
+    radar.save([])
+    assert read_records(radar.secrets) == ({}, "")
+
+
+def test_a_value_of_an_unfinished_save_stays_out_when_the_next_save_is_cut_short_too(radar, monkeypatch):
+    hook = {"id": "n", "type": "webhook", "url": MARKER}
+    radar.save([hook], {"n": {"url": "https://old.example.com/placeholder"}})
+    with monkeypatch.context() as patch:
+        crash_before_the_overlay(patch)
+        with pytest.raises(Crash):
+            radar.save([hook], {"n": {"url": "https://new.example.com/placeholder"}})
+    real = state.save_json
+
+    def write(path, document, **options):
+        real(path, document, **options)
+        if path.name == "settings.json":
+            raise Crash
+
+    monkeypatch.setattr(settings, "save_json", write)
+    with pytest.raises(Crash):
+        radar.save([hook])
+    assert "n" in radar.runtime().cfg.missing_secrets
+
+
 # --- a missing secret never loses a message ---------------------------------------------------
 
 

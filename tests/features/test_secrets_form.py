@@ -267,6 +267,13 @@ def test_every_stored_credential_has_its_own_remove_control(secure, kind):
     assert key not in secure.overlay()["notifiers"][0] and key not in records(secure).get("n", {"values": {}})["values"]
 
 
+def test_enter_in_a_field_saves_and_does_not_open_the_test_page(secure):
+    page = added(secure, "gotify").get("/config").text
+    form = page.split('action="/config/notifiers"', 1)[1].split("</form>", 1)[0]
+    assert "formaction='/config/notifiers/test'" in form
+    assert "formaction" not in form[form.index("<button") :].split(">", 1)[0], "a browser presses the first button"
+
+
 def test_a_value_and_its_removal_in_one_save_are_refused(secure):
     added(secure, "webhook")
     before = files(secure)

@@ -26,7 +26,8 @@ credential only over HTTPS or on localhost.
 
 - **Protected:** a stored value is not shown on a page, returned by `/api/state`, written to `settings.json` or
   the state document, or logged. It is bound to the destination it was entered for, so a stolen web session or
-  an edited `settings.json` cannot send it to another server.
+  an edited `settings.json` cannot send it to another server. A failed request logs the scheme and the host of a
+  stored URL, not its path or query.
 - **Not protected against:** root, the service's own user and code running as either; a leaked backup or copy of
   the data volume; a stolen session that replaces a credential, removes a notifier or adds one of its own; a
   compromised provider.

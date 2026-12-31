@@ -6499,6 +6499,8 @@ def create_app(
             f"<p class='muted small'>{secrets_note}</p>"
             f"{notifier_catalogue_table()}"
             f'<form method="post" action="/config/notifiers">{csrf}{form_state}'
+            # Enter in a field presses the first button of the form, which would be a row's test button.
+            "<button class='skip' tabindex='-1' aria-hidden='true'>Save notifiers</button>"
             f"{notifier_form_entries(notifiers, running, draft_notifiers, typed=not no_typing)}"
             f"{new_notifier}"
             "<button class='btn btn-primary'>Save notifiers</button></form>"
