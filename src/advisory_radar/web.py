@@ -5881,7 +5881,7 @@ def create_app(
             values["link"],
             values["summary"],
             None,
-            (),
+            core.extract_ids(values["title"], values["summary"], values["link"]),  # as a feed entry gets them
             source_title=values["source_title"],
         )
         matched = core.matched_products(item, policy)
