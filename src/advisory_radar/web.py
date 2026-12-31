@@ -6367,8 +6367,25 @@ def create_app(
                     "<a href='/watchlist'>the watchlist</a>."
                     if reads_debian(configured)
                     else "You have no Debian source yet, so it has no effect. When you add the first one here, the "
+                    "pattern stays, because your list has a product that is not in this catalogue. Replace it on "
+                    "<a href='/watchlist'>the watchlist</a> with the packages you run."
+                    if present - {product.id for product in catalogue.products}
+                    else "You have no Debian source yet, so it has no effect. When you add the first one here, the "
                     "pattern gives way to the packages of your products."
                 ),
+                "warning",
+            )
+        # Also what an interrupted save leaves behind: the products are written first, their feeds second.
+        lacking = [
+            product.name
+            for product in catalogue.products
+            if product.id in present
+            and any(feed.security_only and feed.url not in configured for feed in product.feeds)
+        ]
+        if lacking:
+            narrows += _notice(
+                f"In your list, but a security feed of theirs is not among your sources: {esc(', '.join(lacking))}. "
+                "Tick the feed below to add it.",
                 "warning",
             )
         broad = feed_line(catalogue.broad_feed, box("broad", "1", "{}"))

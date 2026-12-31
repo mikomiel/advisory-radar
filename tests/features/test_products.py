@@ -235,6 +235,32 @@ def test_a_listed_catalogue_product_keeps_its_debian_packages_when_the_pattern_i
     assert read_scope(tmp_path)["debian_source_packages"] == ["bash", "nginx", "openssl"]
 
 
+def test_the_packages_of_a_product_the_catalogue_does_not_know_are_not_dropped(panel, tmp_path):
+    rows = [{"id": "my-daemon", "aliases": ["my-daemon"], "domains": []}]
+    write_scope(tmp_path, products=rows, debian_source_packages=["*"])
+    assert "a product that is not in this catalogue" in panel.get("/watchlist/products").text
+    assert pick(panel, product="openssl").status_code == 303
+    assert read_scope(tmp_path)["debian_source_packages"] == ["*"]
+
+
+def test_an_interrupted_save_is_visible_and_can_be_finished(panel, tmp_path, monkeypatch):
+    class Crash(BaseException):
+        pass
+
+    def crash(*args, **kwargs):
+        raise Crash
+
+    text = "a security feed of theirs is not among your sources"
+    with monkeypatch.context() as patch:
+        patch.setattr(web_module, "save_settings", crash)
+        with pytest.raises(Crash):
+            pick(panel, product="openssl")
+    assert [row["id"] for row in read_scope(tmp_path)["products"]] == ["openssl"] and added_urls(tmp_path) == []
+    assert text in panel.get("/watchlist/products").text
+    assert pick(panel, product="openssl").status_code == 303
+    assert added_urls(tmp_path) == [DSA] and text not in panel.get("/watchlist/products").text
+
+
 def test_a_package_pattern_that_a_debian_source_already_uses_stays(panel, tmp_path):
     assert pick(panel, product="openssl").status_code == 303
     write_scope(tmp_path, debian_source_packages=["*"])

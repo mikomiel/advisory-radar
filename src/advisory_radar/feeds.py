@@ -788,7 +788,10 @@ def discover_feed(body: bytes, page_url: str) -> str | None:
     finder.close()
     if not finder.hrefs:
         return None
-    return urllib.parse.urljoin(page_url, finder.hrefs[0])
+    try:
+        return urllib.parse.urljoin(page_url, finder.hrefs[0])
+    except ValueError:  # the page's own text, which need not be a URL at all
+        return None
 
 
 # --------------------------------------------------------------------------

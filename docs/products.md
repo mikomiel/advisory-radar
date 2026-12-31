@@ -56,14 +56,16 @@ there. The picker says so, and the first product you save creates the file.
 When no list is saved yet, the packaged default accepts every Debian package (`*`). The save that adds
 your first Debian source replaces `*` with the packages of your products, and the page says so. A
 product that has no Debian package adds no Debian source, so `*` stays until then. If you run a
-product that is not in this catalogue, add its Debian packages on `/watchlist`. When a Debian source is already configured, `*` stays, and the picker shows that it is
-there. All other rows, packages and exclusions of a saved list stay, and the picker only adds to it.
+product that is not in this catalogue, add its Debian packages on `/watchlist`. When a Debian source
+is already configured, or your list has a product of your own, `*` stays, and the picker shows that it
+is there. All other rows, packages and exclusions of a saved list stay, and the picker only adds to it.
 
 ## When a save is refused
 
 The watchlist is saved first and the sources second. A page that is out of date, a list larger than
 16 KiB or a refused feed address writes nothing. If the watchlist was saved and the sources were
-not, the page says that step 2 failed. Open the picker again: the products are now shown as
+not, the page says that step 2 failed. After a crash between the two steps there is no such page, but the
+picker names every listed product whose security feed is not among your sources. Open the picker again: the products are now shown as
 present, and you can tick their missing feeds.
 
 ## What the catalogue does not promise

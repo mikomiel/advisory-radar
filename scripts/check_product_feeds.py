@@ -20,6 +20,7 @@ import os
 import sys
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from advisory_radar.feeds import FeedError, RssError, fetch_any
@@ -31,6 +32,9 @@ TITLE = "Product catalogue: weekly feed check"
 #: The account the workflow token writes as. The marker alone proves nothing: anyone can open an issue holding it.
 AUTHOR = "github-actions[bot]"
 RETRY_SECONDS = 30
+#: Feeds read at the same time. A dead host costs two transport deadlines and a pause, about 270 seconds: one after
+#: another, a bad day would end the job at its time limit before the report is written.
+WORKERS = 8
 DAY = 86400
 
 
@@ -139,9 +143,10 @@ def main(argv: list[str] | None = None, *, http: Http = urllib_http) -> int:
     parser.add_argument("--update-issue", action="store_true", help="write the report to the GitHub issue")
     args = parser.parse_args(argv)
     now = time.time()
-    results = [
-        (feed, users, check_feed(feed, http, now=now)) for feed, users in catalogue_feeds(load_catalogue()).items()
-    ]
+    used = catalogue_feeds(load_catalogue())
+    with ThreadPoolExecutor(WORKERS) as pool:
+        checked = pool.map(lambda feed: check_feed(feed, http, now=now), used)
+        results = [(feed, users, result) for (feed, users), result in zip(used.items(), checked, strict=True)]
     body = report(results, now)
     print(body)
     if args.update_issue:
