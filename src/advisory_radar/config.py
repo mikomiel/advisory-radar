@@ -443,6 +443,8 @@ _NOTIFIER_KEYS = {
     "username",
     "use_tls",
     "implicit_tls",
+    # matrix
+    "room",
 }
 _TOP_KEYS = {
     "sources",
