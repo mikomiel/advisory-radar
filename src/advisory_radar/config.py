@@ -1229,10 +1229,12 @@ def config_from_document(
     }
     # Only enabled sources are below, so a disabled entry's interval is judged when it is enabled -- the same
     # rule its other references follow, since a disabled plugin is never built and never expanded.
+    default_intervals = {kind: spec.default_interval for kind, spec in SOURCE_SPECS.items()}
     source_intervals = {
-        entry["id"]: _interval_seconds(entry["interval"], f"{entry['id']}: interval")
+        entry["id"]: _interval_seconds(interval, f"{entry['id']}: interval")
         for entry in sources
-        if "interval" in entry
+        for interval in [entry.get("interval", default_intervals.get(str(entry.get("type"))))]
+        if "interval" in entry or interval is not None
     }
 
     poll = document.get("poll_interval", "15m")

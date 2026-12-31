@@ -2107,6 +2107,12 @@ def source_catalogue_table() -> str:
     )
 
 
+def default_interval(kind: object) -> str:
+    """What an empty interval field means, as an example for the field: the type's own pace, or the usual one."""
+    spec = SOURCE_SPECS.get(kind) if isinstance(kind, str) else None
+    return (spec.default_interval if spec else None) or "15m"
+
+
 def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None, *, prefix: str = "") -> str:
     """The inputs that add one source of one type: that type's keys only, each marked required or optional.
 
@@ -2134,7 +2140,8 @@ def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None, *,
             marks.append("environment reference")
         fields.append(field(key, f"new:{key}", marks, reference=key in spec.secret_keys))
     fields.extend(
-        field(key, f"new:{key}", ["optional, every type"], placeholder="15m") for key in SOURCE_UNIVERSAL_KEYS
+        field(key, f"new:{key}", ["optional, every type"], placeholder=default_interval(spec.kind))
+        for key in SOURCE_UNIVERSAL_KEYS
     )
     reference_note = (
         "<p class='muted small'>A reference field takes <code>${NAME}</code> or <code>${NAME_FILE}</code>: the "
@@ -2152,6 +2159,10 @@ def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None, *,
         "downloads, and reports the new rows that name a product on your <a href='/watchlist'>watchlist</a>. "
         "Without products there it is off.</p>"
         if spec.kind == "kev"
+        else "<p class='muted small'>This type needs no address: it asks the NVD for newly published CVEs and reports "
+        "those whose affected data names a product on your <a href='/watchlist'>watchlist</a>. Without products there "
+        "it is off. It is new and can be noisy: try it with the <code>log</code> notifier or its own route first.</p>"
+        if spec.kind == "nvd_recent"
         else "<p class='muted small'>This type has no address to read: items are pushed to "
         f"<code>{esc(prefix)}/webhooks/&lt;id&gt;</code>, so the id is what names it.</p>"
     )
@@ -4483,7 +4494,7 @@ def create_app(
             f"<td><input type='text' name='tag:{esc(identifier)}' value='{esc(tag)}' "
             f"aria-label='Watch tag for {esc(identifier)}'></td>"
             f"<td><input type='text' name='interval:{esc(identifier)}' "
-            f"value='{esc(interval)}' placeholder='15m' "
+            f"value='{esc(interval)}' placeholder='{esc(default_interval(entry.get('type')))}' "
             f"aria-label='Poll interval for {esc(identifier)}'></td>"
             f"{editable}{remove}"
             f"<td><button class='btn' type='submit' formaction='/config/sources/probe' "
@@ -4650,7 +4661,7 @@ def create_app(
                 f"<code>{esc(prefix)}/webhooks/{identifier}</code> with the bearer secret.",
                 "warning",
             )
-        if kind != "kev":  # its one address is CISA's and is not configured
+        if "url" in spec.required:  # the address of a ``kev`` or ``nvd_recent`` source is not configured
             url = expanded.get("url")
             if not isinstance(url, str) or not url:
                 return False, _notice("This source has no url to fetch.", "critical")
@@ -6039,7 +6050,8 @@ def create_app(
             "flag, its watch tag and its poll interval, and can test it. A source added here is stored whole in "
             "the settings overlay, so it needs no edit to a read-only config mount. The watch tag scopes a "
             "changedetection.io poll and is ignored by the other kinds. An interval of 30m thins this source's "
-            "polling; an empty field uses the global poll interval, and alerts are never delayed by it.</p>"
+            "polling; an empty field uses the global poll interval, or two hours for an nvd_recent source, and "
+            "alerts are never delayed by it.</p>"
             "<p class='muted small'>Every type can be added here. A <b>reference</b> key holds the name of an "
             "environment variable, written ${NAME} or ${NAME_FILE}, never the secret itself, and the variable has "
             "to be listed under <code>overlay_references</code> in the YAML file. Choose a type to open its form: "
@@ -6944,6 +6956,8 @@ def create_app(
             f"<th scope='col'>Docs</th></tr>{''.join(catalogue_rows)}</table></div>"
             "<p class='muted small'>The same probe from a shell: "
             "<code>advisory-radar sources test &lt;id&gt;</code>.</p>"
+            # The notice, word for word, that NVD asks users of its API to display (docs/sources.md).
+            "<p class='muted small'>This product uses the NVD API but is not endorsed or certified by the NVD.</p>"
         )
         return page("Sources", body, active="/sources", actions=sign_out_form(request))
 
