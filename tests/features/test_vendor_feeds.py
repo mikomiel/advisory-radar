@@ -7,7 +7,7 @@ import datetime
 
 import pytest
 
-from advisory_radar import core, feeds, messages, pipeline
+from advisory_radar import core, feeds, pipeline
 from advisory_radar.config import DEFAULT_THRESHOLDS, load_config
 from advisory_radar.sources import RssSource
 
@@ -156,10 +156,6 @@ def test_no_part_of_a_location_path_is_shown(path):
 
 def test_a_redirect_without_a_location_keeps_the_plain_error():
     assert feeds._answered("feed", 302, {}) == "feed answered HTTP 302"
-
-
-def test_the_english_adobe_link_label():
-    assert messages.text("en", "label.adobe_link") == "Bulletin"
 
 
 @pytest.mark.parametrize("location", ["///user:hunter2@h.example.com/x", "https://user:p/hunter2@h.example.com/x"])

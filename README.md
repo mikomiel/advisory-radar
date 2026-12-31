@@ -18,12 +18,26 @@ deduplicated alert per new advisory to the channels you choose.
   suppressed for denial of service only or a low impact, and a warning for the rest
   ([level rule](docs/configuration.md#level-rule), with thresholds globally or per source);
   an unmeasured severity is never suppressed.
+- Sends critical advisories and keeps warnings in the panel until they become critical;
+  `warnings: immediately` sends them too ([warnings](docs/configuration.md#warnings)). About half
+  of the CVEs that KEV gained in 2026 are only in the panel until exploitation is confirmed. A CVE that nobody ever scores
+  sends no message by default: it is visible in the panel, and is sent when KEV lists it.
 - Delivers to Discord, Slack, Matrix (client-server API or Hookshot), ntfy, Pushover, Gotify, Apprise, signed generic webhooks
   and SMTP, with routing groups, digests and quiet hours for non-critical mail.
 - Serves a server-rendered UI and REST API: alert history with URL filters, a
   page per advisory, the parked queue, sources, notifiers and run history.
 - Keeps state in one JSON document, SQLite or PostgreSQL; `/healthz` and
   `/metrics` are unauthenticated for probes and scrapers.
+
+An alert is [at most five lines](docs/configuration.md#what-a-message-says); the evidence is on the advisory page. A
+synthetic example:
+
+```
+CRITICAL: nginx - remote code execution, no login needed
+CVE-2099-10002 (+3 more) - CVSS 9.8 - not in CISA KEV
+Affected: before 1.31.2. Fixed version: see the link
+<https://vendor.example.com/advisory/10002>
+```
 
 ## Install
 

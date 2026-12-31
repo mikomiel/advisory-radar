@@ -43,4 +43,5 @@ Notes:
 - No dedicated source: `terraform`, `traefik`, `forgejo`. Terraform, Traefik, Forgejo and Gitea have no usable security feed, so this preset covers them only when another source's advisory names them (for `traefik` also a Debian DSA for a listed package).
 - `redhat-csaf` is high-volume; keep `poll_interval: 15m` if you keep it, or remove it if you only run Debian/Ubuntu.
 - `watchlist.json` scopes Debian DSA advisories to explicit packages (no `"*"` wildcard). Add or remove entries on `/watchlist`.
+- Warnings stay in the web UI and send no message until they become critical; `warnings: immediately` in `config.yml` sends them.
 - `quiet_hours: 22:00-07:00` holds warnings only; critical advisories are never held.

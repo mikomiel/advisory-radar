@@ -146,7 +146,7 @@ def test_the_page_shows_the_scope_it_would_save(tmp_path):
     assert "legacy" in text
     assert f"<code>{watch}</code>" in text, "the page names the document it edits"
     assert fingerprint == watchlist.digest(json.loads(watch.read_text()))
-    # The configuration page points at it, because the scope is not one of the overlay's ten keys.
+    # The configuration page points at it, because the scope is not one of the overlay's thirteen keys.
     assert "href='/watchlist'" in client.get("/config").text
 
 
@@ -411,7 +411,8 @@ def test_the_scope_a_browser_saved_is_the_scope_the_next_pass_uses(tmp_path):
     # One message: the item the scope matched. The other feed entry was dropped before classification, which is
     # why the pass says nothing about it.
     assert len(notifier.sent) == 1
-    assert "node.js advisory" in notifier.sent[0]["title"]
+    assert notifier.sent[0]["source"] == "node.js advisory"
+    assert notifier.sent[0]["title"].startswith("WARNING: nodejs - ")
     assert notifier.sent[0]["products"] == ["nodejs"], "the message records the scope that judged it"
 
 

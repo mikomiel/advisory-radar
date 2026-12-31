@@ -156,7 +156,7 @@ def test_pages_render_timestamps_as_utc_dates(tmp_path):
         page = client.get(path).text
         assert "2026-10-21 16:26" in page, path
         assert "1792600000" not in page, f"{path} still prints the raw epoch"
-    assert "First seen (UTC)" in client.get("/alerts").text
+    assert "Recorded (UTC)" in client.get("/alerts").text
     assert "At (UTC)" in client.get("/runs").text
 
 
@@ -1882,7 +1882,7 @@ def _inv_client(tmp_path: Path, inv: str = "[applies, unknown]", extra: dict[str
     p = tmp_path / "config.yml"
     p.write_text(
         PREDICATE_CONFIG.replace("{min_cvss: 9.5, epss_gte: 0.3, kev: true}", f"{{inventory: {inv}}}")
-        + f"state_path: {tmp_path}/state.json\n"
+        + f"state_path: {tmp_path}/state.json\nwarnings: immediately\n"
     )
     env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, **PREDICATE_ENV, **(extra or {})}
     rt = Runtime.build(p, env, clock=lambda: float(NOW))
@@ -2230,7 +2230,10 @@ class _RecordingNotifier:
 
 def _webhook_pass_config(tmp_path: Path):
     cfg_path = tmp_path / "config.yml"
-    cfg_path.write_text(f"sources:\n  - id: wh\n    type: webhook\nnotifiers: []\nstate_path: {tmp_path}/state.json\n")
+    cfg_path.write_text(
+        "sources:\n  - id: wh\n    type: webhook\nnotifiers: []\nwarnings: immediately\n"
+        f"state_path: {tmp_path}/state.json\n"
+    )
     return load_config(cfg_path, {})
 
 

@@ -279,6 +279,8 @@ def enabled_flag(entry: Mapping[str, object], env: Mapping[str, str], *, fallbac
 THRESHOLD_KEYS = ("critical_cvss", "critical_epss", "suppress_below_cvss")
 #: What makes a CVE critical from its score alone (``level_rule``), the default first; see ``core.critical_reason``.
 LEVEL_RULES = ("takeover", "cvss")
+#: What happens to an advisory judged a warning (``warnings``), the default first.
+WARNINGS = ("panel", "immediately")
 
 
 @dataclass(frozen=True)
@@ -432,6 +434,8 @@ class Config:
     #: Per-source blocks resolved at load time, keyed by source id. Empty for a configuration that states no
     #: override, so the global block judges every message exactly as before this key existed.
     source_thresholds: Mapping[str, Thresholds] = field(default_factory=dict)
+    #: One of ``WARNINGS``: record a warning in the panel without a message, or send it.
+    warnings: str = WARNINGS[0]
     #: Whether the advisories a pass delivers to one routing group travel as one digest message. Off by
     #: default, so an installation that never enables it sends exactly the messages it sent before.
     digest: bool = False
@@ -526,6 +530,7 @@ _TOP_KEYS = {
     "thresholds",
     "level_rule",
     "include_login_required",
+    "warnings",
     "digest",
     "quiet_hours",
     "language",
@@ -831,6 +836,8 @@ def load_document(path: Path, *, settings: dict | None = None) -> dict:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise ConfigError(f"cannot read {path}: {exc}") from exc
+    except UnicodeDecodeError:
+        raise ConfigError(f"cannot read {path}: the file is not UTF-8 text") from None
     if not isinstance(document, dict):
         raise ConfigError(f"{path} is not a mapping")
     _require(
@@ -882,7 +889,7 @@ def _without_stored_markers(settings: dict, document: dict) -> dict:
 
 
 def _merge_settings(document: dict, settings: dict) -> None:
-    """Overlay the ten writable keys onto the raw YAML document, in place."""
+    """Overlay the thirteen writable keys onto the raw YAML document, in place."""
     from .settings import validate_settings  # lazy: settings.py imports ConfigError from this module
 
     validate_settings(settings)
@@ -931,6 +938,9 @@ def _merge_settings(document: dict, settings: dict) -> None:
         document["poll_interval"] = settings["poll_interval"]
     if "hidden_source_hosts" in settings:
         document["hidden_source_hosts"] = settings["hidden_source_hosts"]
+    for key in ("level_rule", "include_login_required", "warnings"):
+        if key in settings:
+            document[key] = settings[key]
     if "digest" in settings:
         # A plain replacement: the form renders the saved policy, so an unticked box must turn a YAML digest off.
         document["digest"] = settings["digest"]
@@ -1319,6 +1329,8 @@ def config_from_document(
         f"level_rule must be one of {', '.join(LEVEL_RULES)}",
     )
     include_login = _bool_option(document.get("include_login_required", False), "include_login_required")
+    warnings = document.get("warnings", WARNINGS[0])
+    _require(isinstance(warnings, str) and warnings in WARNINGS, f"warnings must be one of {', '.join(WARNINGS)}")
     thresholds = _thresholds(
         document.get("thresholds"), base=Thresholds(level_rule=level_rule, include_login_required=include_login)
     )
@@ -1373,7 +1385,9 @@ def config_from_document(
     )
     web_host = str(web.get("host", "0.0.0.0"))
     web_port = _int_option(web.get("port", 8080), "web.port", 1, 65535)
-    state_path = Path(document.get("state_path", "data/state.json"))
+    raw_state_path = document.get("state_path", "data/state.json")
+    _require(isinstance(raw_state_path, str), f"state_path must be a path, got {type(raw_state_path).__name__}")
+    state_path = Path(raw_state_path)
     _require(
         state_path.name != "kev.json",
         "state_path must not be named kev.json: that is the KEV cache's filename beside the state file",
@@ -1456,6 +1470,7 @@ def config_from_document(
         nvd_api_key=raw_nvd_key.strip(),
         thresholds=thresholds,
         source_thresholds=source_thresholds,
+        warnings=warnings,
         digest=digest,
         quiet_hours=quiet_hours,
         language=language,

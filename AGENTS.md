@@ -48,12 +48,14 @@ uv run python scripts/check_no_estate_identifiers.py
 
 ## Working contract
 
+- Before a design change, read `docs/decisions/`. If the task conflicts with an active
+  entry, stop and ask the maintainer.
 - Use a topic branch and one focused pull request. Write Conventional Commit
   subjects; they become the changelog. Do not force-push after review starts.
 - For a behaviour change, open an issue first.
 - Do not push to `main`. Branch protection requires green checks and a review
   of the exact head. A new commit needs fresh CI and a fresh review.
-- The merge policy lives in `.github/merge-guard.toml`; the two
+- The merge policy lives in `.github/merge-guard.toml`; the three
   `merge-guard` workflows call the pinned `mikomiel/merge-guard` action. An
   authoring agent does not merge and does not enable GitHub auto-merge. When
   the policy does not allow an unattended merge, report the pull request and

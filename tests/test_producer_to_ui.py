@@ -69,6 +69,7 @@ notifiers:
     type: webhook
     url: https://hooks.example.com/advisories
 state_path: {state}
+warnings: immediately
 """
 
 FEED = f"""<?xml version="1.0"?><rss version="2.0"><channel><title>Vendor advisories</title>

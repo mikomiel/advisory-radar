@@ -142,7 +142,8 @@ def _ready(entry: Mapping, now: int) -> bool:
     marker = _marker(entry)
     if marker is None or marker["state"] != FAILED:
         return True
-    return now - (_int(marker.get("at")) or 0) >= RETRY_AFTER
+    at = _int(marker.get("at")) or 0
+    return at > now or now - at >= RETRY_AFTER  # a future time was written by a wrong clock
 
 
 def select(state: Mapping, now: int, limit: int = PER_PASS) -> list[str]:
