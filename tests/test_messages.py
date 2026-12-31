@@ -797,10 +797,12 @@ def test_adobe_fact_values_in_polish():
     ]
     only_moderate = adobe.Detail((adobe.CveDetail("CVE-2026-1", "moderate", False, 4.0),), (), (), "", False)
     assert "wymaga konta: nie dotyczy" in body(only_moderate, "no")[1]
-    login = adobe.Detail((adobe.CveDetail("CVE-2026-1", "critical", True, 9.0),), (), (), "Hotfix.", False)
+    login = adobe.Detail(
+        (adobe.CveDetail("CVE-2026-1", "critical", True, 9.0),), (), (), "No hotfix is available.", False
+    )
     assert body(login, "yes")[1:3] == [
         "Ataki: tak - maks. CVSS: 9.0 - wymaga konta: tak  ",
-        "Poprawka: hotfix, patrz link  ",
+        "Poprawka: patrz link  ",
     ]
 
 

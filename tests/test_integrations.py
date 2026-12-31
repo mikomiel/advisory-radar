@@ -967,7 +967,7 @@ def test_a_webhook_signing_secret_reaches_the_built_notifier(tmp_path):
 _HOSTILE = "lib_foo [docs](https://evil.example.com) <tag> & @everyone https://bad.example.com 漏洞"
 _PLAIN = "lib_foo [docs](https:\u200b//evil.example.com) <tag> & @\u200beveryone https:\u200b//bad.example.com 漏洞"
 _ADVISORY = "https://vendor.example.com/adv/CVE-2099-0001_x"
-_PLAIN_TITLE = f"WARNING: {_PLAIN.partition('\u200beveryone')[0]}… - not scored yet, details may change"
+_PLAIN_TITLE = f"WARNING: {_PLAIN.partition('\u200beveryone')[0]}… - not fully measured"
 _PLAIN_BODY = (
     f"\nCVE-2099-0001 - not in CISA KEV  \nAffected: unknown. Fixed version: unknown  \nNote: {_PLAIN}  \n{_ADVISORY}"
 )

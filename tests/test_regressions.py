@@ -3274,7 +3274,7 @@ def test_a_withdrawn_alias_free_ghsa_is_not_a_current_critical():
         "a withdrawn advisory is history, not a current critical finding"
     )
     assert state["pending"][0]["levels"] == {}, "no CVE was measured"
-    assert "not scored yet" in state["pending"][0]["title"] and "CVSS" not in state["pending"][0]["body"]
+    assert "not fully measured" in state["pending"][0]["title"] and "CVSS" not in state["pending"][0]["body"]
 
 
 def test_a_withdrawn_ghsa_does_not_decide_a_mixed_item():

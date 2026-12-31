@@ -497,18 +497,20 @@ Affected: before 1.31.2. Fixed version: see the link
 3. The affected versions from the CVE.org record of that CVE, and the fixed version. The fixed version comes from a PHP
    or Node.js release page, or from a record that states one affected range with an end. Otherwise it is `unknown`.
    `see the link` replaces it when the CVEs of the advisory have different fixes, and for a Debian advisory, because
-   Debian ships a fix under its own version. Another distribution can do so too: the link decides.
+   Debian ships a fix under its own version. Another distribution can do so too: the link decides. A `…` says that more
+   versions are affected than the line names.
 4. In an escalation, what you were told before, and the day.
-5. The link. It is never cut. The other lines are shortened first, and the limit of 400 holds for links of up to 200
-   characters. A link that is not a public `https` address is left out.
+5. The link. It is never cut. The other lines are shortened first, then the versions are left out. The limit of 400
+   holds for links of up to 150 characters. A link that is not a public `https` address is left out.
 
-`remote code execution` and `login bypass` are written only when a CWE id or the vendor's own text says so and the vector
-is reachable over the network. A text with a denial anywhere in it is not a claim, and neither is a statement about the
-words, such as "remote code execution is unavailable". The vendor's text is used only when the advisory is about one
-vulnerability. Without such a statement a critical takeover is a `remote takeover risk`.
+`remote code execution` and `login bypass` are written only when a CWE id of the CVE, or the name of its row in the KEV
+catalogue, says so. No vector may contradict it. The text of a feed is not used, because it can be about another
+vulnerability. Without such evidence a critical takeover is a `remote takeover risk`, and one that is critical only
+because CISA rates it automatable with total impact, without a network vector, is `total impact (CISA)`.
 
 An Adobe Commerce bulletin keeps the same limits. It names the bulletin, whether it is exploited, the highest CVSS,
-whether a login is needed, the fixed versions, and the link. A critical one also asks whether customers must be told.
+whether a login is needed, the fixed versions, and the link. When the page has no such versions but mentions a hotfix,
+the message says `see the link`. A critical one also asks whether customers must be told.
 When both KEV and Adobe's page were read and neither reports exploitation, it says `not in CISA KEV` too.
 
 Everything else, such as all identifiers, the EPSS value, the vectors and the source, is on the advisory page

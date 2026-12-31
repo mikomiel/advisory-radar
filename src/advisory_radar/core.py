@@ -698,7 +698,10 @@ def _cwes(values: object) -> list[str]:
 
 
 def _affected_text(affected: object) -> str:
-    """The affected ranges a CNA lists, as ``<product> <first> before <fixed>``; empty when it lists none."""
+    """The affected ranges a CNA lists, as ``<product> <first> before <fixed>``; empty when it lists none.
+
+    A last ``…`` says that more is affected: the versions that a product does not list are too.
+    """
     parts = []
     for product in _dicts(affected):
         for version in _dicts(product.get("versions")):
@@ -709,6 +712,8 @@ def _affected_text(affected: object) -> str:
                 if isinstance(version.get(key), str):
                     words += [word, version[key]]
             parts.append(" ".join(word for word in words if isinstance(word, str)))
+    if parts and any(product.get("defaultStatus") == "affected" for product in _dicts(affected)):
+        parts.append("…")
     return _evidence_text("; ".join(dict.fromkeys(parts)))
 
 
@@ -2006,6 +2011,7 @@ _ROOMS = (
     (24, 0, 24, 24, True),
     (16, 0, 24, 0, False),
     (6, 0, 12, 0, False),
+    (6, 0, 0, 0, False),
 )
 #: A Markdown hard break: two spaces that a channel without Markdown does not show.
 _BREAK = "  \n"
@@ -2065,43 +2071,19 @@ def _subject(title: str, link: str, products: Sequence[str] = ()) -> str:
 #: The weaknesses that let an attacker run code, and those that let one in without the right credentials.
 _CODE_CWES = frozenset({"CWE-77", "CWE-78", "CWE-94", "CWE-95", "CWE-502", "CWE-1336"})
 _BYPASS_CWES = frozenset({"CWE-287", "CWE-288", "CWE-289", "CWE-290", "CWE-306"})
-_CODE_WORDS = re.compile(
-    r"\bremote(?:ly)? code execution\b|\bexecut(?:e|es|ing|ion of) arbitrary code\b|\barbitrary code execution\b", re.I
-)
-_BYPASS_WORDS = re.compile(
-    r"\b(?:authentication|login) bypass\b|\bbypass(?:es|ing)? (?:the )?(?:authentication|login)\b", re.I
-)
-#: A text with one of these is no claim. It drops some true ones ("does not check its input, so ..."), and the
-#: message then says less, which is the safe direction.
-_DENIAL = re.compile(
-    r"\b(?:no|not|none|never|nor|neither|without|cannot|unable|unlike|unlikely|impossible|hardly|instead|rather)\b"
-    r"|n['’]t\b|\b(?:prevent|block|mitigat|protect|disput|reject|den(?:y|ie)|refut|theoretical|exclu|"
-    r"false|fail|rule[sd]? out|harden|disabl|remov|eliminat|avoid|una(?:vailab|ffected)|uns(?:upport|uccess)|"
-    r"unreach|unexploit|inactive|incapable)|\?",
-    re.I,
-)
-#: The words are the subject of a statement about them ("remote code execution is/was/has been ..."). What follows can
-#: be any denial, so only "is possible" is read as a claim.
-_ABOUT_IT = re.compile(
-    r"\s+(?:is|are|was|were|has|have|had|remains?|becomes?|became|seems?|appears?|requires?|needs?|depends?|will|would|"
-    r"should|must)\b(?!\s+(?:also\s+|then\s+)?possible\b)",
-    re.I,
-)
-
-
-def _claims(text: str, words: re.Pattern[str]) -> bool:
-    """Whether the vendor's text says it, and holds no denial at all: a list or an abbreviation hides sentence ends."""
-    found = [match.end() for match in words.finditer(text)]
-    return bool(found) and not _DENIAL.search(text) and not any(_ABOUT_IT.match(text, end) for end in found)
+#: The same two in the name that the KEV catalogue gives a flaw.
+_REMOTE_CODE_NAME = re.compile(r"\bremote code execution\b", re.I)
+_CODE_NAME = re.compile(r"\b(?:remote|arbitrary) code execution\b", re.I)
+_BYPASS_NAME = re.compile(r"\b(?:authentication|login) bypass\b", re.I)
 
 
 def _impact(
-    tag: str, decider: Decider, vendor_text: str, kev_known: bool, thresholds: Thresholds, language: str
+    tag: str, decider: Decider, kev_name: str, kev_known: bool, thresholds: Thresholds, language: str
 ) -> list[str]:
     """What the CVE that decided means for the reader; a second text, when there is one, is a condition of the first.
 
-    ``vendor_text`` is text about this CVE alone. Nothing is claimed beyond what its own vectors, weaknesses and SSVC
-    values and that text say.
+    ``kev_name`` is the name of its row in the KEV catalogue, or empty. Nothing is claimed beyond what that name and
+    its own vectors, weaknesses and SSVC values say. The text of a feed is not read: it can be about another flaw.
     """
 
     def say(*names: str) -> list[str]:
@@ -2110,8 +2092,6 @@ def _impact(
     facts, reason = decider.facts, decider.reason
     if tag != "critical":
         name, fields = _detail(facts, kev_known, decider.label, thresholds)
-        if name == "incomplete" and facts.cvss is None and decider.label is None:
-            name = "unscored"
         return [messages.text(language, f"impact.{name}", **fields)]
     vectors = _vectors(facts) or []
     obstacle = _obstacle(vectors)
@@ -2123,10 +2103,10 @@ def _impact(
     network = obstacle in ("remote", "login", "interaction", "login_interaction")
     if network:
         cwes = _stored_list(evidence.get("cwe"))
-        if not _CODE_CWES.isdisjoint(cwes) or _claims(vendor_text, _CODE_WORDS):
+        if not _CODE_CWES.isdisjoint(cwes) or _CODE_NAME.search(kev_name):
             kind = "code"
         elif obstacle in ("remote", "interaction") and (  # An attacker who needs a login did not bypass it.
-            not _BYPASS_CWES.isdisjoint(cwes) or _claims(vendor_text, _BYPASS_WORDS)
+            not _BYPASS_CWES.isdisjoint(cwes) or _BYPASS_NAME.search(kev_name)
         ):
             kind = "bypass"
     if reason == "epss":
@@ -2137,8 +2117,9 @@ def _impact(
     ssvc = evidence.get("ssvc")
     automatable = isinstance(ssvc, dict) and ssvc.get("Automatable") == "yes"
     if _total_impact(facts) and automatable:
-        return say("takeover")
-    if reason is None:
+        # Why it is critical. CISA's two values do not say that the attack is remote, and a vector can say it is not.
+        return say("total", obstacle) if obstacle else say("total")
+    if reason is None and (decider.label or 0) >= 9.0:  # GHSA's own "critical"; a lower bar can make a "high" one so.
         return say("label")
     if obstacle:
         return say(obstacle)
@@ -2146,9 +2127,11 @@ def _impact(
         return say("total")
     if mild := _mild(vectors) if facts.complete else None:
         return say(mild)
-    # Nothing measured says what the flaw does. The publisher may, as the KEV catalogue does in the name of a row.
+    if any(v.readable for v in vectors):
+        return say("unknown")
+    # Nothing measured says what the flaw does, or that it is remote. The catalogue may, in the name of the row.
     return say(
-        "code" if _claims(vendor_text, _CODE_WORDS) else "bypass" if _claims(vendor_text, _BYPASS_WORDS) else "unknown"
+        "code" if _REMOTE_CODE_NAME.search(kev_name) else "bypass" if _BYPASS_NAME.search(kev_name) else "unknown"
     )
 
 
@@ -2166,11 +2149,13 @@ def _affected(facts: CveFacts, subject: str, room: int, language: str) -> str:
         part = re.sub(r"(?:^|(?<= ))(\S+) (?=before \1$)", "", part)  # Some records start a range at its own end.
         # "0" and "unspecified" are how a record says "from the start".
         part = re.sub(r"(?:^|(?<= ))(?:0(?:\.0)*|unspecified|n/a) (?=before |up to )", "", part)
-        if part.split(" ")[-1] in ("n/a", "unspecified", "*"):
-            continue
+        if part.split(" ")[-1] in ("n/a", "unspecified", "*"):  # No end is known, so the list is not whole.
+            part = "…"
         for word, key in ((" before ", "versions.before"), (" up to ", "versions.up_to")):
             part = f" {part}".replace(word, f" {messages.text(language, key)} ")[1:]
         shown.append(_inline(part))
+    if "…" in shown:
+        shown = [part for part in shown if part != "…"] + ["…"]
     if not shown or shown == ["…"]:
         return messages.text(language, "versions.unknown") if room else ""
     whole = _whole(shown, room, "; ")
@@ -2210,7 +2195,7 @@ def render(
     language: str = DEFAULT_LANGUAGE,
     kev: bool = False,
     escalated: bool = False,
-    vendor_text: str = "",
+    kev_name: str = "",
     unmeasured: int = 0,
     fixed: Sequence[str] | None = (),
     fixed_key: str = "versions.fixed",
@@ -2232,7 +2217,7 @@ def render(
     """
     lead = decider.identifier or (ids[0] if ids else "")
     more = len(ids) - 1
-    said = _impact(tag, decider, vendor_text, kev_known, thresholds, language)
+    said = _impact(tag, decider, kev_name, kev_known, thresholds, language)
     word = "exploited" if decider.reason in ("kev", "ssvc") else tag
     if kev:
         exploited = "kev"
@@ -2250,7 +2235,7 @@ def render(
         title = messages.level_title(
             language,
             word,
-            f"{_cap(_inline(subject), name) or lead} - {', '.join(said if full else said[:1])}",
+            f"{_cap(_inline(subject), name) or lead} - {', '.join(said)}",
             escalated=escalated,
         )
         named = lead
@@ -2265,7 +2250,9 @@ def render(
                 versions,
                 language,
                 fixed_key,
-            ),
+            )
+            if versions
+            else "",
             context,
             inert(_cap(_md(_EXCERPT_NOISE.sub("", excerpt)), words)) if words else "",
         ]
@@ -3233,8 +3220,6 @@ def classify_new(
             heading, excerpt = item_headline(item, language)
             products = matched_products(item, policy)
             separate = [ghsa for ghsa in ghsas if ghsa not in aliases]
-            # The vendor's words are about the CVE that decided only when the item is about nothing else.
-            alone = osv_complete and len(cves) + len(separate) == 1
             title, body = render(
                 verdict.tag,
                 verdict.decider,
@@ -3245,7 +3230,7 @@ def classify_new(
                 thresholds=thresholds,
                 language=language,
                 kev=verdict.decider.identifier in kev,
-                vendor_text=(item.title if item.title_only else f"{item.title}\n{item.summary}") if alone else "",
+                kev_name=item.title if item.title_only else "",
                 unmeasured=sum(not facts[cve].complete for cve in new_cves if cve != verdict.decider.identifier),
                 fixed=release.versions
                 if release
@@ -3847,12 +3832,13 @@ def render_adobe(
         for product, versions in (detail.fixed if detail else ())
         for index, version in enumerate(versions)
     ]
-    hotfix = messages.text(language, "adobe.hotfix") if detail and detail.hotfix_note and not fixed else ""
+    # The page can say that a hotfix exists or that none does, so the reader is sent there.
+    elsewhere = not fixed and (bool(detail.hotfix_note) if detail else bool(ids))
 
     def build(name: int, affected: int, versions: int, words: int, full: bool) -> tuple[str, list[str]]:
         return title, [
             _sentence([*named, *facts] if full else facts),
-            hotfix or _versions_line("", fixed if detail or not ids else None, versions, language),
+            _versions_line("", None if elsewhere else fixed, versions, language),
             messages.text(language, "adobe.decision") if decision else "",
         ]
 
@@ -3860,15 +3846,15 @@ def render_adobe(
 
 
 def _login_answer(detail: adobe.Detail | None, language: str) -> str:
-    """Whether the critical CVE with the highest score needs a login; on a tie the unauthenticated one decides."""
+    """Whether the critical CVEs need a login: no when one of them needs none, yes only when all of them do."""
     no_details = messages.text(language, "adobe.unknown")
     critical = [cve for cve in detail.cves if cve.severity == "critical"] if detail else []
     if not critical:
         return messages.text(language, "adobe.auth.none_critical") if detail and detail.cves else no_details
-    worst = max(critical, key=lambda cve: (cve.cvss or 0.0, cve.auth_required is False))
-    if worst.auth_required is None:
-        return no_details
-    return messages.text(language, "adobe.auth.yes" if worst.auth_required else "adobe.auth.no")
+    answers = {cve.auth_required for cve in critical}
+    if False in answers:
+        return messages.text(language, "adobe.auth.no")
+    return no_details if None in answers else messages.text(language, "adobe.auth.yes")
 
 
 def _queued(entry: dict, now: int) -> dict:

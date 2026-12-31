@@ -17,7 +17,7 @@ CVE, OTHER = "CVE-2099-10002", "CVE-2099-10003"
 GHSA = "GHSA-aaaa-bbbb-cccc"
 LINK = "https://vendor.example.com/advisory/10002"
 #: The longest link for which the limit is promised.
-LONG_LINK = "https://vendor.example.com/" + "a" * 173
+LONG_LINK = "https://vendor.example.com/" + "a" * 123
 TAKEOVER = Thresholds(level_rule="takeover")
 LOGIN = Thresholds(level_rule="takeover", include_login_required=True)
 RCE = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
@@ -104,6 +104,7 @@ def new_message(
     known=True,
     rule=TAKEOVER,
     state=None,
+    title_only=False,
     **lookups,
 ):
     """The one message that a new advisory about the CVEs of ``found`` queues. A release's page names its CVEs."""
@@ -112,7 +113,7 @@ def new_message(
     ids += [identifier for identifier in core.extract_ids(text) if identifier not in ids]
     if dsa := core.dsa_id(title):
         ids.append(dsa)
-    item = core.Item("g1", title, link, text, NOW, tuple(ids))
+    item = core.Item("g1", title, link, text, NOW, tuple(ids), title_only=title_only)
     core.classify_new(
         state,
         [item],
@@ -365,36 +366,99 @@ def test_a_range_that_does_not_fit_points_at_the_link():
 
 
 @pytest.mark.parametrize(
-    ("text", "said"),
+    "text",
     [
-        ("A crafted request allows remote code execution.", RUNS_CODE),
-        ("An attacker can execute arbitrary code. No evidence of exploitation.", TAKEN),  # Says less, never more.
-        ("This does not allow\nremote code execution.", TAKEN),
-        ("This does not allow information disclosure; remote code execution; or data loss.", TAKEN),
-        ("The flaw does not, e.g. through uploads, allow remote code execution.", TAKEN),
-        ("An authentication bypass in the console.", "login bypass"),
-        ("This does not allow remote code execution.", TAKEN),
-        ("Remote code execution isn't possible.", TAKEN),
-        ("Is remote code execution possible? The vendor denies it.", TAKEN),
-        ("Remote code execution. The update prevents arbitrary code execution.", TAKEN),
-        ("No evidence of exploitation.", TAKEN),
-        ("Remote code execution is only theoretically possible.", TAKEN),
-        ("Remote code execution is hardly feasible.", TAKEN),
-        ("Remote code execution was excluded by the vendor.", TAKEN),
-        ("It cannot be used for an authentication bypass.", TAKEN),
-        ("Remote code execution is unavailable.", TAKEN),
-        ("Remote code execution has been switched off since 2.0.", TAKEN),
-        ("Remote code execution unavailable.", TAKEN),
-        ("This release disables remote code execution.", TAKEN),
-        ("Authentication bypass is a thing of the past.", TAKEN),
-        ("Remote code execution is possible.", RUNS_CODE),
-        ("A remote code execution vulnerability was found in the parser.", RUNS_CODE),
+        "A crafted request allows remote code execution.",
+        f"{CVE} is an information disclosure; a different vulnerability allows remote code execution.",
+        "Remote code execution is unavailable.",
+        "An authentication bypass in the console.",
     ],
 )
-def test_the_vendor_text_is_a_claim_only_when_nothing_denies_it(text, said):
-    entry = new_message({CVE: facts()}, text=text)
-    assert impact(entry) == said
-    assert "not in CISA KEV" in entry["body"]
+def test_the_text_of_a_feed_is_no_evidence_of_the_impact(text):
+    assert impact(new_message({CVE: facts()}, text=text)) == TAKEN
+    assert impact(new_message({CVE: facts()}, title=f"nginx: {text}")) == TAKEN
+
+
+@pytest.mark.parametrize(
+    ("name", "vector", "said"),
+    [
+        ("Arbitrary Code Execution", RCE, RUNS_CODE),
+        ("Remote Code Execution", LOCAL, "local access only"),
+        ("Authentication Bypass", RCE, "login bypass"),
+        ("Authentication Bypass", ACCOUNT, "remote takeover risk, needs a login"),
+    ],
+)
+def test_the_name_of_a_kev_row_counts_when_the_vector_agrees(name, vector, said):
+    title = f"nginx: nginx {name} Vulnerability"
+    assert impact(new_message({CVE: facts(vector=vector)}, title=title, title_only=True, kev=(CVE,))) == said
+
+
+def test_a_read_vector_outranks_the_name_of_a_kev_row():
+    found = facts(4.0, MINOR.replace("AV:N", "AV:L"), complete=False)
+    title = "nginx: nginx Remote Code Execution Vulnerability"
+    assert impact(new_message({CVE: found}, title=title, title_only=True, kev=(CVE,))) == "impact not known yet"
+
+
+@pytest.mark.parametrize("language", ["en", "pl"])
+@pytest.mark.parametrize(("vector", "key"), [(CLICK, "interaction"), (ACCOUNT, "login")])
+def test_the_condition_of_an_attack_is_never_left_out(vector, key, language):
+    decider = core.Decider(CVE, facts(vector=vector), "kev")
+    for length in range(20, 1500, 10):
+        title, _ = core.render(
+            "critical",
+            decider,
+            HOSTILE,
+            [CVE, OTHER],
+            LINK + "a" * length,
+            kev_known=True,
+            kev=True,
+            escalated=True,
+            thresholds=TAKEOVER,
+            language=language,
+            unmeasured=1,
+            context="Previously recorded as older news and not sent (2099-05-14)",
+            fixed=None,
+        )
+        assert title.endswith(f", {messages.text(language, f'impact.{key}')}")
+
+
+def test_a_high_ghsa_above_a_lowered_bar_is_not_called_critical_by_ghsa():
+    osv = core.OsvFacts((), 8.9, True, False, {"cvss": [], "cwe": []})
+    entry = new_message(text=GHSA, osv=osv, rule=Thresholds(critical_cvss=8.0))
+    assert entry["lines"][0] == "CRITICAL: nginx - impact not known yet"
+
+
+@pytest.mark.parametrize(
+    ("affected", "shown"),
+    [
+        ([{"versions": [("0", "1.5"), ("2.0", "*")]}], "before 1.5; …"),
+        ([{"versions": [("2.0", "*"), ("0", "1.5")]}], "before 1.5; …"),
+        ([{"versions": [("0", "*")]}], "unknown"),
+        ([{"versions": [("0", "1.5")], "defaultStatus": "affected"}], "before 1.5; …"),
+        ([{"versions": [("0", "1.5")], "defaultStatus": "unaffected"}], "before 1.5"),
+    ],
+)
+def test_affected_versions_that_the_line_does_not_name_are_not_hidden(affected, shown):
+    for product in affected:
+        product["product"] = "nginx"
+        product["versions"] = [{"status": "affected", "version": a, "lessThan": b} for a, b in product["versions"]]
+    evidence = core.cve_org_evidence({"containers": {"cna": {"affected": affected}}})
+    entry = new_message({CVE: facts(affected=evidence["affected"])})
+    assert entry["lines"][2].startswith(f"Affected: {shown}. ")
+
+
+@pytest.mark.parametrize(
+    ("logins", "answer"),
+    [((True, False), "no"), ((True, True), "yes"), ((True, None), "unknown"), ((None, False), "no")],
+)
+def test_an_adobe_bulletin_needs_a_login_only_when_every_critical_cve_does(logins, answer):
+    cves = tuple(
+        adobe.CveDetail(cve, "critical", login, 9.8 - n)
+        for n, (cve, login) in enumerate(zip((CVE, OTHER), logins, strict=True))
+    )
+    bulletin = adobe.Bulletin("APSB99-03", 1, (CVE, OTHER), LINK)
+    entry = checked(core._adobe_new_message(bulletin, adobe.Detail(cves, (), (), "", False), "no"))
+    assert f"login needed: {answer}" in entry["lines"][1]
 
 
 def test_the_facts_of_two_cves_are_never_mixed():
@@ -413,7 +477,7 @@ def test_the_facts_of_two_cves_are_never_mixed():
 def test_the_cve_that_is_the_warning_speaks_and_not_a_suppressed_one_with_a_higher_score():
     entry = new_message({OTHER: facts(7.5, DOS), CVE: UNREAD})
     assert entry["lines"][:2] == [
-        "WARNING: nginx - not scored yet, details may change",
+        "WARNING: nginx - not fully measured",
         f"{CVE} (+1 more) - not in CISA KEV",
     ]
     entry = new_message({CVE: facts(5.0, LOCAL), OTHER: UNREAD})
@@ -433,13 +497,21 @@ def test_the_cve_that_is_the_warning_speaks_and_not_a_suppressed_one_with_a_high
         (facts(cwe=["CWE-78"], vector=""), "impact not known yet"),
         (facts(cwe=["CWE-78"], vector="AV:N/AC:L/Au:N/C:C/I:C/A:C"), "impact not known yet"),
         (core.CveFacts(None, None, None, None, False), "impact not known yet"),
-        (facts(vector="", points={"Technical Impact": "total", "Automatable": "yes"}), "remote takeover risk"),
+        (facts(vector="", points={"Technical Impact": "total", "Automatable": "yes"}), "total impact (CISA)"),
     ],
 )
 def test_an_exploited_cve_says_only_what_is_known(found, said):
     entry = new_message({CVE: found}, kev=(CVE,))
     assert entry["title"] == f"EXPLOITED: nginx - {said}"
     assert "exploited (CISA KEV)" in entry["body"]
+
+
+@pytest.mark.parametrize(
+    ("vector", "said"), [("", "total impact (CISA)"), (LOCAL, "total impact (CISA), local access only")]
+)
+def test_the_values_of_cisa_do_not_make_an_attack_remote(vector, said):
+    entry = new_message({CVE: facts(vector=vector, points={"Technical Impact": "total", "Automatable": "yes"})})
+    assert entry["title"] == f"CRITICAL: nginx - {said}"
 
 
 def test_the_reasons_of_each_rule_have_words():

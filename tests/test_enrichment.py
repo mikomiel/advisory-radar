@@ -1530,6 +1530,7 @@ def test_a_new_kev_row_of_a_listed_product_is_one_critical_message(tmp_path):
     [
         ("Acme Widget Remote Code Execution Vulnerability", "remote code execution"),
         ("Acme Widget Authentication Bypass Vulnerability", "login bypass"),
+        ("Acme Widget Arbitrary Code Execution Vulnerability", "impact not known yet"),
     ],
 )
 def test_the_message_about_a_kev_row_says_what_its_name_says(tmp_path, name, impact):
