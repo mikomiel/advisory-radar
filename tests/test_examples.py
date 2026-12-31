@@ -222,7 +222,7 @@ def test_every_preset_product_has_a_source_or_package_rule_or_is_noted(preset):
     readme = (EXAMPLES / preset / "README.md").read_text(encoding="utf-8")
     note = next(line for line in readme.splitlines() if line.startswith("- No dedicated source:"))
     noted = set(re.findall(r"`([a-z0-9-]+)`", note))
-    hosts = [urlsplit(source["url"]).hostname for source in cfg.sources]
+    hosts = [urlsplit(source["url"]).hostname for source in cfg.sources if source["type"] != "kev"]
 
     for product in policy.products:
         versioned = {"php8.*": "php8.4", "postgresql*": "postgresql-17"}

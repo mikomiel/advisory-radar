@@ -173,7 +173,9 @@ still escalates — that is evidence, not a rule.
 
 An escalation counts as told only when a channel accepted it. If the message is dropped
 instead, the entry keeps the level you were last told, so the next daily re-evaluation queues
-the escalation again for as long as the CVE is watched. A delivery only ever raises that
+the escalation again for as long as the CVE is watched. A KEV addition that is not told yet
+follows its own rule, which outlasts the watch
+([After the window](#after-the-window-late-kev-additions)). A delivery only ever raises that
 level. When a warning escalation that a channel refused earlier is still queued and a critical
 one is added beside it, a pass delivers the critical first, and the late warning leaves the
 entry at critical, so the next re-evaluation does not send the critical again.
@@ -341,9 +343,10 @@ for a shadow run: the instance evaluates what it would send before real channels
 
 A pass delivers a bounded number of queued advisories. When more are queued than that, it takes
 the critical ones first and fills the rest of its window in queue order, so a long queue of
-warnings cannot hold a critical advisory behind the limit. A digest is built from the same
+warnings cannot hold a critical advisory behind the limit. Messages that name a CVE in the KEV
+catalogue go ahead of the others of their class, and of the whole window once it is filled. A digest is built from the same
 window, and one that covers a critical advisory counts as a critical message. The stored queue
-keeps its order, and a queue with no critical advisory is delivered exactly as before.
+keeps its order.
 
 One guarantee holds on every path (one message at a time, quiet hours, digests, routes): a
 payload that a channel refuses and that carries no critical advisory never keeps a payload that
@@ -486,7 +489,8 @@ message owns every identifier it names (a newer escalation about the same CVE, s
 that message instead, and a message that names no identifier has no page to link to. **Release**
 returns a message to the delivery queue, where the next run retries it with a fresh attempt count,
 and a channel that already accepted it is not sent it again. **Drop** discards a message: it is not
-delivered and nothing is remediated.
+delivered and nothing is remediated. A dropped message about a KEV addition
+[does not come back](#after-the-window-late-kev-additions).
 
 **Release all** and **Drop all** act on the queue the page listed, and their buttons state how many
 messages that is. **Release all** is one step. **Drop all** is two: it shows a confirmation page that
@@ -996,6 +1000,41 @@ for that lookup.
 (`kev_only`, `deferred` or `failed`) it is kept for up to 30 days instead, so a CVE the passes could not measure in
 time is not dropped unmeasured. It goes back to the 14-day rule once it is measured, and it is dropped at 30 days
 whatever its state. The dashboard states both numbers beside the counts.
+
+### After the window: late KEV additions
+
+The window ends the daily re-scores, not the reading of the KEV catalogue. Every pass compares the catalogue with all
+the CVEs this installation has on record, however old, and costs no request for it. A CVE that was added to KEV on or
+after the day (UTC) it was first seen here gets one critical escalation. That holds whether its first message was a
+warning, was already critical for another reason such as its vector, or was never sent (recorded as backlog or
+suppressed). The message quotes the first one when the state still has it.
+
+- To hear about an addition whose CVE is not on record, add a [`kev` source](sources.md#cisa-kev-catalogue).
+- An entry outside the watchlist's scope, a CVE that was already listed when its first message was written, and an
+  addition older than 30 days send nothing. A new installation therefore does not report its backlog. The same goes
+  for a CVE whose first message matched a product that you have since removed or excluded. A CVE that was only
+  recorded has no message to compare, so it is still reported once.
+- Older news is recorded without a message, and the record notes when the CVE was in KEV already. Such a CVE sends
+  nothing. When the catalogue could not be read at that moment, or an earlier release wrote the record, there is no
+  such note. An addition dated the same day then counts as a later one and is reported once.
+- While the message is queued or parked, no second one is queued, and a release sends it. A drop is final: when you
+  drop a parked message that reports a KEV addition, you do not get that message again. This holds for these
+  escalations, for the items of a `kev` source and for the KEV follow-up of an Adobe Commerce bulletin. Each parked
+  message is its own decision: dropping the follow-up of a bulletin does not drop an escalation that is
+  queued for one of its CVEs. It does settle that addition, so nothing reports it again.
+  The one exception is a CVE that is still watched: the daily re-evaluation queues its dropped escalation again.
+- If the CVE's first message is still queued or parked, that message goes first and the escalation follows it. A first
+  message that stays parked for more than 30 days after the addition gets no escalation, unless a `kev` source found
+  the row.
+- One pass queues at most 3 of these messages, the oldest addition first. The next passes queue the others. The
+  escalations for rows that a `kev` source found count towards the same 3. Those that the daily re-evaluation of a
+  watched CVE queues are not counted. While 50 critical messages wait, because no channel accepts them, none is added.
+- The day comes from the catalogue's `dateAdded`, which `kev.json` keeps. A cached copy that an earlier release wrote
+  has no days: it sends nothing, and the pass downloads the whole catalogue once to learn them. When the catalogue
+  cannot be read, the days in the cached copy still count, and nothing is removed.
+- A message that an earlier release sent does not say which CVEs it named as in KEV, and its queue time is not
+  certain. After an upgrade, an addition of the last 30 days that such a message reported is therefore reported once
+  more.
 
 **What this does not do.** The state keeps one record per CVE, not one per provider: a lookup reads CVE.org, NVD and
 EPSS together and is complete only when all of them answered in full, so a partial answer is asked again as a
