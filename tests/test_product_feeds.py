@@ -43,7 +43,7 @@ def run(*answers, feed: Feed = FEED):
 @pytest.mark.parametrize(
     ("answer", "text"),
     [
-        ((301, {"Location": "https://feeds.example.com/new.xml"}, b""), "https://feeds.example.com/new.xml"),
+        ((301, {"Location": "https://feeds.example.com/new.xml"}, b""), "https://feeds.example.com (path"),
         ((404, {}, b""), "HTTP 404"),
         ((200, {}, b"<rss"), ""),
         ((200, {}, rss()), "no entries"),
