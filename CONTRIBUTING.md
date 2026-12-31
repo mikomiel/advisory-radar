@@ -54,7 +54,7 @@ secret scan both fail the build on what they find.
 
 ## Review automation
 
-The merge policy lives in `.github/merge-guard.toml`; the two short workflows
+The merge policy lives in `.github/merge-guard.toml`; the three short workflows
 call the pinned `mikomiel/merge-guard` action. `ci-burst` and `agent-chat` carry
 adapted copies of parts of this policy; they are separate implementations because
 each repository's policy and allowlist differ, not a shared library.
