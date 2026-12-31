@@ -1547,6 +1547,14 @@ def test_a_rotated_secret_is_not_copied_out_of_the_yaml(tmp_path, saved):
         assert not page.overlay_file.exists()
 
 
+def test_a_long_route_value_without_a_secret_is_saved(tmp_path):
+    page = Page(tmp_path)
+    pattern = "CVE-2099-" + "1" * 5000
+    response = page.post("/config/routes", **{"route:1:ids": pattern, "route:1:notifiers": "ops"})
+    assert response.status_code == 303
+    assert page.overlay()["routes"][0]["match"]["ids"] == pattern
+
+
 def test_a_process_secret_typed_into_a_route_is_not_shown_again(tmp_path):
     page = Page(tmp_path)
     response = page.post("/config/routes", **{"route:1:source": TOKEN, "route:1:notifiers": "ops"})

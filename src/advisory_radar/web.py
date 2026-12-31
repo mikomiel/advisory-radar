@@ -5404,7 +5404,7 @@ def create_app(
         drawn = []  # every row in its place, so that a refused form keeps each row beside its stored rule
         secrets = secret_values(runtime.cfg)
         # Also the values from before a reload: a rotated credential that the YAML still spells out is one.
-        known_secrets = runtime._redactor.raw
+        known_secrets = runtime._redactor.secrets
         saved = overlay.get("routes")
         unshowable = ""
         for index in range(1, rows + 1):
@@ -5421,7 +5421,7 @@ def create_app(
                 shown = pipeline.redact(written, secrets)
                 if saved is not None and value and value in (shown.strip(), written):
                     match[key] = stored[key]
-                elif value != written and "[redacted]" in value or pipeline.redact(value, known_secrets) != value:
+                elif value != written and "[redacted]" in value or any(secret in value for secret in known_secrets):
                     unshowable = unshowable or (
                         f"routes[{index}]: match.{key} holds a configured secret, or [redacted] in place of one; "
                         "use another value, or change the routes in the YAML"
@@ -5537,11 +5537,12 @@ def create_app(
 
         ``add_notifier`` and ``add_source`` name the type whose form is open; an unknown name opens none and is
         never echoed. ``draft`` is a refused submission of the form in ``draft_section`` and ``problem`` says why
-        it was refused: the page is drawn again and that form shows what was typed. When the configuration changed
-        since that form was rendered, the answer is the stale-form refusal instead: a draft beside the state of a
-        save it never saw could overwrite that save. What it shows is only ever what was typed (a reference stays
-        a reference), and a credential position gets back a whole reference or nothing. ``result`` is a notice
-        already rendered, such as what a test of an unsaved source answered, shown above the sections.
+        it was refused: the page is drawn again and that form shows what was typed. When the configuration that
+        this page reads is not the one that form was rendered from, the answer is the stale-form refusal instead: a
+        draft beside the state of a save it never saw could overwrite that save. What it shows is only ever what
+        was typed (a reference stays a reference), and a credential position gets back a whole reference or nothing.
+        ``result`` is a notice already rendered, such as what a test of an unsaved source answered, shown above the
+        sections.
         """
         if not require_auth(request):
             return RedirectResponse("/login", status_code=303)
@@ -5586,7 +5587,8 @@ def create_app(
             document, form_error = form_document(dict(saved_document["settings"]))
         if problem:
             # Another process can save after the handler's own check. This compares the draft with the very read
-            # the hidden form state below comes from, so no save can fall between the two.
+            # the hidden form state below comes from, so the page never joins a draft with a save it did not see. A
+            # save after this read is like one after the answer: the write refuses the form by its revision.
             stale = stale_form(request, form_body(request), document, saved_revision)
             if stale is not None:
                 return stale
