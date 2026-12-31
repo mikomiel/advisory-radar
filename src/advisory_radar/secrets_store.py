@@ -196,7 +196,16 @@ def read_records(path: Path) -> tuple[dict[str, dict], str]:
 
 
 def write_records(path: Path, records: dict[str, dict]) -> None:
-    """Replace the file atomically with mode 0600, refusing one the reader would not accept."""
+    """Replace the file atomically with mode 0600, refusing one the reader would not accept.
+
+    A file of this name that the program did not write, such as a watchlist or a state file somebody configured there,
+    is left alone: only one that is empty or names the schema, damaged or not, is replaced.
+    """
+    if path.exists():
+        with path.open("rb") as stream:
+            held = stream.read(MAX_SECRETS_BYTES + 1)
+        if held.strip() and SCHEMA.partition(".")[0].encode() not in held:
+            raise ConfigError(f"{SECRETS_NAME} holds something else, so no secret was stored; move that file away")
     document = {"schema": SCHEMA, "notifiers": records}
     if len(serialize_json(document).encode("utf-8")) > MAX_SECRETS_BYTES:
         raise ConfigError(f"{SECRETS_NAME} would be larger than {MAX_SECRETS_BYTES} bytes; remove a stored secret")
