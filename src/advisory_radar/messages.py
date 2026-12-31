@@ -46,7 +46,6 @@ _EN = {
     "impact.label": "rated critical (GHSA)",
     "impact.unknown": "impact not known yet",
     "impact.unscored": "not scored yet, details may change",
-    "impact.still_unscored": "still without a confirmed score",
     "impact.unwatched": "no longer watched",
     "impact.incomplete": "not fully measured",
     "impact.remote": "remote attack, no login needed",
@@ -87,8 +86,6 @@ _EN = {
     "note.incomplete": "Incomplete severity data; treated as unknown.",
     "note.ghsa_decides": "An advisory in this item without a CVE id decides the severity.",
     "note.enrich_failed": "The CVE list could not be read from the source.",
-    # The one message about a warning that stayed in the panel and whose CVEs got no score while they were watched.
-    "note.unmeasured": "Not measured again; only an addition to CISA KEV is still reported.",
     # An escalation: what the reader was told before.
     "escalation.previously": "Previously {before} ({day})",
     "escalation.before.suppressed": "recorded as LOW and not sent",
@@ -153,7 +150,6 @@ _PL = {
     "impact.label": "ocenione jako krytyczne (GHSA)",
     "impact.unknown": "skutki jeszcze nieznane",
     "impact.unscored": "jeszcze bez oceny, szczegóły mogą się zmienić",
-    "impact.still_unscored": "nadal bez potwierdzonej oceny",
     "impact.unwatched": "już nieobserwowane",
     "impact.incomplete": "niepełne dane",
     "impact.remote": "atak zdalny bez logowania",
@@ -191,7 +187,6 @@ _PL = {
     "note.incomplete": "Niepełne dane o ważności; traktowane jako nieznane.",
     "note.ghsa_decides": "O ważności decyduje biuletyn w tej pozycji, który nie ma identyfikatora CVE.",
     "note.enrich_failed": "Nie udało się odczytać listy CVE ze źródła.",
-    "note.unmeasured": "Nie będzie już mierzone; zgłoszone zostanie tylko dodanie do CISA KEV.",
     "escalation.previously": "Wcześniej {before} ({day})",
     "escalation.before.suppressed": "ocenione nisko i niewysłane",
     "escalation.before.low_impact": "zapisane i niewysłane",

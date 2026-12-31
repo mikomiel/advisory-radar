@@ -226,7 +226,7 @@ def test_the_summary_is_written_in_the_configured_language(world):
     [message] = world.sent
     assert message["title"] == "OSTRZEŻENIE: 2 biuletyny w panelu"
     assert f"- {cve(1)} - Widget 1 {cve(1)} - tylko z dostępem lokalnym" in message["body"]
-    assert f"- {cve(2)} - Widget 2 {cve(2)} - nadal bez potwierdzonej oceny" in message["body"]
+    assert f"- {cve(2)} - Widget 2 {cve(2)} - jeszcze bez oceny, szczegóły mogą się zmienić" in message["body"]
     assert message["body"].endswith("Pełna lista jest w panelu, pod adresem /inbox?state=panel")
 
 
@@ -478,10 +478,9 @@ def test_a_cve_whose_watch_ended_in_a_downtime_is_not_called_unscored(world, mon
     world.add(2, row=None)
     world.run("2099-05-13 15:15")
     world.run("2099-06-20 15:00")
-    unscored, summary = world.sent
-    assert (unscored["kind"], unscored["cves"]) == ("escalation", [cve(2)]), "this one is sent, so it is not listed"
+    [summary] = world.sent
     assert not world.state["watch"] and (cve(1) in world.state["cache"]) == bool(held)
-    assert listed(summary) == [cve(1)]
+    assert listed(summary) == [cve(2), cve(1)]
     assert f"- {cve(1)} - Widget 1 {cve(1)} - {reason}" in summary["body"]
 
 
@@ -491,7 +490,7 @@ def test_a_score_of_an_incomplete_measurement_is_not_confirmed(world):
     world.run("2099-05-13 15:00")
     world.run("2099-05-14 15:00")
     assert cve(1) not in world.state["cache"] and world.state["watch"][cve(1)]["cvss"] is None
-    assert f"- {cve(1)} - Widget 1 {cve(1)} - still without a confirmed score" in world.sent[0]["body"]
+    assert f"- {cve(1)} - Widget 1 {cve(1)} - not fully measured" in world.sent[0]["body"]
 
 
 def test_a_cve_that_only_a_setting_made_critical_is_listed_because_no_message_tells_it(world):
