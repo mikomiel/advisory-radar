@@ -4267,6 +4267,9 @@ def create_app(
                 if typed
                 else f"<span class='muted small'>{name}</span>"
             )
+            if typed and key in notifier_row_references(spec):
+                # An empty field means keep here and clear in the reference field: the save must know which one it was.
+                field += f"<input type='hidden' name='typed:{esc(identifier)}:{esc(key)}' value='1'>"
             parts.append(f"<div>{field}{remove}</div>")
         return " ".join(parts)
 
@@ -5834,6 +5837,7 @@ def create_app(
                         (no_typing or "$" in identifier)  # a composed id takes references only, wherever it is saved
                         and key in notifier_row_references(spec)
                         and entry.get(key) != STORED_SECRET_MARKER
+                        and f"typed:{identifier}:{key}" not in form  # drawn while typing was allowed: empty means keep
                     ):
                         updated.pop(key, None)  # the reference field shows what is set, so an empty one clears it
                 marked = stored_secret_keys(updated)

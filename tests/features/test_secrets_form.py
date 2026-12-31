@@ -423,6 +423,20 @@ def test_without_typing_a_stored_value_is_kept_bound_and_can_be_removed(tmp_path
     assert records(page)["n"]["values"] == {"url": values["url"]}
 
 
+def test_an_old_page_does_not_clear_a_reference_after_typing_was_switched_off(tmp_path):
+    page = browser(tmp_path)
+    assert save(page, **{**new_fields("webhook"), "new:secret": "${TOKEN}"}).status_code == 303
+    row = notifier_rows(page.get().text)["n"]
+    hidden = re.findall(r"<input type='hidden' name='([^']+)' value='1'>", row)
+    old_page = {"enabled:n": "1", "field:n:url": "", "field:n:secret": "", **dict.fromkeys(hidden, "1")}
+    later = browser(tmp_path, env={"ADVISORY_RADAR_WEB_SECRETS": "0"})
+    assert "name='field:n:secret'" in notifier_rows(later.get().text)["n"]
+    assert save(later, **old_page).status_code == 303
+    assert later.overlay()["notifiers"][0]["secret"] == "${TOKEN}"
+    assert save(later, **{"enabled:n": "1", "field:n:secret": ""}).status_code == 303
+    assert "secret" not in later.overlay()["notifiers"][0], "the field of the present page clears it"
+
+
 # --- CSRF, sign-in and stale saves ------------------------------------------------------------------------------
 
 ACTIONS = {
