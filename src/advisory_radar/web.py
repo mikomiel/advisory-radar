@@ -5409,7 +5409,8 @@ def create_app(
         drawn = []  # every row in its place, so that a refused form keeps each row beside its stored rule
         secrets = secret_values(runtime.cfg)
         # Also the values from before a reload: a rotated credential that the YAML still spells out is one.
-        known_secrets = runtime._redactor.secrets
+        # The current ones are added because a reload publishes them a moment before the filter has them.
+        known_secrets = RedactFilter((*secrets, *runtime._redactor.raw)).secrets
         saved = overlay.get("routes")
         unshowable = ""
         for index in range(1, rows + 1):
