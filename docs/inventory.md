@@ -124,7 +124,8 @@ inventory exists. It selects by this evidence and combines with the other filter
 
 ### The age of a merge
 
-The age of an inventory counts from its import. With `inventory.mode: merge` it counts from the
+The age of an inventory counts from its import; in `latest` mode, importing the content that is already
+stored again does not renew it. With `inventory.mode: merge` it counts from the
 time the least recently changed file got its present content, so a host whose job stopped is not
 made to look new by the hosts that still write. **One such file makes the merge old: past
 `inventory.max_age_days`, the "not affected" results of every host become "unknown (stale)"**, not
@@ -162,6 +163,10 @@ if the host is gone.
   every file has changed once: let each job write a new SBOM or scan. An installation with no
   inventory and no earlier look at the directory counts from the first read; if both the state and
   `inventory.json` are lost, it cannot be told from a new one and counts the same way.
+- `inventory.json` is written before the state. If a pass stops in between, the next one takes the age
+  of content it does not know from the stored inventory, so the time the service was down counts. A
+  file that did change in that time can then look older than it is, until it changes again. An upload
+  before that next pass removes this evidence, and the content counts from the next read.
 - An older release reads the newer `inventory.json` but ignores these times and counts from the
   import.
 

@@ -1599,6 +1599,64 @@ def test_content_that_changed_while_the_directory_was_refused_unread_does_not_lo
     assert merge(100).data_at == NOW + DAY
 
 
+@pytest.mark.parametrize("then", ["retried", "refused-first", "lost-twice"])
+@pytest.mark.parametrize("mode", ["merge", "latest"])
+@pytest.mark.parametrize("before", ["merge", "latest", "nothing"])
+def test_an_import_whose_state_was_not_saved_keeps_its_time(tmp_path, before, mode, then):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+
+    def look(day: int, *, saved: bool = True) -> Inventory:
+        kept = json.dumps(state)
+        inventory.pick_up(directory, state, path, NOW + day * DAY, mode=mode)
+        if not saved:
+            state.clear()
+            state.update(json.loads(kept))
+        return inventory.load(path)
+
+    if before != "nothing":
+        drop(directory, "host-a.json", _rebuilt("1.0.0"))
+        inventory.pick_up(directory, state, path, NOW, mode=before)
+    whole = cyclonedx(sbom_component(PACKAGE, "2.3.1"))
+    drop(directory, "host-a.json", whole)
+    assert _verdict(look(10, saved=False), 10)[0] in ("not_affected", "unknown")
+    if then == "refused-first":
+        drop(directory, "host-a.json", whole[: len(whole) // 2])
+        look(99)
+        assert state["inventory_drop"]["outcome"] == "refused"
+        drop(directory, "host-a.json", whole)
+    elif then == "lost-twice":
+        look(99, saved=False)
+    stored = look(100)
+    assert state["inventory_drop"]["outcome"] == "imported"
+    assert stored.data_at <= NOW + 10 * DAY and _verdict(stored, 100) == ("unknown", "stale")
+    inventory.pick_up(directory, state, path, NOW + 101 * DAY, mode="merge")
+    assert _verdict(inventory.load(path), 101) == ("unknown", "stale")
+
+
+def test_an_upload_or_a_known_import_does_not_make_new_drop_content_old(tmp_path):
+    directory, path, state, merge = _timed_merge(tmp_path)
+    (directory / "host-a.json").unlink()
+    merge(0)
+    drop(directory, "host-b.json", b"{")
+    merge(5)
+    drop(directory, "host-b.json", _rebuilt("2.0.0"))
+    assert merge(50).data_at == NOW + 50 * DAY, "the state knows the stored merge, so it bounds nothing"
+    upload = cyclonedx(sbom_component("up-lib", "1.0.0"))
+    inventory.save(path, inventory.parse(upload, name="up.json", now=NOW + 60 * DAY, origin="upload"))
+    drop(directory, "host-b.json", _rebuilt("3.0.0"))
+    assert merge(100).data_at == NOW + 100 * DAY
+
+
+def test_a_pass_that_finds_nothing_new_does_not_read_the_stored_inventory(tmp_path, monkeypatch):
+    directory, path, state, merge = _timed_merge(tmp_path)
+    merge(0)
+    reads = []
+    monkeypatch.setattr(inventory, "load", reads.append)
+    inventory.pick_up(directory, state, path, NOW + DAY, mode="merge")
+    assert reads == []
+
+
 def test_latest_mode_does_not_collect_file_times(tmp_path):
     directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
     directory.mkdir()

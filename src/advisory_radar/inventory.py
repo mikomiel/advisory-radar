@@ -653,6 +653,15 @@ def _record(state: dict, seen: str, shown: str, now: int, history: dict, error: 
     state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": outcome, "error": error} | history
 
 
+def _stored_drop(path: Path) -> Inventory | None:
+    """The stored inventory when it can be read and came from the drop directory."""
+    try:
+        stored = load(path)
+    except InventoryError:
+        return None
+    return stored if stored is not None and stored.origin == "drop" else None
+
+
 def _stored_history(previous: object, path: Path) -> tuple[dict[str, int], int | None]:
     """The ``files`` and ``unrecorded_at`` that the stored inventory can prove when the state records neither.
 
@@ -693,6 +702,12 @@ def _file_history(previous: object, path: Path) -> dict:
         files = {}
         if type(unrecorded_at) is not int:
             files, unrecorded_at = ({}, at) if imported else _stored_history(previous, path)
+    elif type(unrecorded_at) is not int:
+        # The inventory is stored before the state. One that is newer than the last outcome is from a pass that stopped
+        # in between, so content that is not listed may be what that pass read.
+        stored = _stored_drop(path)
+        if stored is not None and (type(at) is not int or stored.imported_at > at):
+            unrecorded_at = stored.data_at
     return {"files": files} | ({"unrecorded_at": unrecorded_at} if type(unrecorded_at) is int else {})
 
 
@@ -763,11 +778,13 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
                 _record(state, seen, display_name(name), now, _unread_history(previous, path, now), error)
             return
         file_digests.append((name, hashlib.sha256(data).hexdigest()))
+    combined = _merge_digest(file_digests)
+    seen = f"merge:{combined}"
+    if seen == last and "files" in previous and "unrecorded_at" not in previous:
+        return  # nothing is new and every time is known, so the stored inventory need not be read
     history = _file_history(previous, path)
     _add_content(history, [digest for _, digest in file_digests], now)
     times = history["files"]
-    combined = _merge_digest(file_digests)
-    seen = f"merge:{combined}"
     if seen == last:
         previous |= history
         if previous.get("outcome") == "imported":
@@ -908,6 +925,9 @@ def pick_up(directory: Path, state: dict, path: Path, now: int, *, mode: str = "
         return
     history = _file_history(previous, path)
     if document is not None:
+        stored = _stored_drop(path)
+        if stored is not None and stored.sha256 == seen:  # the same content again does not make the inventory new
+            now = document["imported_at"] = min(now, stored.imported_at)
         _add_content(history, [seen], now)
     history.setdefault("unrecorded_at", 0)  # this mode reads one file, so the age of any other content is unknown
     if document is None:
