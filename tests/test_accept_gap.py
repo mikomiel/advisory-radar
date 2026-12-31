@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+
+import pytest
 
 from advisory_radar import cli, core, pipeline
 from advisory_radar.sources import RssSource
@@ -143,4 +146,116 @@ def test_sources_page_accepts_a_gap_after_a_confirmation(tmp_path):
     listed = client.get("/sources").text
     assert "gap accepted" in listed
     assert "action='/sources/accept-gap'" not in listed
+    assert client.post("/sources/accept-gap/confirm", data=form).status_code == 409
+
+
+GAP_BODY = "sources:\n  - id: s1\n    type: rss\n    url: https://feeds.example.com/a\nnotifiers: []\n"
+
+
+class OutageSource(WindowSource):
+    """Its server answers with an error."""
+
+    def __init__(self):
+        super().__init__("s1", [])
+
+    def fetch(self, http, state):
+        raise core.SourceError("HTTP 503")
+
+
+class CutSource(WindowSource):
+    """The pass budget runs out during its fetch."""
+
+    def __init__(self, spend):
+        super().__init__("s1", [])
+        self.spend = spend
+
+    def fetch(self, http, state):
+        self.spend()
+        return http("GET", "https://feeds.example.com/a", {}, None)
+
+
+def _outage(cfg, how: str, now: int) -> None:
+    """One pass whose fetch of ``s1`` fails for a reason that is not a gap."""
+    ticks = [0.0]
+
+    def spend():
+        ticks[0] += 10_000
+
+    source = OutageSource() if how == "failed" else CutSource(spend)
+    pipeline.run_pass(
+        replace(cfg, pass_budget_seconds=60) if how == "cut" else cfg,
+        [source],
+        [Notifier()],
+        http=http_for({}),
+        clock=lambda: float(now),
+        sleep=lambda s: None,
+        monotonic=lambda: ticks[0],
+    )
+    error = _state(cfg)["source_health"]["s1"]["error"]
+    assert (pipeline.BUDGET_CUT_ERROR if how == "cut" else "HTTP 503") in error
+
+
+@pytest.mark.parametrize("previous_release", [False, True])
+@pytest.mark.parametrize("how", ["failed", "cut"])
+def test_a_gap_can_be_accepted_during_a_later_outage(tmp_path, how, previous_release):
+    cfg = config(tmp_path)
+    _pass(cfg, [_window("1001")], Notifier(), NOW)
+    assert _pass(cfg, [_window("1002")], Notifier(), NOW + 60) == 1
+    if previous_release:  # it recorded a gap in the health error only
+        state = _state(cfg)
+        state.pop("window_gaps", None)
+        cfg.store().save(state)
+    _outage(cfg, how, NOW + 120)
+    _outage(cfg, how, NOW + 180)
+
+    assert _cli(tmp_path, "s1", NOW + 240) == 0
+    assert "s1" not in _state(cfg)["windows"]
+    assert _cli(tmp_path, "s1", NOW + 240) == 1, "the gap is accepted once"
+    _outage(cfg, how, NOW + 300)
+    assert _cli(tmp_path, "s1", NOW + 360) == 1, "an outage after the action is not a gap"
+    assert _pass(cfg, [_window("1002")], Notifier(), NOW + 420) == 0
+    _outage(cfg, how, NOW + 480)
+    assert _cli(tmp_path, "s1", NOW + 540) == 1
+
+
+def test_a_window_that_overlaps_again_ends_the_gap(tmp_path):
+    cfg = config(tmp_path)
+    _pass(cfg, [_window("1001")], Notifier(), NOW)
+    assert _pass(cfg, [_window("1002")], Notifier(), NOW + 60) == 1
+    _outage(cfg, "failed", NOW + 120)
+    assert _pass(cfg, [_window("1001", "1002")], Notifier(), NOW + 180) == 0
+    _outage(cfg, "failed", NOW + 240)
+    assert not pipeline.in_window_gap(_state(cfg), "s1")
+    assert _cli(tmp_path, "s1", NOW + 300) == 1
+
+
+def test_removing_a_source_ends_its_gap_and_disabling_it_does_not(tmp_path):
+    cfg = config(tmp_path)
+    _pass(cfg, [_window("1001")], Notifier(), NOW)
+    assert _pass(cfg, [_window("1002")], Notifier(), NOW + 60) == 1
+    _pass(cfg, [], Notifier(), NOW + 120)  # still declared, so only disabled
+    assert pipeline.in_window_gap(_state(cfg), "s1")
+
+    path = tmp_path / "config.yml"
+    path.write_text(path.read_text().replace("  - id: s1\n    type: rss\n    url: https://feeds.example.com/a\n", ""))
+    _pass(cli.load_config(path, {}), [], Notifier(), NOW + 180)
+    assert not pipeline.in_window_gap(_state(cfg), "s1")
+    assert "s1" not in _state(cfg)["window_gaps"]
+
+
+def test_sources_page_accepts_a_gap_during_an_outage(tmp_path):
+    cfg = config(tmp_path)
+    _pass(cfg, [_window("1001")], Notifier(), NOW)
+    assert _pass(cfg, [_window("1002")], Notifier(), NOW + 60) == 1
+    _outage(cfg, "failed", NOW + 120)
+    client, _, runtime = make_client(tmp_path, body=GAP_BODY, state=_state(cfg))
+    form = {"csrf": sign_in(client), "id": "s1"}
+
+    listed = client.get("/sources").text
+    assert "HTTP 503" in listed
+    assert "still in a window gap" in listed
+    assert "action='/sources/accept-gap'" in listed
+    assert client.post("/sources/accept-gap", data=form).status_code == 200
+    assert client.post("/sources/accept-gap/confirm", data=form, follow_redirects=False).status_code == 303
+    assert "s1" not in runtime.cfg.store().load()["windows"]
     assert client.post("/sources/accept-gap/confirm", data=form).status_code == 409

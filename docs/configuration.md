@@ -771,8 +771,9 @@ document it has not read yet was listed more than 12 hours ago ([CSAF directorie
 
 A source in a gap keeps its last trusted window and stays failed until a full window shares an entry with it
 again. A FreshRSS query with more entries than one export, or a source disabled for long, may never do that.
-You can then accept the loss for that one source, with the **Accept gap** button on `/sources` (it asks you to
-confirm) or from a shell:
+An outage or a pass budget cut in between changes the error on `/sources`, but the source is still in the gap.
+You can accept the loss for that one source at any time in the gap, with the **Accept gap** button on `/sources`
+(it asks you to confirm) or from a shell:
 
 ```sh
 advisory-radar accept-gap <source-id>

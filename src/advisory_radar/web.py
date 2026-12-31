@@ -6538,10 +6538,14 @@ def create_app(
             # 0 is the state's "never", not midnight 1970: a source that has not succeeded must say so.
             attempt = _when(record.get("at")) if record.get("at") else "never"
             success = _when(record.get("ok_at")) if record.get("ok_at") else "never"
-            # A gap error names the way out, so it is shown whole, with the button under it.
+            # A gap error names the way out, so it is shown whole, with the button under it. A later failure replaces
+            # that error but not the gap, so the cell then says why the button is there.
             gap = pipeline.in_window_gap(stored_state, identifier)
-            error_cell = (esc(error) if gap else _short(error, 90)) if error else ""
+            gap_error = error.startswith(pipeline.GAP_ERROR_PREFIX)
+            error_cell = (esc(error) if gap_error else _short(error, 90)) if error else ""
             if gap:
+                if not gap_error:
+                    error_cell += "<br><span class='muted small'>still in a window gap</span>"
                 error_cell += (
                     f"<form method='post' action='/sources/accept-gap'>{csrf}"
                     f"<input type='hidden' name='id' value='{esc(identifier)}'>"

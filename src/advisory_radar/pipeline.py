@@ -106,21 +106,33 @@ def _adobe_turn(
 
 #: Top-level state maps owned per source id by ``source.commit(state)`` (feed validators and poll cursors).
 _SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf")
-#: How the health error of a source stopped by a window gap starts; ``in_window_gap`` reads it back.
+#: How the health error of a source stopped by a window gap starts. Releases before the ``window_gaps`` key recorded
+#: a gap only there, so ``in_window_gap`` still reads it.
 GAP_ERROR_PREFIX = "window gap:"
 
 
 def in_window_gap(state: Mapping, source_id: str) -> bool:
-    """Whether the source's last outcome is a window gap that nobody has accepted yet."""
+    """Whether the source has a window gap that is neither accepted nor ended by a window that could be adopted.
+
+    ``window_gaps`` holds it apart from the health error, which any later outcome (an outage, a budget cut) replaces.
+    """
+    windows = state.get("windows")
+    if not isinstance(windows, dict) or source_id not in windows:
+        return False
+    gaps = state.get("window_gaps")
+    if isinstance(gaps, dict) and source_id in gaps:
+        return True
     health = state.get("source_health")
     record = health.get(source_id) if isinstance(health, dict) else None
-    windows = state.get("windows")
-    return (
-        isinstance(record, dict)
-        and str(record.get("error", "")).startswith(GAP_ERROR_PREFIX)
-        and isinstance(windows, dict)
-        and source_id in windows
-    )
+    return isinstance(record, dict) and str(record.get("error", "")).startswith(GAP_ERROR_PREFIX)
+
+
+def _open_gaps(state: dict) -> dict:
+    """The attached ``window_gaps`` map (source id -> epoch the gap was recorded); a damaged one is replaced."""
+    gaps = state.get("window_gaps")
+    if not isinstance(gaps, dict):
+        gaps = state["window_gaps"] = {}
+    return gaps
 
 
 def accept_gap(store: Store, source_id: str, now: int) -> bool:
@@ -134,6 +146,7 @@ def accept_gap(store: Store, source_id: str, now: int) -> bool:
     if state is None or not in_window_gap(state, source_id):
         return False
     state["windows"].pop(source_id)
+    _open_gaps(state).pop(source_id, None)
     feeds_state = state.get("feeds")
     if isinstance(feeds_state, dict):
         feeds_state.pop(source_id, None)
@@ -171,7 +184,7 @@ def _drop_removed_sources(
     else:
         for stale in [source_id for source_id in carried if source_id not in declared_ids]:
             carried.pop(stale, None)
-        for stored in (state.get(key) for key in (*_SOURCE_COMMIT_KEYS, "windows", "accepted_gaps")):
+        for stored in (state.get(key) for key in (*_SOURCE_COMMIT_KEYS, "windows", "window_gaps", "accepted_gaps")):
             if isinstance(stored, dict):
                 for stale in [source_id for source_id in stored if source_id not in declared_ids]:
                     stored.pop(stale, None)
@@ -379,6 +392,11 @@ def _run_pass(
     # reaches disk, so the first window was lost and the 24h cache was never persisted.
     windows = _source_windows(state)
     stored_windows = dict(windows)  # what the previous pass observed, for the gap check
+    # Before anything below can replace the health error, which is all an earlier release recorded of a gap.
+    window_gaps = _open_gaps(state)
+    for source_id in windows:
+        if in_window_gap(state, source_id):
+            window_gaps.setdefault(source_id, now)
     cache = state.setdefault("cache", {})
     live_guids: set[str] = set()
     gap = False
@@ -487,6 +505,7 @@ def _run_pass(
             # Fail closed: do not adopt a window we cannot trust. The next pass compares against the same
             # trusted window, so a genuinely recovered export clears the gap and a damaged one keeps failing.
             gap = True
+            window_gaps.setdefault(source.id, now)
             _record_health(
                 state,
                 source.id,
@@ -614,6 +633,7 @@ def _run_pass(
         new_window = [item.guid for item in window.items] if window is not None else None
         if window is not None:
             windows[source.id] = new_window
+            window_gaps.pop(source.id, None)  # adopted, so there is a trusted window again
             # Health follows the same rule as the validators: recorded only once this window's candidates are
             # durable, so a crash between fetch and classification cannot report a source healthy for work it
             # never queued.
