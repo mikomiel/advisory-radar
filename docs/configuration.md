@@ -899,6 +899,13 @@ What bounds the lookups of one pass is therefore explicit, and none of it is a s
 | NVD requests the drain may make of those | 5, so a large advisory cannot leave the new items without a score |
 | Candidates classified, per source | 15, each looking up at most 10 CVEs |
 
+**A rejected NVD key.** `nvd_api_key` is optional. NVD answers an unknown, expired or inactive key with an empty 404
+and the header `message: Invalid apiKey.`. Such an answer is a failed lookup, not "no score": nothing is cached and
+the advisory is not suppressed for it. The pass logs one warning, without the key, and sends no further NVD request;
+the other CVEs that needed NVD in that pass count as failed too. The dashboard shows "NVD API key: rejected" until
+NVD answers a later request with the key or the setting is removed. Replace the key, or remove it to use the
+anonymous limit.
+
 **KEV evidence does not wait.** A capped CVE is read against the KEV catalogue on every pass, whatever the budget
 left: the catalogue is a local set, so this costs no request. A CVE that is listed is escalated to critical in that
 pass, not on its daily clock, and an item that names a listed CVE is sent critical even when the pass budget is

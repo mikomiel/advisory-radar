@@ -3262,6 +3262,17 @@ def create_app(
                         f"{coverage.measured} measured · {coverage.deferred} deferred · {coverage.failed} failed · "
                         f"{coverage.kev_only} KEV-only",
                     ),
+                    *(
+                        [
+                            (
+                                "NVD API key",
+                                f"{_badge('rejected', 'warning')} NVD refused it when last asked: check "
+                                "<code>nvd_api_key</code>. Scores only NVD has stay unmeasured.",
+                            )
+                        ]
+                        if state.get("nvd_key_rejected") is True and runtime.cfg.nvd_api_key
+                        else []
+                    ),
                     (
                         "Oldest outstanding enrichment",
                         f"{esc(_age_text(coverage.oldest_age))}"
