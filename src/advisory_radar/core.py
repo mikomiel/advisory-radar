@@ -3989,7 +3989,12 @@ def sweep_kev(
         since = _event_at(record)
         if outcome == "panel":
             # The record is about the first sight. A CVE that rose from the panel since then was sent.
-            sent = [event for _, event in delivery_events(state, cve) if event.get("outcome") == "delivered"]
+            # A message about another CVE of the same advisory did not name it.
+            sent = [
+                event
+                for _, event in delivery_events(state, cve)
+                if event.get("outcome") == "delivered" and cve in _stored_list(event.get("cves"))
+            ]
             if sent:
                 before, since = "sent_critical" if _is_critical(sent[0]) else "sent", _event_at(sent[0])
         scores = first.get("scores")
@@ -3998,6 +4003,7 @@ def sweep_kev(
         if before == "suppressed" and entry_thresholds.level_rule == "takeover":
             before = "low_impact"  # This rule suppresses by impact too, whatever the score.
         cached = state["cache"].get(cve) or {}  # Still there when the CVE is watched: what the message says of it.
+        note = unsent_note(state, cve) or {}
         _queue_escalation(
             state,
             cve,
@@ -4007,8 +4013,8 @@ def sweep_kev(
             now,
             before=before,
             since=since,
-            title=str(first.get("source") or watch.get("title") or cve),
-            link=str(first.get("link") or watch.get("link") or ""),
+            title=str(first.get("source") or watch.get("title") or note.get("title") or cve),
+            link=str(first.get("link") or watch.get("link") or note.get("link") or ""),
             kev=True,
             thresholds=entry_thresholds,
             language=language,
@@ -4065,7 +4071,8 @@ def render_adobe(
     """(title, body) of a message about an Adobe Commerce bulletin, within the limits of ``render``.
 
     ``exploited`` names an ``adobe.exploited.*`` text and ``login`` is the answer of ``_login_answer``. ``ids`` are the
-    CVEs that a KEV follow-up is about. The fixed versions are page text and are cut only between two versions.
+    CVEs that a KEV follow-up is about. It reads no page, so it sends the reader to the link for the fixed versions.
+    Those are page text and are cut only between two versions.
     """
     facts = [
         messages.text(language, "adobe.exploited", answer=messages.text(language, f"adobe.exploited.{exploited}")),
@@ -4085,7 +4092,7 @@ def render_adobe(
     def build(name: int, affected: int, versions: int, words: int, full: bool) -> tuple[str, list[str]]:
         return title, [
             _sentence([*named, *facts] if full else facts),
-            hotfix or _versions_line("", fixed, versions, language),
+            hotfix or _versions_line("", fixed if detail or not ids else None, versions, language),
             messages.text(language, "adobe.decision") if decision else "",
         ]
 

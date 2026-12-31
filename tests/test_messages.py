@@ -208,7 +208,7 @@ ADOBE_NEW_PL = lines(
 )
 ADOBE_KEV_PL = lines(
     "CVE-2026-1001 - ataki: tak (CISA KEV) - maks. CVSS: brak danych - wymaga konta: brak danych  ",
-    "Poprawka: brak danych  ",
+    "Poprawka: patrz link  ",
     "Do decyzji: czy powiadomić klientów?  ",
     f"<{ADOBE_PAGE}apsb26-01.html>",
 )

@@ -213,7 +213,8 @@ suppressed to warning is recorded in the panel too.
   CVE list stayed unreadable, one that names several GHSA ids of which one gave no answer, and one that only names CVEs
   that are on record and no longer watched
 - one warning for an advisory whose CVEs still have no score when they leave the watch, after 14 days, or after 30 days
-  while a lookup is outstanding. It names those CVEs together.
+  while a lookup is outstanding. It names the CVEs that leave together. A CVE of the same advisory that leaves later
+  gets its own warning.
 
 **The trade-off.** About half of the CVEs that the KEV catalogue gained in 2026 do not match the level rule from their
 score alone. Under `panel` you see those only in the panel until their exploitation is confirmed. Read the panel
@@ -1178,7 +1179,7 @@ The window ends the daily re-scores, not the reading of the KEV catalogue. Every
 the CVEs this installation has on record, however old, and costs no request for it. A CVE that was added to KEV on or
 after the day (UTC) it was first seen here gets one critical escalation. That holds whether its first message was a
 warning, was already critical for another reason such as its vector, or was never sent (recorded as backlog,
-suppressed or in the panel). The message has the title and the link of the first one when the state still has them, and says what you were told.
+suppressed or in the panel). The message has the title and the link of the first one, or of the note in the panel, when the state still has them, and says what you were told.
 
 - To hear about an addition whose CVE is not on record, add a [`kev` source](sources.md#cisa-kev-catalogue).
 - An entry outside the watchlist's scope, a CVE that was already listed when its first message was written, and an

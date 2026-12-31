@@ -176,6 +176,34 @@ def test_a_late_kev_addition_reports_what_was_sent_before_it():
         assert state["pending"] == []
 
 
+def test_a_late_kev_addition_keeps_the_title_and_the_link_of_the_panel():
+    state = in_panel()
+    late = NOW + 40 * DAY
+    core._prune(state, late)
+    assert not state["watch"]
+    core.sweep_kev(state, {CVE: late // DAY}, late, thresholds=TAKEOVER)
+    message = deliver_one(state, late)
+    assert "Vendor note" in message["title"] and "https://vendor.example.com/a" in message["body"]
+
+
+def test_a_message_about_another_cve_of_the_advisory_told_nothing_about_this_one():
+    state, other = in_panel(), "CVE-2099-0999"
+
+    def http(method, url, headers, body):
+        if other not in url:
+            return network(cna=[(7.8, LOCAL)], nvd=[])(method, url, headers, body)
+        status, replied, answer = network(cna=[(9.8, RCE)], nvd=[])(method, url, headers, body)
+        return status, replied, answer.replace(CVE.encode(), other.encode())
+
+    classify(state, http, f"{CVE} {other}", now=NOW + DAY)
+    sent = deliver_one(state, NOW + DAY)
+    assert sent["cves"] == [other] and CVE not in sent["title"] + sent["body"]
+    late = NOW + 40 * DAY
+    core._prune(state, late)
+    core.sweep_kev(state, {CVE: late // DAY}, late, thresholds=TAKEOVER)
+    assert SENT_NOTHING in deliver_one(state, late)["body"]
+
+
 def test_a_rise_from_suppressed_to_warning_is_a_record_and_the_next_rise_is_sent():
     state = core.new_state()
     classify(state, network(cna=[(7.5, DOS)]))
