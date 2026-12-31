@@ -316,6 +316,127 @@ def test_a_cve_that_never_gets_a_score_is_sent_once_when_its_watch_ends():
     assert "Previously sent as a warning" in deliver_one(state, late)["body"]
 
 
+def unscored(**cna):
+    """Providers that answer in full about any CVE and have no score for it."""
+
+    def http(method, url, headers, body):
+        if url.startswith(core.CVE_ORG_URL):
+            document = {"cveMetadata": {"cveId": url.rsplit("/", 1)[1]}, "containers": {"cna": {"metrics": [], **cna}}}
+            return 200, {}, json.dumps(document).encode()
+        if url.startswith(core.EPSS_URL):
+            return 200, {}, b'{"data": []}'
+        cve = url.split("=")[1]
+        return 200, {}, json.dumps({"vulnerabilities": [{"cve": {"id": cve, "metrics": {}}}]}).encode()
+
+    return http
+
+
+RANGE = [
+    {
+        "product": "Example",
+        "defaultStatus": "unaffected",
+        "versions": [{"version": "1.0", "lessThan": "1.4.2", "status": "affected"}],
+    }
+]
+
+
+def test_the_last_warning_of_an_unscored_cve_names_the_versions_that_are_on_record():
+    state = core.new_state()
+    classify(state, unscored(affected=RANGE))
+    end = NOW + core.REEVAL_WINDOW + 1
+    core._prune(state, end, core.send_unmeasured(state, end, thresholds=TAKEOVER))
+    body = deliver_one(state, end)["body"]
+    assert "before 1.4.2" in body and "Fixed version: 1.4.2" in body
+
+
+def test_a_backlog_of_unscored_cves_enters_the_queue_a_few_at_a_time_and_none_is_lost():
+    state = core.new_state()
+    cves = [f"CVE-2099-{number:04}" for number in range(1, 13)]
+    for offset, cve in enumerate(cves):
+        classify(state, unscored(), cve, now=NOW + offset)
+    now, told, passes_needed = NOW + core.REEVAL_WINDOW + DAY, [], 0
+    while state["watch"]:
+        owed = core.send_unmeasured(state, now, thresholds=TAKEOVER)
+        core._prune(state, now, owed)
+        queued = [entry["cves"][0] for entry in state["pending"]]
+        assert 0 < len(queued) <= core.UNMEASURED_PER_PASS < core.DELIVERY_CAP
+        assert set(state["watch"]) == owed == set(cves) - set(told) - set(queued)
+        told += queued
+        state["pending"].clear()
+        now, passes_needed = now + 900, passes_needed + 1
+    assert told == cves, "each once, the oldest first"
+    assert passes_needed == 6
+
+
+def test_a_queue_that_does_not_move_gets_no_more_unscored_warnings():
+    state = core.new_state()
+    for number in range(1, 13):
+        classify(state, unscored(), f"CVE-2099-{number:04}", now=NOW + number)
+    for step in range(10):
+        now = NOW + core.REEVAL_WINDOW + DAY + step
+        core._prune(state, now, core.send_unmeasured(state, now, thresholds=TAKEOVER))
+    waiting = {cve for entry in state["pending"] for cve in entry["cves"]}
+    assert len(state["pending"]) == core.DELIVERY_CAP
+    assert len(waiting | set(state["watch"])) == 12 and not waiting & set(state["watch"])
+
+
+def test_a_late_kev_addition_says_what_was_measured_long_after_the_watch():
+    state = in_panel()
+    late = NOW + 60 * DAY
+    core._prune(state, late)
+    assert not state["watch"]
+    core.sweep_kev(state, {CVE: late // DAY}, late, thresholds=TAKEOVER)
+    assert state["pending"][0]["scores"] == {CVE: 7.8}
+    message = deliver_one(state, late)
+    assert "CVSS 7.8" in message["body"] and "not known yet" not in message["title"]
+    core._prune(state, NOW + core.UNSENT_KEEP)
+    assert CVE not in state["cache"], "the evidence leaves with the note"
+
+
+def test_the_evidence_kept_for_the_panel_is_bounded_and_the_newest_stays(monkeypatch):
+    monkeypatch.setattr(core, "MAX_PANEL_EVIDENCE", 2)
+    state = core.new_state()
+    cves = [f"CVE-2099-{number:04}" for number in range(1, 5)]
+    for offset, cve in enumerate(cves):
+        classify(state, unscored(), cve, now=NOW + offset)
+    core._prune(state, NOW + 60 * DAY)
+    assert not state["watch"] and set(state["cache"]) == set(cves[2:])
+
+
+def test_the_cves_that_are_watched_take_no_room_from_the_evidence_of_the_others(monkeypatch):
+    monkeypatch.setattr(core, "MAX_PANEL_EVIDENCE", 2)
+    state, late = core.new_state(), NOW + 20 * DAY
+    classify(state, unscored(), "CVE-2099-0001")
+    for number in range(2, 6):
+        classify(state, unscored(), f"CVE-2099-{number:04}", now=late - 2 * DAY)
+    core._prune(state, late)
+    assert "CVE-2099-0001" not in state["watch"] and len(state["watch"]) == 4
+    assert "CVE-2099-0001" in state["cache"]
+
+
+def test_a_second_advisory_about_attacks_sends_nothing_and_is_remembered():
+    news = f"{CVE}: attackers have exploited this flaw."
+    state = in_panel()
+    classify(state, network(cna=[(7.8, LOCAL)]), news, now=NOW + 60)
+    assert state["pending"] == []
+    again(state, network(cna=[(9.8, RCE)]), NOW + DAY)
+    assert "exploitation status unknown" in deliver_one(state, NOW + DAY)["body"]
+    # The same while the first message still waits: the flag travels with it to the watch.
+    state = core.new_state()
+    classify(state, network(cna=[(7.8, LOCAL)]), panel=False)
+    classify(state, network(cna=[(7.8, LOCAL)]), news, now=NOW + 60, panel=False)
+    deliver_one(state, NOW + 120)
+    assert state["watch"][CVE]["attacks"] is True
+
+
+def test_an_escalation_from_the_panel_remembers_that_the_vendor_wrote_about_attacks():
+    state = core.new_state()
+    classify(state, network(cna=[(7.8, LOCAL)]), f"{CVE} is actively exploited in the wild.")
+    assert outcome(state) == "panel"
+    again(state, network(cna=[(9.8, RCE)]), NOW + DAY)
+    assert "exploitation status unknown" in deliver_one(state, NOW + DAY)["body"]
+
+
 def test_the_first_score_replaces_the_reason_on_the_page_and_outlasts_the_watch():
     state = in_panel(None)
     assert core.unsent_note(state, CVE)["reason"].startswith("not scored yet")

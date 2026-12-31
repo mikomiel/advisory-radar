@@ -214,7 +214,8 @@ suppressed to warning is recorded in the panel too.
   that are on record and no longer watched
 - one warning for an advisory whose CVEs still have no score when they leave the watch, after 14 days, or after 30 days
   while a lookup is outstanding. It names the CVEs that leave together. A CVE of the same advisory that leaves later
-  gets its own warning.
+  gets its own warning. A pass queues at most two of these, and none while five messages wait in the queue. The
+  others stay watched until their turn.
 
 **The trade-off.** About half of the CVEs that the KEV catalogue gained in 2026 do not match the level rule from their
 score alone. Under `panel` you see those only in the panel until their exploitation is confirmed. Read the panel
@@ -552,8 +553,9 @@ Affected: before 1.31.2. Fixed version: see the link
    starts with `NOW`. Then come the product (or the advisory's heading, cut to fit) and what the vulnerability allows.
    A routing `tag` is still `critical` or `warning`.
 2. The CVE that decided the level, how many more the advisory names, its CVSS when one was measured, and its
-   exploitation status. `no known exploitation yet` is written only when the KEV catalogue could be read; otherwise the
-   status is `unknown`. A high EPSS is a forecast and is never written as exploitation.
+   exploitation status. `no known exploitation yet` is written only when the KEV catalogue could be read and the
+   vendor's text does not mention attacks; otherwise the status is `unknown`, and the link says more. A high EPSS is
+   a forecast and is never written as exploitation.
 3. The affected versions from the CVE.org record of that CVE, and the fixed version. The fixed version comes from a PHP
    or Node.js release page, or from a record that states one affected range with an end. Otherwise it is `unknown`.
    `see the link` replaces it when the CVEs of the advisory have different fixes, and for a Debian advisory, because
@@ -563,8 +565,9 @@ Affected: before 1.31.2. Fixed version: see the link
    characters. A link that is not a public `https` address is left out.
 
 `remote code execution` and `login bypass` are written only when a CWE id or the vendor's own text says so and the vector
-is reachable over the network. A text with a denial anywhere in it is not a claim. The vendor's text is used only when the advisory is
-about one vulnerability. Without such a statement a critical takeover is a `remote takeover risk`.
+is reachable over the network. A text with a denial anywhere in it is not a claim, and neither is a statement about the
+words, such as "remote code execution is unavailable". The vendor's text is used only when the advisory is about one
+vulnerability. Without such a statement a critical takeover is a `remote takeover risk`.
 
 An Adobe Commerce bulletin keeps the same limits. It names the bulletin, whether it is exploited, the highest CVSS,
 whether a login is needed, the fixed versions, and the link. A critical one also asks whether customers must be told.
@@ -1126,7 +1129,8 @@ for that lookup.
 **The window.** A watched CVE is re-evaluated for 14 days after its message. While its enrichment is outstanding
 (`kev_only`, `deferred` or `failed`) it is kept for up to 30 days instead, so a CVE the passes could not measure in
 time is not dropped unmeasured. It goes back to the 14-day rule once it is measured, and it is dropped at 30 days
-whatever its state. The dashboard states both numbers beside the counts.
+whatever its state, except while its last warning waits for its turn (see `warnings`). The dashboard states
+both numbers beside the counts.
 
 ### A CVE without a score
 

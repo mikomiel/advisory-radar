@@ -26,6 +26,7 @@ import datetime
 import fnmatch
 import hashlib
 import hmac
+import itertools
 import json
 import logging
 import math
@@ -35,7 +36,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -104,6 +105,9 @@ BACKLOG_AGE = 7 * DAY
 #: not be read. Age alone then says nothing about whether it is history (see ``_is_history``).
 BACKLOG_OUTAGE_SLACK = DAY
 DELIVERY_CAP = 5
+#: Advisories whose watch ends without a score that one pass may queue (``send_unmeasured``). With KEV_SWEEP_PER_PASS
+#: it fills DELIVERY_CAP at most, and an outage of the providers cannot put its whole backlog in the queue at once.
+UNMEASURED_PER_PASS = 2
 #: A pending message that fails this many attempts, or whose first attempt is older than PARK_AFTER, is parked.
 #: A notifier may answer 4xx when one of its own legs fails while others already posted. This cap is therefore
 #: also the bound on duplicate posts of one message: at most MAX_DELIVERY_ATTEMPTS per notifier, then it waits
@@ -163,10 +167,13 @@ MAX_EVIDENCE_TEXT = 300
 UNSENT_KEEP = 90 * DAY
 MAX_UNSENT_TITLE = 120
 MAX_UNSENT_LINK = 300
-#: The distinct CVSS vectors one note keeps; the pages show the rest of the evidence only while a CVE is watched.
+#: The distinct CVSS vectors one note keeps.
 MAX_UNSENT_VECTORS = 5
 #: The newest notes kept, whatever their age: the first read of many long feeds must not multiply the state document.
 MAX_UNSENT = 5000
+#: The CVEs of the newest panel notes whose measured evidence stays in the cache after their watch ended, so that a
+#: late KEV message can say what was measured. Evidence is much larger than a note, hence the lower number.
+MAX_PANEL_EVIDENCE = 500
 
 #: The bars of the ``takeover`` rule (``critical_reason``). Constants, not settings: ``critical_cvss`` moves only the
 #: EPSS rule and the ``cvss`` rule.
@@ -2077,14 +2084,39 @@ _BYPASS_WORDS = re.compile(
 _DENIAL = re.compile(
     r"\b(?:no|not|none|never|nor|neither|without|cannot|unable|unlike|unlikely|impossible|hardly|instead|rather)\b"
     r"|n['’]t\b|\b(?:prevent|block|mitigat|protect|disput|reject|den(?:y|ie)|refut|theoretical|exclu|"
-    r"false|fail|rule[sd]? out|harden)|\?",
+    r"false|fail|rule[sd]? out|harden|disabl|remov|eliminat|avoid|una(?:vailab|ffected)|uns(?:upport|uccess)|"
+    r"unreach|unexploit|inactive|incapable)|\?",
+    re.I,
+)
+#: The words are the subject of a statement about them ("remote code execution is/was/has been ..."). What follows can
+#: be any denial, so only "is possible" is read as a claim.
+_ABOUT_IT = re.compile(
+    r"\s+(?:is|are|was|were|has|have|had|remains?|becomes?|became|seems?|appears?|requires?|needs?|depends?|will|would|"
+    r"should|must)\b(?!\s+(?:also\s+|then\s+)?possible\b)",
+    re.I,
+)
+#: The publisher's text speaks of attacks that happen. Denials match too: this never says that a flaw is exploited, it
+#: only withdraws "no known exploitation yet", which rests on CISA alone. "Can be exploited by" is not such a text.
+_ATTACK_WORDS = re.compile(
+    r"\bin[\s-]the[\s-]wild\b|\b(?:zero|0)[\s-]?days?\b|\bunder\s+(?:\w+\s+)?(?:attack|exploitation)\b"
+    r"|\b(?:actively|widely|currently|already|known|being|been|is|was|were)\s+(?:\w+ly\s+)?exploited\b"
+    r"|\bknown\s+to\s+be\s+(?:\w+ly\s+)?exploited\b|\b(?:has|have)\s+(?:(?:\w+ly|already)\s+)?exploited\b"
+    r"|\b(?:are|is|actors|attackers|been)\s+(?:(?:\w+ly|already)\s+)?exploiting\b|\bactors\s+(?:\w+ly\s+)?exploit\b"
+    r"|\bbeing\s+(?:\w+ly\s+)?attacked\b"
+    r"|\bexploited\s+(?:in|as\s+part\s+of)\s+(?:\w+\s+){0,2}(?:attacks?|campaigns?)\b"
+    r"|\b(?:active|ongoing|known|limited|targeted|widespread|mass|observed|confirmed)\s+(?:exploitation|attacks?)\b"
+    r"|\b(?:exploitation|attacks?)\s+(?:attempts?|(?:(?:of|on|against|using)\s+[^.;]{1,80}?\s)?"
+    r"(?:has|have|is|was|were)\s+(?:\w+\s+){0,2}"
+    r"(?:observed|detected|confirmed|reported|seen))\b"
+    r"|\b(?:aware|reports?)\s+(?:of|that)\s+(?:\w+\s+){0,6}?(?:exploit(?:s|ed|ation|ing)?|attack(?:s|ers)?)\b",
     re.I,
 )
 
 
 def _claims(text: str, words: re.Pattern[str]) -> bool:
     """Whether the vendor's text says it, and holds no denial at all: a list or an abbreviation hides sentence ends."""
-    return bool(words.search(text)) and not _DENIAL.search(text)
+    found = [match.end() for match in words.finditer(text)]
+    return bool(found) and not _DENIAL.search(text) and not any(_ABOUT_IT.match(text, end) for end in found)
 
 
 def _impact(
@@ -2203,6 +2235,7 @@ def render(
     kev: bool = False,
     escalated: bool = False,
     vendor_text: str = "",
+    attacks: bool = False,
     unmeasured: int = 0,
     fixed: Sequence[str] | None = (),
     fixed_key: str = "versions.fixed",
@@ -2219,7 +2252,8 @@ def render(
     or ``excerpt`` (the publisher's words), and the link. The rest of the evidence is on the advisory page.
 
     ``subject``, ``excerpt`` and the versions are feed text: they are escaped, made one line and their mentions are
-    broken. ``impact`` replaces the text that ``_impact`` would give. ``ids`` are the vulnerabilities of the message,
+    broken. ``attacks`` says that the publisher writes about attacks (``_ATTACK_WORDS``), so nothing here says that none
+    are known. ``impact`` replaces the text that ``_impact`` would give. ``ids`` are the vulnerabilities of the message,
     ``unmeasured`` how many of them beside the deciding one were not measured, and ``fixed`` the versions (or, with
     ``fixed_key``, the release lines) that a release fixes, or None when no one version answers. ``packaged`` is an
     advisory of a distribution, whose own version numbers the CVE record does not know.
@@ -2233,7 +2267,7 @@ def render(
     elif decider.facts.ssvc == "active":
         exploited = "ssvc"
     else:  # KEV lists CVE ids only, so it says nothing about an advisory without one.
-        exploited = "none" if kev_known and decider.identifier.startswith("CVE-") else "unknown"
+        exploited = "none" if kev_known and not attacks and decider.identifier.startswith("CVE-") else "unknown"
     facts = [messages.text(language, f"exploitation.{exploited}")]
     if decider.label is not None:
         facts.insert(0, messages.text(language, "metrics.cvss_label", score=f"{decider.label:.1f}"))
@@ -2275,14 +2309,26 @@ def new_state() -> dict:
     return {"schema": STATE_SCHEMA, "seen": {}, "pending": [], "parked": [], "watch": {}, "cache": {}}
 
 
-def _prune(state: dict, now: int) -> None:
-    # Watched for REEVAL_WINDOW, and longer (``enrichment.EXTENDED_WINDOW``) while its enrichment is outstanding.
+def _prune(state: dict, now: int, owed: Container[str] = ()) -> None:
+    # Watched for REEVAL_WINDOW, and longer (``enrichment.EXTENDED_WINDOW``) while its enrichment is outstanding, or
+    # while its last warning is ``owed`` (``send_unmeasured``).
     state["watch"] = {
-        cve: entry for cve, entry in state["watch"].items() if enrichment.keeps(entry, now, REEVAL_WINDOW)
+        cve: entry
+        for cve, entry in state["watch"].items()
+        if cve in owed or enrichment.keeps(entry, now, REEVAL_WINDOW)
     }
+    if "unsent" in state:
+        state["unsent"] = [note for note in _dicts(state["unsent"]) if now - _event_at(note) < UNSENT_KEEP]
     # A lookup trusts an entry for CACHE_TTL only (``Intel._fresh``). One about a CVE that is watched or still queued
-    # stays longer, so that a failed lookup leaves the older evidence and its time to show.
-    kept = set(state["watch"])
+    # stays longer, so that a failed lookup leaves the older evidence and its time to show. So does one about a CVE that
+    # is only in the panel: a late KEV addition is its first message (``sweep_kev``).
+    noted = (cve for note in reversed(state.get("unsent", ())) for cve in _stored_list(note.get("ids")))
+    held = (
+        cve
+        for cve in dict.fromkeys(noted)
+        if cve in state["cache"] and cve not in state["watch"] and _in_panel(state, cve)
+    )
+    kept = {*state["watch"], *itertools.islice(held, MAX_PANEL_EVIDENCE)}
     for entry in (*state["pending"], *state.get("parked", ())):
         kept.update(_stored_list(entry.get("ids")))
     state["cache"] = {
@@ -2290,8 +2336,6 @@ def _prune(state: dict, now: int) -> None:
         for key, entry in state["cache"].items()
         if now - entry["at"] < CACHE_TTL or key in kept or not kept.isdisjoint(_stored_list(entry.get("cves")))
     }
-    if "unsent" in state:
-        state["unsent"] = [note for note in _dicts(state["unsent"]) if now - _event_at(note) < UNSENT_KEEP]
 
 
 def _stored_list(value: object) -> list[str]:
@@ -2408,6 +2452,10 @@ def _watch_after_new_message(existing: object, incoming: dict) -> dict:
     """
     if not isinstance(existing, dict):
         return incoming
+    if existing.get("attacks") is True:  # What the publisher wrote belongs to neither side, and it is not taken back.
+        incoming = {**incoming, "attacks": True}
+    elif incoming.get("attacks") is True:
+        existing = {**existing, "attacks": True}
     told = incoming if _rank(incoming["level"]) >= _rank(existing.get("level")) else existing
     judged = incoming if _rank(incoming["judged"]) >= _rank(existing.get("judged")) else existing
     if told is judged:
@@ -2476,6 +2524,8 @@ def _delivered(
                 # The source that queued the entry, so a later evaluation applies its own numbers rather than
                 # the global block. An entry recorded before this key existed keeps judging by the global one.
                 record["source_id"] = source_id
+            if entry.get("attacks") is True:
+                record["attacks"] = True
             if "scores" in entry:  # A message queued before the key existed has no score on record: legacy.
                 record["cvss"] = entry["scores"].get(cve)
             # A delivery only ever raises the watch, as an escalation does: a message that names a CVE the entry
@@ -2590,6 +2640,25 @@ def _vector_texts(facts: Iterable[CveFacts], advisories: Iterable[dict | None] =
         rows += _cvss_rows(held or {})
     texts = (row[3] for row in rows if isinstance(row, list) and len(row) == 4 and isinstance(row[3], str))
     return list(dict.fromkeys(text for text in texts if text))[:MAX_UNSENT_VECTORS]
+
+
+def _vendor_text(item: Item) -> str:
+    """The publisher's words; the summary of a KEV row is CISA's, whose standard words read as a denial."""
+    return item.title if item.title_only else f"{item.title}\n{item.summary}"
+
+
+def _note_attacks(state: dict, item: Item, cves: Iterable[str]) -> None:
+    """Remember on the CVEs already watched or queued that this advisory writes about attacks on them.
+
+    A second advisory about a known CVE sends nothing, but a later message must not deny what it said.
+    """
+    if not _ATTACK_WORDS.search(_vendor_text(item)):
+        return
+    named = set(cves)
+    records = [entry for cve in named if isinstance(entry := state["watch"].get(cve), dict)]
+    waiting = (*state["pending"], *state.get("parked", ()))
+    for record in (*records, *(entry for entry in waiting if not named.isdisjoint(_stored_list(entry.get("cves"))))):
+        record["attacks"] = True
 
 
 def _backlog_reason(item: Item) -> str:
@@ -2760,6 +2829,8 @@ def _suppressed(
             "cvss": scores.get(cve),
             "thresholds": thresholds.snapshot(),
         }
+        if _ATTACK_WORDS.search(_vendor_text(item)):
+            watch["attacks"] = True  # So that a later message does not say that no exploitation is known.
         if cve in verdict.skipped:
             watch["kev_only"] = True  # Never looked up: ``enrichment`` owes it a measurement.
         if verdict.tag == "warning" and cve in (fallbacks or {}):
@@ -3133,6 +3204,8 @@ def classify_new(
     backlog = 0
     deferred: list[Item] = []
     ordered = sorted(items, key=lambda candidate: candidate.published or 0)
+    for item in ordered:
+        _note_attacks(state, item, item.explicit)
     for position, item in enumerate(ordered):
         if _is_history(item, now, last_ok, trusted):
             # History is decided before capacity: a full queue must not push an old item into carry, where
@@ -3289,6 +3362,7 @@ def classify_new(
         if all(identifier in claimed for identifier in identity):
             # Remember the alias so the next pass skips the OSV lookup, or the tracker or ChangeLog fetch. Another
             # branch of the same PHP release claimed these CVEs moments ago: this item is that release, not news.
+            _note_attacks(state, item, cves)  # A lookup named some of them.
             for alias in (*ghsas, *(identifier for identifier in explicit if identifier.startswith("DSA-")), *own):
                 if alias in claimed:
                     continue  # a queued message owns it and will record its own outcome
@@ -3367,6 +3441,7 @@ def classify_new(
             separate = [ghsa for ghsa in ghsas if ghsa not in aliases]
             # The vendor's words are about the CVE that decided only when the item is about nothing else.
             alone = osv_complete and len(cves) + len(separate) == 1
+            attacks = _ATTACK_WORDS.search(_vendor_text(item)) is not None
             title, body = render(
                 verdict.tag,
                 verdict.decider,
@@ -3377,8 +3452,8 @@ def classify_new(
                 thresholds=thresholds,
                 language=language,
                 kev=verdict.decider.identifier in kev,
-                # The summary of a KEV row holds the required action, whose standard words read as a denial.
-                vendor_text=(item.title if item.title_only else f"{item.title}\n{item.summary}") if alone else "",
+                vendor_text=_vendor_text(item) if alone else "",
+                attacks=attacks,
                 unmeasured=sum(not facts[cve].complete for cve in new_cves if cve != verdict.decider.identifier),
                 fixed=release.versions
                 if release
@@ -3420,6 +3495,7 @@ def classify_new(
                 "products": list(products),
                 # The heading then starts with the product names the item was matched on: see ``_left_scope``.
                 **({"by_name": True} if item.names else {}),
+                **({"attacks": True} if attacks else {}),
             }
             pending.append(queued)
             # Counted by the same rule as the entries already there: a warning queued inside the window is
@@ -3761,6 +3837,7 @@ def reevaluate(
             title=entry["title"],
             link=entry["link"],
             kev=True if cve in kev else (False if kev_known else None),
+            attacks=entry.get("attacks") is True,
             thresholds=entry_thresholds,
             language=language,
         )
@@ -3781,15 +3858,16 @@ def _queue_escalation(
     kev: bool | None,
     thresholds: Thresholds,
     language: str,
-    unmeasured: Sequence[str] = (),
+    attacks: bool = False,
+    unmeasured: Mapping[str, CveFacts] | None = None,
 ) -> None:
     """Queue the one message that tells a reader a CVE they may know about is now ``level``.
 
     ``before`` (an ``escalation.before.*`` text), ``since``, ``title`` and ``link`` are what is on record of the first
-    message or, when none was sent, of the first sight. ``unmeasured`` names the CVEs of one advisory, ``cve``
-    first, when the message says that they got no score (``send_unmeasured``).
+    message or, when none was sent, of the first sight. ``attacks`` is as in ``render``. ``unmeasured`` has the CVEs of
+    one advisory, ``cve`` first, when the message says that they got no score (``send_unmeasured``).
     """
-    cves = list(unmeasured) or [cve]
+    cves = list(unmeasured or [cve])
     heading, body = render(
         level,
         Decider(cve, facts, reason),
@@ -3800,6 +3878,7 @@ def _queue_escalation(
         thresholds=thresholds,
         language=language,
         kev=kev is True,
+        attacks=attacks,
         escalated=not unmeasured,
         impact=messages.text(language, "impact.still_unscored") if unmeasured else "",
         context=messages.text(
@@ -3809,7 +3888,7 @@ def _queue_escalation(
             day=_day(since),
         ),
         extra=messages.text(language, "note.unmeasured") if unmeasured else "",
-        fixed=_stated_fix([facts]),
+        fixed=_stated_fix(unmeasured.values() if unmeasured else [facts]),
         packaged=DSA_RE.match(title) is not None,
     )
     # No source_id and no products: an escalation is not a feed item, so routing falls through a
@@ -3836,12 +3915,31 @@ def _queue_escalation(
     )
 
 
-def send_unmeasured(state: dict, now: int, *, thresholds: Thresholds, language: str = DEFAULT_LANGUAGE) -> None:
+def _held_facts(state: Mapping, cve: str) -> CveFacts | None:
+    """The last complete lookup of the CVE that the cache still holds, however old it is; None without one."""
+    held = state["cache"].get(cve)
+    if not isinstance(held, dict):
+        return None
+    return CveFacts(
+        *(_number(held.get(key)) if key != "ssvc" else held.get(key) for key in ("cvss", "ssvc", "epss", "percentile")),
+        True,
+        remote_unauth=held.get("remote_unauth") is True,
+        evidence=held.get("evidence"),
+    )
+
+
+def send_unmeasured(
+    state: dict, now: int, *, thresholds: Thresholds, language: str = DEFAULT_LANGUAGE, limit: int = UNMEASURED_PER_PASS
+) -> set[str]:
     """Queue one warning per advisory in the panel whose CVEs leave the watch without ever getting a score.
 
     Called before ``_prune`` removes them. While a CVE is watched, a missing score is temporary and the panel is
     enough. Afterwards nothing measures it again, and a missing measurement must not become a silent loss. It does not
     depend on the ``warnings`` setting in force now: these CVEs were never sent, whatever the setting is.
+
+    At most ``limit`` are queued, the oldest first, and only while the queue holds fewer than ``DELIVERY_CAP`` messages:
+    one that quiet hours or a broken channel hold there would only be joined by more. The CVEs of the others are
+    returned. ``_prune`` must keep them watched, so that a later pass sends their warning, or a score ends the matter.
     """
     cache = state["cache"]
     ending: dict[tuple, list[str]] = {}
@@ -3854,12 +3952,16 @@ def send_unmeasured(state: dict, now: int, *, thresholds: Thresholds, language: 
             and entry.get("advisory_cvss") is None
         ):
             ending.setdefault((entry["since"], entry["title"], entry["link"]), []).append(cve)
-    for (_, title, link), cves in ending.items():
+    ordered = sorted(ending.items(), key=lambda group: group[0][0])
+    room = max(0, min(limit, DELIVERY_CAP - len(state["pending"])))
+    for (_, title, link), cves in ordered[:room]:
+        # A lookup can be complete and hold no score: the affected versions are known then.
+        facts = {cve: _held_facts(state, cve) or CveFacts(None, None, None, None, False) for cve in cves}
         _queue_escalation(
             state,
             cves[0],
             "warning",
-            CveFacts(None, None, None, None, False),
+            facts[cves[0]],
             None,
             now,
             before="panel",
@@ -3869,8 +3971,12 @@ def send_unmeasured(state: dict, now: int, *, thresholds: Thresholds, language: 
             kev=None,
             thresholds=thresholds,
             language=language,
-            unmeasured=cves,
+            unmeasured=facts,
         )
+    waiting = ordered[room:]
+    if waiting:
+        LOG.info("%d advisories without a score wait for a later pass to be sent", len(waiting))
+    return {cve for _, cves in waiting for cve in cves}
 
 
 def adobe_kev_told(state: Mapping) -> set[str]:
@@ -4005,13 +4111,16 @@ def sweep_kev(
         ):
             # The takeover rule suppresses by impact too, and it may have judged this CVE before the setting changed.
             before = "low_impact"
-        cached = state["cache"].get(cve) or {}  # Still there when the CVE is watched: what the message says of it.
+        # What was measured last, while the cache has it (``_prune``); else the score of the first message.
+        facts = _held_facts(state, cve) or CveFacts(None, None, None, None, False)
+        if facts.cvss is None:
+            facts = replace(facts, cvss=_number(score))
         note = unsent_note(state, cve) or {}
         _queue_escalation(
             state,
             cve,
             "critical",
-            CveFacts(_number(score), None, None, None, False, evidence=cached.get("evidence")),
+            facts,
             "kev",
             now,
             before=before,

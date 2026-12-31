@@ -458,8 +458,8 @@ def _run_pass(
         state.setdefault("panel_since", now)  # For the dashboard's upgrade notice.
     else:
         state.pop("panel_since", None)
-    core.send_unmeasured(state, now, thresholds=cfg.thresholds, **language_kwargs)
-    core._prune(state, now)
+    owed = core.send_unmeasured(state, now, thresholds=cfg.thresholds, **language_kwargs)
+    core._prune(state, now, owed)
     if not dry_run:
         # After ownership was settled above, which reads the snapshots it is about to move.
         retention.retire_deliveries(state, cfg.state_path, now)

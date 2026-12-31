@@ -236,7 +236,7 @@ def every_message(**options):
             yield escalation("critical", found, "kev", before=before, **options)
             if before in ("suppressed", "low_impact"):  # What a rise to warning can start from.
                 yield escalation("warning", found, None, before=before, kev=None, **options)
-    yield escalation("warning", UNREAD, None, before="panel", unmeasured=[longest, *MANY], **options)
+    yield escalation("warning", UNREAD, None, before="panel", unmeasured={longest: UNREAD, **MANY}, **options)
 
 
 @pytest.mark.parametrize("link", [LINK, LONG_LINK], ids=["link", "long-link"])
@@ -382,6 +382,13 @@ def test_a_range_that_does_not_fit_points_at_the_link():
         ("Remote code execution is hardly feasible.", TAKEN),
         ("Remote code execution was excluded by the vendor.", TAKEN),
         ("It cannot be used for an authentication bypass.", TAKEN),
+        ("Remote code execution is unavailable.", TAKEN),
+        ("Remote code execution has been switched off since 2.0.", TAKEN),
+        ("Remote code execution unavailable.", TAKEN),
+        ("This release disables remote code execution.", TAKEN),
+        ("Authentication bypass is a thing of the past.", TAKEN),
+        ("Remote code execution is possible.", RUNS_CODE),
+        ("A remote code execution vulnerability was found in the parser.", RUNS_CODE),
     ],
 )
 def test_the_vendor_text_is_a_claim_only_when_nothing_denies_it(text, said):
@@ -474,6 +481,49 @@ def test_a_warning_says_why_it_is_no_more(found, rule, english, polish):
         entry = new_message({CVE: found}, rule=rule, language=language)
         assert entry["tag"] == "warning" and impact(entry) == words
         assert ("CVSS" in entry["lines"][1]) == (found.cvss is not None), "a score is printed only when it was measured"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "This flaw is actively exploited.",
+        "We are aware of attacks that use this flaw.",
+        "The flaw has been widely exploited.",
+        "Exploitation has been observed.",
+        "Fixes a zero-day.",
+        "It was exploited\nin the wild.",
+        "Exploited in targeted attacks.",
+        "Servers are under active attack.",
+        "Attackers are exploiting this flaw.",
+        "Known to be exploited since May.",
+        "Attacks have been observed.",
+        "Exploitation of this vulnerability has been observed.",
+        f"Exploitation of {CVE} on unmitigated appliances has been observed.",
+        "Attackers are already exploiting this flaw.",
+        "Attackers have exploited this flaw.",
+        "The flaw is being actively attacked.",
+        "Threat actors exploit this vulnerability to deploy web shells.",
+    ],
+)
+@pytest.mark.parametrize("cves", [(CVE,), (CVE, "CVE-2099-0999")])
+def test_no_message_denies_the_attacks_that_the_vendor_writes_about(said, cves):
+    entry = new_message({cve: facts() for cve in cves}, text=said)
+    assert "exploitation status unknown" in entry["body"], "CISA confirms it or nobody does: this is no claim either"
+    assert entry["title"].startswith("CRITICAL")
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "It can be exploited by a remote attacker.",
+        "Successful exploitation gives full control.",
+        "Attackers could exploit this flaw.",
+        "Exploitation of this flaw is possible over the network.",
+        "No evidence of misuse.",
+    ],
+)
+def test_a_text_about_what_an_attacker_could_do_is_no_report_of_attacks(said):
+    assert "no known exploitation yet" in new_message({CVE: facts()}, text=said)["body"]
 
 
 def test_an_unread_kev_catalogue_is_unknown_and_never_a_no():
