@@ -6339,9 +6339,15 @@ def create_app(
             ""
             if present
             else _notice(
-                "Your product list is empty now, so every advisory is judged. <b>Saving one product narrows the "
-                "scope</b>: an advisory that matches no listed product is then dropped, also from the sources you "
-                "already have."
+                (
+                    "The configured watchlist does not exist, so every pass fails and nothing is judged. <b>Saving one "
+                    "product creates it</b>: an advisory that matches no listed product is then dropped."
+                    if document is None and runtime.cfg.watchlist_path is not None
+                    else "Your product list is empty now, so no advisory is dropped for its product; the exclusions "
+                    "and Debian packages on <a href='/watchlist'>the watchlist</a> apply all the same. <b>Saving one "
+                    "product narrows the scope</b>: an advisory that matches no listed product is then dropped, also "
+                    "from the sources you already have."
+                )
                 + (
                     ""
                     if document is not None

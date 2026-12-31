@@ -45,14 +45,18 @@ entry is old, so a new source of this kind can report old entries once.
 
 ## Your first list narrows the scope
 
-Without a watchlist, or with an empty one, every advisory that arrives is judged. **The first
-product you save changes that**: from then on, an advisory that matches no product in your list is
-dropped, also from the sources you already had. Tick everything you want to hear about.
+Without a saved watchlist every advisory that arrives is judged. A saved list without products drops
+none for its product, but its exclusions and Debian packages apply. **The first product you save
+changes that**: from then on, an advisory that matches no product in your list is dropped, also from
+the sources you already had. Tick everything you want to hear about.
+
+If `watchlist:` in the YAML file names a file that does not exist, every pass fails until the file is
+there. The picker says so, and the first product you save creates the file.
 
 When no list is saved yet, the packaged default accepts every Debian package (`*`). The save that adds
 your first Debian source replaces `*` with the packages of your products, and the page says so. A
-product that has no Debian package adds no Debian source, so `*` stays until then. If you run a product that is not in this catalogue, add its Debian packages on
-`/watchlist`. When a Debian source is already configured, `*` stays, and the picker shows that it is
+product that has no Debian package adds no Debian source, so `*` stays until then. If you run a
+product that is not in this catalogue, add its Debian packages on `/watchlist`. When a Debian source is already configured, `*` stays, and the picker shows that it is
 there. All other rows, packages and exclusions of a saved list stay, and the picker only adds to it.
 
 ## When a save is refused

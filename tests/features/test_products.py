@@ -332,6 +332,21 @@ def test_a_first_list_keeps_every_package_of_a_debian_source_that_is_already_the
     assert read_scope(tmp_path)["debian_source_packages"] == ["*"]
 
 
+def test_the_picker_does_not_promise_more_than_the_scope_in_force(panel, tmp_path):
+    write_scope(tmp_path, products=[], debian_source_packages=["openssl"])
+    page = panel.get("/watchlist/products").text
+    assert "every advisory is judged" not in page and "apply all the same" in page
+    path = tmp_path / "config.yml"
+    path.write_text(path.read_text() + f"watchlist: {tmp_path / 'data' / 'custom.json'}\n")
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN}
+    other = TestClient(create_app(Runtime.build(path, env), env, resolve=lambda host: ("93.184.216.34",)))
+    login = other.post("/login", data={"token": TOKEN}, follow_redirects=False)
+    other.cookies.set("advisory_radar_session", login.cookies.get("advisory_radar_session"))
+    assert "every pass fails" in other.get("/watchlist/products").text
+    assert pick(other, product="openssl").status_code == 303
+    assert "every pass fails" not in other.get("/watchlist/products").text
+
+
 def test_a_stale_page_writes_nothing(panel, tmp_path):
     state = envelope(panel)
     before = write_scope(tmp_path)
