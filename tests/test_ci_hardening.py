@@ -53,7 +53,7 @@ def test_the_build_backend_is_an_exact_version():
 
 
 def test_setup_uv_installs_the_uv_family_of_the_image():
-    # The image's builder runs the 0.9 line of uv against the same lock, so CI runs an exact release of that line.
+    # The image's builder runs the 0.13 line of uv against the same lock, so CI runs an exact release of that line.
     dockerfile = (ROOT / "Dockerfile").read_text()
     family = re.search(r"^FROM ghcr\.io/astral-sh/uv:(\d+\.\d+)-", dockerfile, re.M)
     assert family, "the Dockerfile no longer names the uv family it builds with"
@@ -111,7 +111,7 @@ def test_every_ruff_run_reads_the_files_that_an_ignore_file_lists():
 
     A check that only inspected the files it can see would miss a subtree hidden by such a file; the flag takes
     the ignore files out of the decision instead. Every ruff run of every workflow is held to it, so a ruff step
-    added to another job (the ``py314`` job has none today) is covered too.
+    added to another job (the ``older-python`` job has none today) is covered too.
     """
     runs = []
     for name, document in workflows().items():

@@ -696,7 +696,7 @@ def test_a_secret_file_whose_stat_fails_is_a_config_error_that_names_the_referen
 ):
     """Python 3.13's ``Path.is_file`` re-raises an ``OSError`` that quotes the path; 3.14 returns ``False`` (W8).
 
-    The image runs 3.13, where the check sat outside the ``try`` and a long or unsearchable path ended the start
+    The image ran 3.13 then, where the check sat outside the ``try`` and a long or unsearchable path ended the start
     with a traceback that prints the path. The stat is made to fail the way 3.13 does, so the test holds on both.
     """
     secret_file = tmp_path / "hook"

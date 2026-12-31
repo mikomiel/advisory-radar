@@ -26,14 +26,14 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
-          python-version: "3.13"
+          python-version: "3.15"
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          # An exact release of the uv line the image builds with (the Dockerfile's builder is 0.9), so a new uv
+          # An exact release of the uv line the image builds with (the Dockerfile's builder is 0.13), so a new uv
           # cannot change how CI reads the lock without a commit here. tests/test_ci_hardening.py keeps the
           # two lines together.
-          version: "0.9.30"
+          version: "0.13.17"
 
       - name: Install dependencies
         run: uv sync --frozen --group dev
@@ -261,23 +261,33 @@ jobs:
           if [ "$code" -ne 0 ]; then echo "::error::gitleaks exited $code"; cat /tmp/gitleaks-stderr.log; exit "$code"; fi
           echo "secret scan clean over $range ($count commits)"
 
-  py314:
-    name: py314
+  older-python:
+    # The ci job runs the newest supported version, which the image uses. These are the default versions of Debian
+    # stable and of the newest Ubuntu.
+    name: py${{ matrix.tag }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: "313"
+            python: "3.13"
+          - tag: "314"
+            python: "3.14"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
-          python-version: "3.14"
+          python-version: ${{ matrix.python }}
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.9.30"  # the same exact release as the ci job
+          version: "0.13.17"  # the same exact release as the ci job
 
       - name: Install dependencies
-        run: uv sync --frozen --group dev --python 3.14
+        run: uv sync --frozen --group dev --python ${{ matrix.python }}
 
       - name: Tests
         run: uv run pytest -q
