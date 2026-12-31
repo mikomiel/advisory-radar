@@ -7,15 +7,17 @@ cannot be used stops one channel, never the program and never a message.
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import logging
 import stat
+import threading
 import urllib.parse
 
 import pytest
 import yaml
 
-from advisory_radar import cli, core, secrets_store, settings, state
+from advisory_radar import cli, core, http, secrets_store, settings, state
 from advisory_radar.catalogue import NOTIFIER_SPECS
 from advisory_radar.config import STORED_SECRET_MARKER as MARKER
 from advisory_radar.config import ConfigError, load_config
@@ -652,6 +654,77 @@ def test_a_value_of_an_unfinished_save_stays_out_when_the_next_save_is_cut_short
     with pytest.raises(Crash):
         radar.save([hook])
     assert "n" in radar.runtime().cfg.missing_secrets
+
+
+def refuse_write(patch, name):
+    """Every write of the file ``name`` fails as on a full disk."""
+    real = state.save_json
+
+    def write(path, document, **options):
+        if path.name == name:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(path, document, **options)
+
+    patch.setattr(settings, "save_json", write)
+    patch.setattr(secrets_store, "save_json", write)
+
+
+@pytest.mark.parametrize("last", [["a"], ["a", "b"]], ids=["b removed", "both kept"])
+def test_a_save_that_cannot_write_the_overlay_puts_the_old_credentials_back(radar, monkeypatch, last):
+    fields, values = STORED["gotify"]
+    entries = {key: {"id": key, "type": "gotify", **fields} for key in "ab"}
+    radar.save([*entries.values()], {"a": values, "b": values})
+    before = radar.secrets.read_bytes()
+    with monkeypatch.context() as patch:
+        refuse_write(patch, "settings.json")
+        with pytest.raises(OSError, match="No space left"):
+            radar.save([entries[key] for key in last], {"a": {**values, "token": "synthetic-new-token"}})
+    assert radar.secrets.read_bytes() == before and radar.runtime().cfg.missing_secrets == {}
+
+
+def test_a_crash_while_one_credential_is_entered_keeps_the_one_removed_beside_it(radar, monkeypatch):
+    fields, values = STORED["gotify"]
+    entries = [{"id": key, "type": "gotify", **fields} for key in "ab"]
+    radar.save(entries, {"a": values, "b": values})
+    with monkeypatch.context() as patch:
+        crash_before_the_overlay(patch)
+        with pytest.raises(Crash):
+            radar.save(entries[:1], {"a": {**values, "token": "synthetic-new-token"}})
+    assert set(radar.runtime().cfg.missing_secrets) == {"a"}
+
+
+def test_a_saved_removal_counts_when_the_old_value_cannot_be_deleted_yet(radar, monkeypatch, caplog):
+    fields, values = STORED["gotify"]
+    radar.save([{"id": "n", "type": "gotify", **fields}], {"n": values})
+    with monkeypatch.context() as patch:
+        refuse_write(patch, "secrets.json")
+        radar.save([])
+    assert not radar.runtime().cfg.notifiers and "no longer used is still in" in caplog.text
+    radar.save([])
+    assert read_records(radar.secrets) == ({}, "")
+
+
+def test_two_saves_at_once_leave_no_value_out_of_the_log_redaction(monkeypatch):
+    redactor = RedactFilter([])
+    inside, resume, plain = threading.Event(), threading.Event(), http.log_safe
+
+    def paused(value):
+        if value == "first-synthetic" and not inside.is_set():
+            inside.set()
+            resume.wait(5)
+        return plain(value)
+
+    monkeypatch.setattr(http, "log_safe", paused)
+    first = threading.Thread(target=redactor.add_recent, args=(["first-synthetic"],))
+    second = threading.Thread(target=redactor.add, args=(["second-synthetic"],))
+    first.start()
+    assert inside.wait(5)
+    second.start()
+    second.join(0.2)
+    resume.set()
+    first.join(5)
+    second.join(5)
+    assert {"first-synthetic", "second-synthetic"} <= set(redactor.secrets)
 
 
 # --- a missing secret never loses a message ---------------------------------------------------

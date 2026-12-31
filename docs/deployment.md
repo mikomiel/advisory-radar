@@ -217,7 +217,8 @@ way back. The copy contains any [stored notifier secrets](#stored-notifier-secre
   alone does not, because the image is already present.
 
 **Roll back.** If a notifier uses a [stored secret](#stored-notifier-secrets) and the older release does
-not know them, follow the steps there first. Put the previous tag (or digest) back and run the update commands again. If
+not know them, follow the steps there first. Without one, see [Level rule](configuration.md#level-rule) for the
+settings that an older release refuses. Put the previous tag (or digest) back and run the update commands again. If
 the newer release already wrote the state, restore the copy you took before the update
 first.
 
@@ -373,7 +374,9 @@ its messages instead of losing them: see
 
 **Before you install an older release**, remove the stored secrets. A release that does not know them
 refuses to start, even when the notifier is only disabled, with `the overlay references variables the YAML
-does not list under overlay_references: ADVISORY_RADAR_STORED_SECRET`.
+does not list under overlay_references: ADVISORY_RADAR_STORED_SECRET`. If `level_rule`,
+`include_login_required` or `warnings` was saved on `/config`, a release that does not know them reports
+`settings: unknown overlay keys [...]` first.
 
 1. Stop the service and copy the data volume or directory.
 2. Define every entry of the `notifiers` list in `settings.json` under `notifiers:` in `config.yml`, with the
@@ -387,7 +390,9 @@ does not list under overlay_references: ADVISORY_RADAR_STORED_SECRET`.
    release does not know, define a channel of another type under the same id.
 3. Set `enabled: false` on every notifier in `config.yml` whose id is not in that list, because it does not run
    now. Then delete the whole `notifiers` key from `settings.json`. Leave `routes` and `default` as they are in
-   both files: every id they name still exists, so each message goes where it went before.
+   both files: every id they name still exists, so each message goes where it went before. If the older release
+   does not know `level_rule`, `include_login_required` and `warnings`, delete them from `settings.json` and from
+   `config.yml` too.
 4. Delete `secrets.json`.
 5. Install the older release and run `advisory-radar check` before you start the service.
 

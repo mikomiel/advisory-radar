@@ -22,8 +22,10 @@ the overlay may store only one whole reference there, and any other ``$`` is ref
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import logging
 import re
 import threading
 from collections.abc import Mapping
@@ -33,6 +35,8 @@ from .catalogue import SOURCE_SPECS
 from .config import NOTIFIER_SECRET_KEYS, ConfigError, unlisted_overlay_references
 from .secrets_store import read_records, secrets_path, updated_records, write_records
 from .state import describe_schema, save_json, serialize_json, state_lock
+
+LOG = logging.getLogger("advisory_radar")
 
 #: The schema tag the stored document declares.
 #: One form's read-check-write at a time in this process. The save itself is serialised across processes by
@@ -317,10 +321,12 @@ def save_settings(
     ``secrets`` holds the credentials entered with this save, by notifier id and key; the overlay carries the marker
     in their place. ``secrets.json`` is written first. After a crash between the two writes the new record names a later
     revision than the overlay, so it counts as missing. The other order would leave an overlay pointing at a new
-    destination beside the old values. Every save also removes the records no notifier uses. A save that enters nothing
-    does that after the overlay is written, so a failed write loses no credential that is still in use. It first drops
-    the records of an unfinished save, because its own revision would make them count. A ``secrets.json`` that cannot be
-    read as this program's own file is never replaced: a save that enters a credential is refused then.
+    destination beside the old values. When the overlay cannot be written, the earlier records are put back. Every save
+    also removes the records no notifier uses, after the overlay is written, so a failed write loses no credential that
+    is still in use. The overlay is the commit: a failure of that removal is logged, and the next save repeats it. The
+    first write drops the records of an unfinished save, because the revision of this one would make them count. A
+    ``secrets.json`` that cannot be read as this program's own file is never replaced: a save that enters a credential
+    is refused then.
     """
     validate_settings(settings)
     with state_lock(path):
@@ -349,16 +355,22 @@ def save_settings(
         if damage and secrets:
             raise ConfigError(f"{damage}, so nothing was saved; move that file away and enter the credentials again")
         updated = updated_records(records, settings, secrets or {}, now=now, revision=document["revision"])
-        first = (
-            updated
-            if secrets
-            else {key: record for key, record in records.items() if record["revision"] <= previous["revision"]}
-        )
+        first = {key: record for key, record in records.items() if record["revision"] <= previous["revision"]}
+        first |= {key: updated[key] for key in secrets or {} if key in updated}
         if not damage and first != records:
             write_records(secrets_file, first)
-        save_json(path, document)
+        try:
+            save_json(path, document)
+        except OSError:
+            if not damage and first != records:
+                with contextlib.suppress(OSError):
+                    write_records(secrets_file, records)
+            raise
         if not damage and updated != first:
-            write_records(secrets_file, updated)
+            try:
+                write_records(secrets_file, updated)
+            except OSError as exc:
+                LOG.warning("settings saved, but a secret that is no longer used is still in %s: %s", secrets_file, exc)
         return document
 
 

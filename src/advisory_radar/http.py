@@ -12,6 +12,7 @@ import json
 import logging
 import socket
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -493,6 +494,7 @@ class RedactFilter(logging.Filter):
 
     def __init__(self, secrets) -> None:
         super().__init__()
+        self._lock = threading.Lock()  # Two saves at once: the later list must hold the values of both.
         self._raw: set[str] = set()
         self._recent: deque[tuple[str, ...]] = deque(maxlen=RECENT_SAVES)
         self.secrets: list[str] = []
@@ -509,8 +511,9 @@ class RedactFilter(logging.Filter):
         A save may be refused, and then nothing uses its values: only the newest saves are kept, so refused ones
         cannot fill the memory. What a save stored comes back through ``add`` when the configuration is reloaded.
         """
-        self._recent.append(tuple(secret for secret in secrets if secret))
-        self.add(())
+        with self._lock:
+            self._recent.append(tuple(secret for secret in secrets if secret))
+            self._rebuild()
 
     def add(self, secrets) -> None:
         """Merge more secrets into this filter, longest first.
@@ -525,7 +528,11 @@ class RedactFilter(logging.Filter):
         pass through. A percent-encoded form is ASCII and carries no backslash, so ``log_safe`` leaves it
         unchanged and it needs no separate escaped variant.
         """
-        self._raw.update(secret for secret in secrets if secret)
+        with self._lock:
+            self._raw.update(secret for secret in secrets if secret)
+            self._rebuild()
+
+    def _rebuild(self) -> None:
         known = set(self.raw)
         encoded = {urllib.parse.quote(secret, safe="") for secret in known}
         escaped = {log_safe(secret) for secret in known}
