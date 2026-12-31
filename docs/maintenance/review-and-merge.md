@@ -13,7 +13,13 @@ one eligible pull request per run. The policy lives in [`.github/merge-guard.tom
   not be edited later. A new head needs a new approval, and so does a change of the base branch.
 - No pull request is exempt from the review. A dependency update and the release pull request need an approval too.
 - The policy lists the ordinary paths. A person merges every other path, also `LICENSE` and `.gitignore`.
-- A person merges every pull request from a fork, whatever it changes.
+- Put a new product test into `tests/features/`. A new file directly in `tests/` waits for a person, because the
+  tests of the CI, the merge policy, the containers and the scripts are there.
+- Every pull request targets `main`. The review and the branch protection cover only `main`, so nothing checks
+  a merge into another branch. A change that needs an open pull request waits until that one is on `main`.
+- A person merges every pull request from a fork, whatever it changes. If its author has no verified write
+  access, a person with write access also approves the same head after the reviewer did
+  (`human_approval_below`). Earlier merged pull requests give no trust.
 
 `main` is protected by **three required status checks** — `ci`, `review`
 and `dependency-review` — all strict (require the branch to be up to date).

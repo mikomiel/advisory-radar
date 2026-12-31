@@ -353,11 +353,10 @@ payload that a channel refuses and that carries no critical advisory never keeps
 does carry one from being tried in the same pass. A payload is what one request carries: a
 message, or the digest of the advisories one destination has not yet accepted. The rule behind
 the guarantee is that a failure does not end the pass. After the first failure (a refusal, an
-unreachable channel, a route that names no enabled notifier, or a message that cannot be parked
-because the parked list is full) the pass goes on, but it sends only payloads that carry a
-critical advisory. A payload with none waits for the next pass: it is not sent, and it does not
-count as an attempt for the messages it would have carried. A message, or a group's batch, that
-has already started still goes to all of its channels. A destination that already accepted
+unreachable channel, or a route that names no enabled notifier) the pass goes on, but it sends
+only payloads that carry a critical advisory. A payload with none waits for the next pass: it is
+not sent, and it does not count as an attempt for the messages it would have carried. A message,
+or a group's batch, that has already started still goes to all of its channels. A destination that already accepted
 an advisory is never sent it again. This matters most for digests. A destination that has accepted
 the critical advisory of a group is owed only that group's warnings, so its digest carries no
 critical advisory, and if it refuses that digest the critical advisories of the other groups are
@@ -369,6 +368,22 @@ attempt per pass, and a channel that is down receives one request for every crit
 digest, so the critical advisories reach the parking limit together. Warnings that no critical
 payload carries wait untouched. After a failure, a later critical advisory can reach a channel
 before an earlier one that the channel refused.
+
+The parked list holds at most 50 messages. When it is full, a message that has used its three
+attempts stays in the queue. It is not sent again and it is not discarded: it waits until you
+release or drop parked messages, and every pass reports a failure while it waits.
+
+- **Not blocked:** the other messages. A waiting message takes no place in the delivery window or
+  in the room for new advisories, so new advisories are still classified and sent, and the
+  warnings behind it are still tried.
+- **Blocked:** new advisories from feeds, critical ones included, once 50 messages wait in this
+  way. This limit keeps the queue bounded while a channel stays broken. The new advisories are kept
+  unclassified in the state and the log reports `classification stopped`. They are not lost, but
+  they are not sent either, even if the channel recovers, until you make room with
+  `release-parked`, `drop-parked` or `/parked` and fewer than 50 messages wait. The next pass moves
+  the waiting messages into the parked list, where they need a decision too, and the pass after it
+  classifies new advisories again. Escalations and Adobe Commerce bulletins are not counted by this
+  limit.
 
 A generic `webhook` notifier may carry a signing secret, referenced from the environment:
 
@@ -474,7 +489,8 @@ message owns every identifier it names (a newer escalation about the same CVE, s
 that message instead, and a message that names no identifier has no page to link to. **Release**
 returns a message to the delivery queue, where the next run retries it with a fresh attempt count,
 and a channel that already accepted it is not sent it again. **Drop** discards a message: it is not
-delivered and nothing is remediated.
+delivered and nothing is remediated. A dropped message about a KEV addition
+[does not come back](#after-the-window-late-kev-additions).
 
 **Release all** and **Drop all** act on the queue the page listed, and their buttons state how many
 messages that is. **Release all** is one step. **Drop all** is two: it shows a confirmation page that
@@ -562,7 +578,8 @@ directory of `state_path` or of the configuration file, and not contain the dire
 `latest` (single newest `*.json` file); `merge` opts in to combining every non-hidden `*.json` file
 in `dir` incrementally into one inventory, failing closed if any file is corrupt, unreadable, a
 symlink, non-regular, or pushes directory or raw total entry limits over their bounds, and retrying
-on the next pass if directory membership changes mid-merge. With the shipped compose file `/data`
+on the next pass if directory membership changes mid-merge. A merge is
+[as old as its least recently changed file](inventory.md#the-age-of-a-merge). With the shipped compose file `/data`
 is the data volume, so `/data/inventory` is a directory of that volume. Without `dir`, an upload on
 `/inventory` is the only way in. Formats, limits and the meaning of each result are in
 [inventory.md](inventory.md).
@@ -626,13 +643,13 @@ takes `${NAME}` or `${NAME_FILE}`, and a key only the YAML can set, a `webhook` 
 `headers`, is named as such. Every other key a configured entry carries stays as written when its
 row is saved.
 
-A refused save of the Sources or the Notifiers form gives the page back with that form as it was
+A refused save of the Sources, the Notifiers or the Routes form gives the page back with that form as it was
 typed, the reason, fresh form state and nothing written. So does a test of an unsaved source that
 fails or cannot start, except that it gives back only the new-source block: the rows are drawn
 from what is saved, because the test was not about them and the page may be older than a save.
 Plain fields come back as typed. A credential field comes back only when it holds a whole
 `${NAME}` reference: a literal secret is refused and never shown again, and a reference is never
-replaced by the value it names. The Settings, Risk thresholds and Routes forms and the OPML
+replaced by the value it names. The Settings and Risk thresholds forms and the OPML
 import are not catalogue-driven and still answer a refusal with a short page that keeps nothing of
 what was typed. A form that went stale is still refused with `409`, on the page it always had.
 
@@ -772,6 +789,27 @@ often enough that rotation is unlikely. A `csaf` source reads by a cursor instea
 tried to read and could not is reported as a failure, and so is a backlog, once the oldest listed
 document it has not read yet was listed more than 12 hours ago ([CSAF directories](sources.md#csaf-directories)).
 
+A source in a gap keeps its last trusted window and stays failed until a window, full or not, shares an entry
+with it again. Every pass until then ends as failed, also one that did not read the source. A FreshRSS query with more entries than one export, or a source disabled for long, may never do that.
+An outage or a pass budget cut in between changes the error on `/sources`, but the source is still in the gap.
+You can accept the loss for that one source at any time in the gap, with the **Accept gap** button on `/sources`
+(it asks you to confirm) or from a shell:
+
+```sh
+advisory-radar accept-gap -- <source-id>
+```
+
+The command reads the YAML and the settings overlay, waits for the state lock (the web action answers `409`
+instead while a pass holds it) and sends nothing. It drops the stored window and feed validators of that source,
+so the next pass reads the current window and classifies what it has not seen by the rules of
+[First sight, backlog and outages](#first-sight-backlog-and-outages): the last successful read is kept, so
+entries published since then are alerted even when they are more than 7 days old, a few per pass. Entries that
+left the window unread are lost. `/sources` shows when the last gap of the source was accepted. The action is
+refused for an unknown source id and for a source that is not in a gap. Removing a source from the
+configuration also discards its stored window and that record.
+
+For a feed with `follow_next_url`, the first walk after the action sets the new baseline. When a limit cuts that
+walk, the pages it did not reach count as part of the accepted loss.
 
 ## The pass budget
 
@@ -902,6 +940,13 @@ What bounds the lookups of one pass is therefore explicit, and none of it is a s
 | Pages of an [`nvd_recent` source](sources.md#recent-nvd-records) | not counted here; at most half of the time the source fetches have left |
 | Candidates classified, per source | 15, each looking up at most 10 CVEs |
 
+**A rejected NVD key.** `nvd_api_key` is optional. NVD answers an unknown, expired or inactive key with an empty 404
+and the header `message: Invalid apiKey.`. Such an answer is a failed lookup, not "no score": nothing is cached and
+the advisory is not suppressed for it. The pass logs one warning, without the key, and sends no further NVD request;
+the other CVEs that needed NVD in that pass count as failed too. The dashboard shows "NVD API key: rejected" until
+NVD answers a later request with the key or the setting is removed. Replace the key, or remove it to use the
+anonymous limit.
+
 **KEV evidence does not wait.** A capped CVE is read against the KEV catalogue on every pass, whatever the budget
 left: the catalogue is a local set, so this costs no request. A CVE that is listed is escalated to critical in that
 pass, not on its daily clock, and an item that names a listed CVE is sent critical even when the pass budget is
@@ -924,18 +969,30 @@ suppressed). The message quotes the first one when the state still has it.
 
 - To hear about an addition whose CVE is not on record, add a [`kev` source](sources.md#cisa-kev-catalogue).
 - An entry outside the watchlist's scope, a CVE that was already listed when its first message was written, and an
-  addition older than 30 days send nothing. A new installation therefore does not report its backlog.
-- The addition counts as told when a channel accepted the message. While the message is queued or parked, no second
-  one is queued. If you drop it before any channel accepted it, it is queued again after a day, until the addition is
-  30 days old. While the CVE is still watched, the daily re-evaluation queues a dropped escalation again in any case.
+  addition older than 30 days send nothing. A new installation therefore does not report its backlog. The same goes
+  for a CVE whose first message matched a product that you have since removed or excluded. A CVE that was only
+  recorded has no message to compare, so it is still reported once.
+- Older news is recorded without a message, and the record notes when the CVE was in KEV already. Such a CVE sends
+  nothing. When the catalogue could not be read at that moment, or an earlier release wrote the record, there is no
+  such note. An addition dated the same day then counts as a later one and is reported once.
+- While the message is queued or parked, no second one is queued, and a release sends it. A drop is final: when you
+  drop a parked message that reports a KEV addition, you do not get that message again. This holds for these
+  escalations, for the items of a `kev` source and for the KEV follow-up of an Adobe Commerce bulletin. Each parked
+  message is its own decision: dropping the follow-up of a bulletin does not drop an escalation that is
+  queued for one of its CVEs. It does settle that addition, so nothing reports it again.
+  The one exception is a CVE that is still watched: the daily re-evaluation queues its dropped escalation again.
 - If the CVE's first message is still queued or parked, that message goes first and the escalation follows it. A first
-  message that stays parked for more than 30 days after the addition gets no escalation.
-- One pass queues at most 3 of these messages, the oldest addition first. The next passes queue the others.
+  message that stays parked for more than 30 days after the addition gets no escalation, unless a `kev` source found
+  the row.
+- One pass queues at most 3 of these messages, the oldest addition first. The next passes queue the others. The
+  escalations for rows that a `kev` source found count towards the same 3. Those that the daily re-evaluation of a
+  watched CVE queues are not counted. While 50 critical messages wait, because no channel accepts them, none is added.
 - The day comes from the catalogue's `dateAdded`, which `kev.json` keeps. A cached copy that an earlier release wrote
   has no days: it sends nothing, and the pass downloads the whole catalogue once to learn them. When the catalogue
   cannot be read, the days in the cached copy still count, and nothing is removed.
-- After an upgrade, a critical first message that the earlier release sent on the day of the addition does not say
-  whether KEV was the reason. When its CVSS alone could have been, the addition is reported once more.
+- A message that an earlier release sent does not say which CVEs it named as in KEV, and its queue time is not
+  certain. After an upgrade, an addition of the last 30 days that such a message reported is therefore reported once
+  more.
 
 **What this does not do.** The state keeps one record per CVE, not one per provider: a lookup reads CVE.org, NVD and
 EPSS together and is complete only when all of them answered in full, so a partial answer is asked again as a

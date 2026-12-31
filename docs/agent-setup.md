@@ -58,7 +58,7 @@ Ask these questions before editing files or running host commands:
    [Magento / Adobe Commerce preset](../examples/magento-agency/README.md), the
    [DevOps stack preset](../examples/devops-stack/README.md), or a custom source list? Ask which
    feeds and products the user actually wants to watch.
-5. **Notification channel(s):** Discord, Matrix, ntfy, Gotify, Apprise, generic webhook, SMTP, or
+5. **Notification channel(s):** Discord, Slack, Matrix (`matrix` or `matrix_webhook`), ntfy, Pushover, Gotify, Apprise, generic webhook, SMTP, or
    `log` for a shadow run; or start with all notifiers disabled and enable one later. Ask before
    enabling any channel that can send a real message.
 6. **Secret handling:** a mode-600 `.env` on a single-user host, or `${NAME_FILE}` files / Docker

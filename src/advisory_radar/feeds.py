@@ -348,9 +348,9 @@ def fetch_feed(http: Http, base_url: str, token: str, user: str = "admin") -> Fe
     """A FreshRSS shared query is owned by one account, so the user is part of the request."""
     query = urllib.parse.urlencode({"user": user, "t": token, "f": "greader", "nb": FEED_ITEMS})
     url = f"{base_url.rstrip('/')}/api/query.php?{query}"
-    status, _, body = http("GET", url, {"Accept": "application/json"}, None)
+    status, response_headers, body = http("GET", url, {"Accept": "application/json"}, None)
     if status != 200:
-        raise FeedError(f"FreshRSS answered HTTP {status}" if status else "FreshRSS is unreachable")
+        raise FeedError(_answered("FreshRSS", status, response_headers) if status else "FreshRSS is unreachable")
     return parse_feed(body)
 
 
@@ -559,6 +559,9 @@ def _rss_2_export(root: ET.Element) -> FeedExport:
     return FeedExport(tuple(items), False)
 
 
+_PHP_PAGE_RE = re.compile(r"https?://((?:www\.)?php\.net/releases/\d{1,3}_\d{1,3}_\d{1,3}\.php)\Z", re.ASCII)
+
+
 def _atom_export(root: ET.Element) -> FeedExport:
     channel_title = _atom_text(root.find(f"{_ATOM}title"))
     # Only an alternate link is a public site. A rel="self" link is the subscription URL and can carry a
@@ -575,6 +578,13 @@ def _atom_export(root: ET.Element) -> FeedExport:
             if candidate.get("rel") in (None, "alternate") and candidate.get("href"):
                 link = candidate.get("href", "")
                 break
+        if not link:
+            # Out-of-line content (RFC 4287 §4.1.3): php.net's release entries name their page only here. It is no link
+            # for a reader and can hold a feed credential, so no other host's is taken, and no other page's.
+            content = node.find(f"{_ATOM}content")
+            page = _PHP_PAGE_RE.match(content.get("src", "")) if content is not None else None
+            if page:
+                link = f"https://{page[1]}"  # php.net spells it ``http://``, and a message prints only https links
         guid = _raw_text(node.find(f"{_ATOM}id")) or link
         title = _atom_text(node.find(f"{_ATOM}title"))
         if not guid or not title:
@@ -635,6 +645,40 @@ def _validators_of(response_headers: Mapping[str, str]) -> dict[str, str]:
     return stored
 
 
+_REDIRECT_STATUSES = frozenset({301, 302, 307, 308})
+#: The only authority an error shows: a host name or a bracketed IPv6 literal, with an optional port. Any other
+#: spelling can carry a percent-encoded password that log redaction does not recognise.
+_PLAIN_AUTHORITY = re.compile(r"(?:[A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\])(?::[0-9]{1,5})?")
+
+
+def _shown_location(location: str) -> str:
+    """A ``Location`` value as an error may show it: the scheme and the host only.
+
+    A path or query can hold a credential in a percent-encoded spelling that log redaction does not recognise.
+    """
+    location = location.strip()
+    if not location.isprintable() or " " in location:
+        return "<invalid URL>"  # ``urlsplit`` drops a tab or a line break and joins what stood around it
+    try:
+        parts = urllib.parse.urlsplit(location)
+    except ValueError:
+        return "<invalid URL>"
+    host = parts.netloc.rpartition("@")[2]
+    if not host:
+        return "<a path on the same host>" if not parts.scheme and parts.path.startswith("/") else "<invalid URL>"
+    if parts.scheme not in ("", "http", "https") or not _PLAIN_AUTHORITY.fullmatch(host):
+        return "<an address that cannot be shown>"
+    shown = f"{parts.scheme}://{host}" if parts.scheme else host
+    return f"{shown} (path not shown)" if parts.path not in ("", "/") or parts.query else shown
+
+
+def _answered(what: str, status: int, headers: Mapping[str, str]) -> str:
+    """The error for an unexpected status. A redirect also names where it points; it is never followed."""
+    message = f"{what} answered HTTP {status}"
+    location = header(headers, "Location") if status in _REDIRECT_STATUSES else ""
+    return f"{message}, redirect not followed, Location: {_shown_location(location)}" if location else message
+
+
 def fetch_rss(
     http: Http, url: str, validators: Mapping[str, str] | None = None
 ) -> tuple[FeedExport, dict[str, str] | None]:
@@ -657,7 +701,7 @@ def fetch_rss(
             raise RssError("feed answered 304 to an unconditional request")
         return FeedExport((), False), None
     if status != 200:
-        raise RssError(f"feed answered HTTP {status}" if status else "feed is unreachable")
+        raise RssError(_answered("feed", status, response_headers) if status else "feed is unreachable")
     return parse_rss(body), _validators_of(response_headers)
 
 
@@ -868,7 +912,7 @@ def fetch_any_pages(
             raise RssError("feed answered 304 to an unconditional request")
         return FeedExport((), False), None, ()
     if status != 200:
-        raise RssError(f"feed answered HTTP {status}" if status else "feed is unreachable")
+        raise RssError(_answered("feed", status, response_headers) if status else "feed is unreachable")
     # Before the HTML sniff, which parses the whole body as XML: an oversized answer is refused unread, whether
     # it is a feed or a page that would only have advertised one.
     _require_size(body)
@@ -887,9 +931,9 @@ def fetch_any_pages(
             raise FeedError("page advertises a feed on another origin")
         if private_destination(target):
             raise FeedError("page advertises a feed on a private address")
-        status, _, body = http("GET", target, {"Accept": _FEED_ACCEPT}, None)
+        status, target_headers, body = http("GET", target, {"Accept": _FEED_ACCEPT}, None)
         if status != 200:
-            raise RssError(f"feed answered HTTP {status}" if status else "feed is unreachable")
+            raise RssError(_answered("feed", status, target_headers) if status else "feed is unreachable")
         # No validators are stored for a page. They describe the page, and a 304 on it would say nothing
         # about the feed it advertises; storing the feed's own ETag instead would send it to the wrong
         # resource. Polling the page unconditionally costs one extra GET and cannot hide a changed feed.
@@ -930,11 +974,10 @@ def fetch_any_pages(
         if clock() - started >= PAGINATION_SECONDS:
             return stopped(f"the {PAGINATION_SECONDS:g} s time limit")
         page_no = pages + 1
-        status, _, body = http("GET", target, {"Accept": _FEED_ACCEPT}, None)
+        status, page_headers, body = http("GET", target, {"Accept": _FEED_ACCEPT}, None)
         if status != 200:
-            raise RssError(
-                f"JSON Feed page {page_no} answered HTTP {status}" if status else "JSON Feed page is unreachable"
-            )
+            what = f"JSON Feed page {page_no}"
+            raise RssError(_answered(what, status, page_headers) if status else "JSON Feed page is unreachable")
         if len(body) > MAX_FEED_BYTES:
             raise FeedError(f"JSON Feed page {page_no}: feed is larger than {MAX_FEED_BYTES // (1024 * 1024)} MiB")
         if total_bytes + len(body) > MAX_PAGINATION_BYTES:

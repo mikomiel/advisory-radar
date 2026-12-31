@@ -442,6 +442,29 @@ def test_a_cve_that_nvd_brought_first_escalates_when_it_enters_kev(tmp_path):
     assert [post["kind"] for post in net.posts] == ["new", "escalation"]
 
 
+@pytest.mark.parametrize(("excluded", "kinds"), [("gadget", ["new", "escalation"]), ("acme-widget", ["new"])])
+def test_a_late_kev_addition_is_held_back_by_an_excluded_product_and_not_by_a_word(tmp_path, excluded, kinds):
+    cfg, net, clock = setup(tmp_path, "Widget")
+    net.rows = [row(1001, NOW + HOUR, text="A flaw that the gadget library brings in.")]
+    assert run(cfg, net, clock) == 0
+    products(tmp_path, "Widget", excluded=(excluded,))
+    clock.advance(20 * DAY)
+    net.listed.append(kev_row(cve(1001), -20))
+    run(cfg, net, clock)  # it exits non-zero: the source has 20 days to catch up on
+    assert [post["kind"] for post in net.posts] == kinds
+
+
+def test_carried_records_go_when_the_product_list_is_emptied(tmp_path):
+    cfg, net, clock = setup(tmp_path, "Widget")
+    state = stored(tmp_path)
+    item = core.Item("g", "Acme Widget: a flaw", "", "", NOW, (cve(1001),), names="Acme Widget")
+    state["carry"] = {"nvd": [core.item_to_state(item)]}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    products(tmp_path)
+    assert run(cfg, net, clock) == 0
+    assert net.posts == [] and "nvd" not in stored(tmp_path).get("carry", {})
+
+
 def test_without_products_it_is_off_asks_nothing_and_says_so(tmp_path, capsys):
     cfg, net, clock = setup(tmp_path, first=False)
     net.rows = [row(1001, NOW - HOUR)]

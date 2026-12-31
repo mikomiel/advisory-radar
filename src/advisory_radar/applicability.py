@@ -266,7 +266,7 @@ def judge(
     max_age_days: int,
 ) -> Evidence:
     """The evidence for one advisory: scan findings first, then the stored affected entries, else unknown."""
-    age = max(0, now - inventory.imported_at)
+    age = max(0, now - inventory.data_at)
     stale = age > max_age_days * DAY
     age_days = age // DAY
     scanned = _scan_evidence(inventory, ids, stale, age_days)

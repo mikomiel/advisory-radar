@@ -126,7 +126,11 @@ class RssSource:
             if fresh is None:
                 if same_feed and not isinstance(stored.get("window"), list) and trusted:
                     self._window = sorted(trusted)  # first opt-in poll answered 304; keep the fallback baseline
-            elif not problems and not export.truncated:
+            # The first read after ``accept-gap`` sets the baseline even when the walk was cut short: the old one
+            # is gone, and without a new one a long feed would stop at the same limit on every pass.
+            elif (not problems and not export.truncated) or (
+                self.id in state.get("accepted_gaps", {}) and self.id not in state.get("windows", {})
+            ):
                 self._window = [entry.guid for entry in export.items]
         else:
             export, fresh = feeds.fetch_any(http, self.url, validators)
@@ -625,8 +629,10 @@ class KevReading:
     known: bool = False
     added: Mapping[str, int] = field(default_factory=dict)
     rows: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
-    #: CVEs another part of the pass reports when they enter KEV (the Adobe Commerce follow-up).
+    #: CVEs another part of the pass still owes a message when they enter KEV (the Adobe Commerce follow-up).
     covered: frozenset[str] = frozenset()
+    #: CVEs that such a follow-up has reported as listed.
+    told: frozenset[str] = frozenset()
     #: A read outside a pass: show the rows in scope of the last ``KEV_SWEEP_DAYS`` instead of starting a cursor.
     probe: bool = False
 
@@ -634,6 +640,7 @@ class KevReading:
 #: A row may appear this many days after its ``dateAdded`` and still count as new.
 KEV_LATE_DAYS = 7
 KEV_PAGE = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+KEV_UNNAMED = "the row lacks a vendor, product or vulnerability name"
 KEV_OFF = "off: the watchlist has no products to match the KEV catalogue with; add one on /watchlist"
 
 
@@ -645,8 +652,16 @@ class KevSource:
     State, under ``state["kev"][id]``: ``day``, the day of the last read, and ``known``, the CVEs the catalogue then
     listed with a ``dateAdded`` of at most ``KEV_LATE_DAYS`` before it. A row is new when it is not older than that and
     not in ``known``, so a gap between two reads loses nothing. A row out of scope becomes known like any other, so a
-    product added later does not bring it back. The first read only records the cursor: its rows are never items, and
-    their ids stay free for a vendor advisory. No row older than ``KEV_SWEEP_DAYS`` is reported.
+    product added later does not bring it back. ``covered``, absent when empty, holds the new rows left to an Adobe
+    Commerce follow-up. Being owed is not being told: such a row is an item, whatever its age, once no follow-up is owed
+    for it and none has named it. It does not wait for one longer than ``KEV_LATE_DAYS`` before it gets too old, so a
+    bulletin list that stays unreadable or refused does not lose it. The first read only records the cursor: its rows
+    are never items, and their ids stay free for a vendor advisory. The rows an Adobe follow-up owes at that read are
+    the exception: they are held in ``covered`` like later ones. No row older than ``KEV_SWEEP_DAYS`` is
+    read. One that was read in time and then waited for room in the queue is reported however long that took.
+
+    A row without its names cannot be judged. It is a problem in each read, until it has them or is no longer recent.
+    One that the first read listed is known all the same: with its names it would have been no item either.
     """
 
     kind = "kev"
@@ -670,6 +685,7 @@ class KevSource:
         oldest = reading.today - KEV_SWEEP_DAYS
         undated = reading.cves - reading.added.keys()
         stored = _known_cursor(state, "kev", self.id, "day")
+        held = stored[2] if stored is not None else frozenset()
         if stored is not None:
             # A clock that stepped back must not hide rows until it has caught up, hence the smaller of the two.
             last, known = min(stored[0], reading.today), stored[1]
@@ -680,24 +696,40 @@ class KevSource:
                 )
         else:
             floor = oldest
-            known = frozenset() if reading.probe else frozenset(reading.added) | undated
+            known = frozenset() if reading.probe else (reading.added.keys() | undated) - reading.covered
         if undated:
             problems.append(f"{len(undated)} row(s) carry no usable dateAdded, so a new one among them is not reported")
         items: list[Item] = []
+        current = {cve for cve, day in reading.added.items() if day >= reading.today - KEV_LATE_DAYS}
         unread: set[str] = set()
+        left = set(held & undated)
         for cve, day in sorted(reading.added.items(), key=lambda pair: (pair[1], pair[0])):
-            if day < floor or cve in known or cve in reading.covered:
+            if day < oldest or cve in reading.told:
+                continue
+            new = cve in held or (day >= floor and cve not in known)
+            if not new and cve not in current:
                 continue
             row = reading.rows.get(cve, {})
             item = self._item(cve, day, row)
-            if passes_filter(item, reading.policy):
+            in_scope = passes_filter(item, reading.policy)
+            measured = in_scope or all(row.get(key, "").strip() for key in KEV_ROW_FIELDS[:3])
+            if not new:
+                if not measured:
+                    problems.append(f"{cve}: {KEV_UNNAMED}")
+            elif cve in reading.covered and day > oldest + KEV_LATE_DAYS:
+                if in_scope or not measured:
+                    left.add(cve)
+            elif in_scope:
                 items.append(item)
-            elif not all(row.get(key, "").strip() for key in KEV_ROW_FIELDS[:3]):
+            elif not measured:
                 # Out of scope is a measurement, and a row without its names was not measured: it stays unknown.
                 unread.add(cve)
-                problems.append(f"{cve}: the row lacks a vendor, product or vulnerability name")
-        current = {cve for cve, day in reading.added.items() if day >= reading.today - KEV_LATE_DAYS}
+                if cve in held:
+                    left.add(cve)  # still owed when it is too old to count as new
+                problems.append(f"{cve}: {KEV_UNNAMED}")
         self._cursor = {"day": reading.today, "known": sorted((current - unread) | (known & undated))}
+        if left:
+            self._cursor["covered"] = sorted(left)
         return SourceWindow(self.id, tuple(items), False, _host(KEV_PAGE), tuple(problems))
 
     @staticmethod
@@ -834,17 +866,24 @@ def _nvd_items(record: nvd.Record, policy: Policy) -> list[Item]:
     return [replace(item, title=title, names="\n".join(names for _, names in scoped))]
 
 
-def _known_cursor(state: dict, group: str, source_id: str, at: str) -> tuple[int, frozenset[str]] | None:
-    """The stored (last read, known CVEs) of a ``kev`` or ``nvd_recent`` source, or None before its first read."""
+def _known_cursor(
+    state: dict, group: str, source_id: str, at: str
+) -> tuple[int, frozenset[str], frozenset[str]] | None:
+    """The stored (last read, known CVEs, covered CVEs) of a catalogue source, or None before its first read.
+
+    Only a ``kev`` source stores covered CVEs: the rows it left to an open Adobe Commerce bulletin.
+    """
     sources = state.get(group)
     stored = sources.get(source_id) if isinstance(sources, dict) else None
     if stored is None:
         return None
     last = stored.get(at) if isinstance(stored, dict) else None
-    known = stored.get("known") if isinstance(stored, dict) else None
-    if type(last) is not int or not isinstance(known, list) or any(not isinstance(cve, str) for cve in known):
+    lists = (stored.get("known"), stored.get("covered", [])) if isinstance(stored, dict) else (None, None)
+    if type(last) is not int or any(
+        not isinstance(cves, list) or any(not isinstance(cve, str) for cve in cves) for cves in lists
+    ):
         raise SourceError(f"the stored {group} cursor of {source_id} is invalid; not starting over")
-    return last, frozenset(known)
+    return last, frozenset(lists[0]), frozenset(lists[1])
 
 
 def _commit_cursor(state: dict, group: str, source_id: str, cursor: dict | None) -> None:

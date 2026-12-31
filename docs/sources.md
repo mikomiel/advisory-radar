@@ -160,7 +160,7 @@ changedetection.io poll to one watch tag and the other kinds ignore it, so the
 column is only meaningful there; `user` names the FreshRSS account; `interval`
 thins that source's polling; and `enabled: false` keeps an entry in the file
 without building it. Disabling is not removing: a disabled source keeps the work it already
-captured -- carried candidates, feed validators and changedetection.io, CSAF, KEV and NVD cursors -- and
+captured -- carried candidates, feed validators, its last window, and changedetection.io, CSAF, KEV and NVD cursors -- and
 resumes from them when it is enabled again, while deleting the entry discards that stored work deliberately,
 cursors included, so a re-added source is read afresh. A declared id that cannot be resolved (its
 `${NAME}` reference has no value) keeps stored work rather than assuming removal, because the pass
@@ -375,6 +375,9 @@ sources:
 While a `kev` source is active, `kev.json` also keeps the names and texts of the rows of the last 30
 days.
 
+An `interval` delays only the report of new rows. Every pass still reads the catalogue, so one that cannot
+be read turns the source down in that pass, and the next pass tries again.
+
 **What an item says.** One row is one item. The title is the vendor, the product and the vulnerability
 name, the link is the CVE record on cve.org, the date is `dateAdded`, and the summary is CISA's
 description and required action. The item is critical because the CVE is in KEV.
@@ -389,8 +392,8 @@ reason, and `/metrics` has no sample for it. This is not a failure of the pass. 
 patterns, `*` included, are not products.
 
 **Which rows are new.** The first pass sends nothing. It records the day and the rows it saw, and
-does not put their CVE ids on record, so a later vendor advisory for one of them is still sent. After
-that, a row is new when the last read did not list it and its `dateAdded` is at most 7 days before
+does not put their CVE ids on record, so a later vendor advisory for one of them is still sent. The one
+exception is a row that an Adobe Commerce follow-up owes you at that moment (see below). After that, a row is new when the last read did not list it and its `dateAdded` is at most 7 days before
 that read. A source that was not read for a week therefore reports what it missed. After a gap of more
 than 30 days it reports the last 30 days, and says once that older rows were skipped. A product that you
 add to the watchlist later gets new rows only, and the first read after the source was off is a first
@@ -403,11 +406,21 @@ pass, the feed's item is sent. When the row came first, a later advisory that na
 duplicate. An advisory that also names an identifier not on record, such as a GHSA id, is still sent, as
 for every source. With `adobe_commerce: true`, a CVE
 of a bulletin that is not yet reported as exploited is left to the KEV follow-up of that bulletin.
+When that follow-up can no longer come, because the bulletin left Adobe's list first or `adobe_commerce`
+was switched off, the source reports the row itself, until the row is 30 days old. It also does so when no
+follow-up came within 23 days, for example because Adobe's list could not be read. This also holds for
+a row that the first pass of the source found waiting for its follow-up. A bulletin gets no follow-up later
+when every one of its CVEs in KEV was already reported so.
+
+A new row that finds no room in the queue is carried to the next pass. The limit of 30 days is about the
+reading: a row that was read in time is still sent when the queue has room only later.
 
 **What fails.** When the catalogue cannot be read, the source is down in `/sources`, in
 `advisory_radar_source_up` and in the exit code of the pass, also when a cached copy exists. The next good
 read reports the rows that were added in between. A row out of scope that lacks one of its three names, and
-rows with no usable `dateAdded`, are reported as problems.
+rows with no usable `dateAdded`, are reported as problems. A row without its names is a problem in each read until
+it has them or is more than a week old. A new row is then reported if it is in scope. A row that the first
+pass already listed is not, like every other row of that pass.
 
 ## Recent NVD records
 
