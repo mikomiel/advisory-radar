@@ -3019,6 +3019,11 @@ def _browser_connection_is_private(request: Request, env: Mapping[str, str]) -> 
     ``ADVISORY_RADAR_PUBLIC_HTTPS`` together with the ``Secure`` session cookie, which a browser returns over HTTPS
     only. A loopback ``Host`` counts for a direct request alone: a proxy may put its upstream's name there, so any
     sign of one makes the name no evidence of where the browser is.
+
+    The address of the peer decides nothing. Through the published port of a container it is the address of the
+    bridge, so a rule that asks for a loopback peer would refuse the documented setup on localhost. A browser
+    sends a loopback ``Host`` only for a page that it opened there. A signed-in client that forges the name
+    exposes nothing but the value that it sends itself.
     """
     if request.scope.get("scheme") == "https" or (_public_https(env) and not _insecure_cookies(env)):
         return True
@@ -5606,14 +5611,17 @@ def create_app(
         no_typing = typed_secret_refusal(request)
         # Before anything judges the form: whatever goes wrong below, the log does not get what was typed.
         if typed and runtime._redactor is not None:
-            runtime._redactor.add(typed)
+            runtime._redactor.add_recent(typed)
         try:
             # Outside the lock: a lookup answers at the resolver's pace. A url that is refused anyway is not looked up.
             local = {}
             spec = NOTIFIER_SPECS.get(first(form, "new:type"))
             added = {notifier_reference_field(spec, "url")} if spec and "url" in spec.secret_keys else set()
+            # Only the fields that the page draws: any other name would buy a lookup for nothing.
+            saved = saved_overlay()[0].get("notifiers")
+            rows = {f"field:{entry.get('id')}:url" for entry in saved or () if isinstance(entry, dict)}
             for name in form if not no_typing else ():
-                if name in added or (name.startswith("field:") and name.endswith(":url")):
+                if name in added | rows:
                     with contextlib.suppress(ConfigError):
                         url = secrets_store.clean_value("url", "url", first(form, name))
                         local[url] = typed_url_problem(url)

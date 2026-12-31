@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 
 LOG = logging.getLogger("advisory_radar")
@@ -483,19 +484,33 @@ def header(headers: Mapping[str, str], name: str) -> str:
     return ""
 
 
+#: How many saves of typed values the log filter remembers. One save is at most one form body.
+RECENT_SAVES = 16
+
+
 class RedactFilter(logging.Filter):
     """Replace any secret in a fully formatted record with a placeholder."""
 
     def __init__(self, secrets) -> None:
         super().__init__()
         self._raw: set[str] = set()
+        self._recent: deque[tuple[str, ...]] = deque(maxlen=RECENT_SAVES)
         self.secrets: list[str] = []
         self.add(secrets)
 
     @property
     def raw(self) -> list[str]:
         """The secret values themselves, without the encoded variants."""
-        return list(self._raw)
+        return list(self._raw.union(*self._recent))
+
+    def add_recent(self, secrets) -> None:
+        """Know the values of one save for as long as it can still be logged.
+
+        A save may be refused, and then nothing uses its values: only the newest saves are kept, so refused ones
+        cannot fill the memory. What a save stored comes back through ``add`` when the configuration is reloaded.
+        """
+        self._recent.append(tuple(secret for secret in secrets if secret))
+        self.add(())
 
     def add(self, secrets) -> None:
         """Merge more secrets into this filter, longest first.
@@ -511,9 +526,10 @@ class RedactFilter(logging.Filter):
         unchanged and it needs no separate escaped variant.
         """
         self._raw.update(secret for secret in secrets if secret)
-        encoded = {urllib.parse.quote(secret, safe="") for secret in self._raw}
-        escaped = {log_safe(secret) for secret in self._raw}
-        self.secrets = sorted({*self._raw, *encoded, *escaped}, key=len, reverse=True)
+        known = set(self.raw)
+        encoded = {urllib.parse.quote(secret, safe="") for secret in known}
+        escaped = {log_safe(secret) for secret in known}
+        self.secrets = sorted({*known, *encoded, *escaped}, key=len, reverse=True)
 
     def filter(self, record: logging.LogRecord) -> bool:
         text = record.getMessage()

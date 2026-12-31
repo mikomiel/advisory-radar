@@ -350,7 +350,10 @@ you move the file away. After that, enter the credentials of every channel again
   - The page was opened as `localhost`, `127.0.0.1` or `[::1]`, on the host or through an SSH tunnel, and no
     proxy header is present. A plain-HTTP proxy that adds none of `X-Forwarded-*`, `X-Real-IP`, `Forwarded` and
     `Via` and sends a loopback `Host` cannot be told apart from that. nginx with only `proxy_pass http://127.0.0.1:8080`
-    is such a proxy, so do not put one in front of the UI without HTTPS.
+    is such a proxy, so do not put one in front of the UI without HTTPS. The program does not check the address
+    that the connection comes from, because through the published port of a container that is never a loopback
+    address. This rule protects you from typing a credential on a page that is not encrypted. It does not stop a
+    signed-in client that sends a false `Host`.
 
 - **Rights.** The file is created and replaced with mode `0600`, owned by the user the service runs
   as. Another account on the host cannot read it; root, that user and anything running as either can.

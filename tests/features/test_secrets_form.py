@@ -19,7 +19,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from advisory_radar.catalogue import NOTIFIER_SPECS
 from advisory_radar.config import STORED_SECRET_MARKER as MARKER
 from advisory_radar.config import forwarded_allow_ips
-from advisory_radar.http import RedactFilter
+from advisory_radar.http import RECENT_SAVES, RedactFilter
 from advisory_radar.secrets_store import DESTINATION_KEYS, read_records
 from advisory_radar.settings import SETTINGS_LOCK, save_settings
 from advisory_radar.web import FORM_BODY_LIMIT, create_app
@@ -393,6 +393,13 @@ def test_a_loopback_host_name_from_a_proxy_proves_nothing(tmp_path, header):
     assert_typing(page, False)
 
 
+def test_localhost_works_through_the_published_port_of_a_container(tmp_path):
+    """The peer is then the bridge of the container network, never a loopback address."""
+    page = browser(tmp_path)
+    through_proxy(page, "http://localhost:8080", "198.18.0.1", "127.0.0.1")
+    assert_typing(page, True)
+
+
 @pytest.mark.parametrize(("insecure", "allowed"), [("", True), ("1", False)])
 def test_the_operators_public_https_counts_with_a_secure_cookie_only(tmp_path, insecure, allowed):
     env = {"ADVISORY_RADAR_PUBLIC_HTTPS": "1", "ADVISORY_RADAR_INSECURE_COOKIES": insecure}
@@ -545,6 +552,36 @@ def test_a_typed_url_whose_host_cannot_be_looked_up_is_not_stored(tmp_path, answ
     refused = save(page, **new_fields("gotify"))
     assert refused.status_code == 400 and "has no address now" in refused.text
     assert files(page) == (None, None)
+
+
+def test_only_the_url_fields_of_the_page_are_looked_up(tmp_path):
+    asked = []
+
+    def resolve(host):
+        asked.append(host)
+        return ("93.184.216.34",)
+
+    page = added(browser(tmp_path), "webhook")
+    app = create_app(page.runtime, page.env, clock=lambda: float(NOW), http=page.http, resolve=resolve)
+    page.client = TestClient(app, base_url=SECURE, cookies=session(page))
+    unknown = {f"field:other{n}:url": f"https://host{n}.example.com/placeholder" for n in range(50)}
+    values = {"field:n:url": "https://new.example.com/placeholder", "field:n:secret": NEW}
+    assert save(page, **{"enabled:n": "1", **values, **unknown}).status_code == 303
+    assert set(asked) == {"new.example.com"}
+
+
+def test_refused_values_do_not_pile_up_in_the_log_filter(secure):
+    redactor = secure.runtime._redactor
+    before = len(redactor.raw)
+    for n in range(3 * RECENT_SAVES):
+        value = f"refused-placeholder-{n}\x07"
+        assert save(secure, **new_fields("gotify", values={"token": value})).status_code == 400
+        assert value.strip() in redactor.raw, "it can still be logged"
+    assert len(redactor.raw) <= before + 2 * RECENT_SAVES
+    added(secure, "gotify")
+    for n in range(2 * RECENT_SAVES):
+        save(secure, **new_fields("gotify", values={"token": f"refused-placeholder-{n}\x07"}))
+    assert set(STORED["gotify"][1].values()) <= set(redactor.raw), "a stored value stays known"
 
 
 def test_no_name_is_looked_up_while_the_settings_are_locked(tmp_path):
