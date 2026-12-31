@@ -978,15 +978,16 @@ suppressed). The message quotes the first one when the state still has it.
   message is its own decision: dropping the follow-up of a bulletin does not drop an escalation for one of its CVEs.
   The one exception is a CVE that is still watched: the daily re-evaluation queues its dropped escalation again.
 - If the CVE's first message is still queued or parked, that message goes first and the escalation follows it. A first
-  message that stays parked for more than 30 days after the addition gets no escalation.
+  message that stays parked for more than 30 days after the addition gets no escalation, unless a `kev` source found
+  the row.
 - One pass queues at most 3 of these messages, the oldest addition first. The next passes queue the others. The
   escalations for rows that a `kev` source found count towards the same 3. Those that the daily re-evaluation of a
   watched CVE queues are not counted. While 50 critical messages wait, because no channel accepts them, none is added.
 - The day comes from the catalogue's `dateAdded`, which `kev.json` keeps. A cached copy that an earlier release wrote
   has no days: it sends nothing, and the pass downloads the whole catalogue once to learn them. When the catalogue
   cannot be read, the days in the cached copy still count, and nothing is removed.
-- After an upgrade, a critical first message that the earlier release sent on the day of the addition does not say
-  whether KEV was the reason. When its CVSS alone could have been, the addition is reported once more.
+- A message that an earlier release sent does not say which CVEs it named as in KEV. After an upgrade, an addition of
+  the last 30 days that such a message reported is therefore reported once more.
 
 **What this does not do.** The state keeps one record per CVE, not one per provider: a lookup reads CVE.org, NVD and
 EPSS together and is complete only when all of them answered in full, so a partial answer is asked again as a
