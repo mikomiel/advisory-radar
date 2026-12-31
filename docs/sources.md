@@ -36,6 +36,10 @@ window and the error that attempt reported — with the same numbers exported as
 metrics (see `deployment.md`). The notifier forms work the same way and are described in
 `notifiers.md`.
 
+To start from the products you run instead of from feed addresses, use the picker on
+`/watchlist/products`: it adds products to the watchlist and their feeds as `rss` sources
+([products.md](products.md)).
+
 An `rss` source is one URL and needs no format key. RSS 2.0, Atom, RSS 1.0 (RDF) and
 JSON Feed are recognised from the document itself, and JSON Feed is told apart from the
 FreshRSS GReader export by its `version` URL rather than by having an items list. A URL
