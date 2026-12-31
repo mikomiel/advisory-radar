@@ -91,6 +91,7 @@ _EN = {
     "escalation.before.low_impact": "recorded and not sent",
     "escalation.before.sent": "sent as a warning",
     "escalation.before.sent_critical": "sent as critical",
+    "escalation.before.panel": "recorded in the panel and not sent",
     "escalation.before.backlog": "recorded as older news and not sent",
     "escalation.before.recorded": "recorded",
     # The words the service writes for a changed web page, when the page has no text of its own to show: the
@@ -183,6 +184,7 @@ _PL = {
     "escalation.before.low_impact": "zapisane i niewysłane",
     "escalation.before.sent": "wysłane jako ostrzeżenie",
     "escalation.before.sent_critical": "wysłane jako krytyczne",
+    "escalation.before.panel": "zapisane w panelu i niewysłane",
     "escalation.before.backlog": "zapisane jako starsze i niewysłane",
     "escalation.before.recorded": "zapisane",
     "item.summary.page_changed": "Strona uległa zmianie (last_changed={changed}).",

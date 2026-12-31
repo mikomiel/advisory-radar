@@ -50,8 +50,8 @@ An entry records a decision. The linked issue says whether a release contains it
 
 - **Status:** active, 2026-12-31
 - **Decision:** A message has at most five lines: what, how bad, whether it is exploited, what fixes it, and one link.
-  "Remote code execution" needs a CWE id of the CVE or the name of its KEV row. Otherwise the message says "remote
-  takeover risk". The full evidence is on the advisory page.
+  "Remote code execution" needs a CWE id of the CVE or the name of its KEV row. Without it, a flaw that the
+  takeover rule makes critical is called a "remote takeover risk". The full evidence is on the advisory page.
 - **Why:** On a phone the important part of a long message is cut. The text of a feed can be about another flaw, so a
   claim taken from it can be false.
 - **Rejected:** The earlier message of 11 to 12 lines, also as an option. Impact claims from the text of a feed.

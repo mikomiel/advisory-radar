@@ -275,24 +275,42 @@ _RUN_NOTICES = {
 
 
 def _rule_notice(cfg: Config, state: Mapping) -> str:
-    """Says once after an upgrade that the level rule changed; empty on an installation that never had the old one.
+    """Says once after an upgrade what changed: the level rule, and that a warning stays in the panel.
 
-    The sign is a watch entry that the old rule judged, now or before its re-evaluation (``rule_changed``), so the
-    notice leaves with the last of them. Stating ``level_rule`` ends it at once.
+    Each half is shown while the configuration does not state its key and a watch entry shows that this installation
+    worked the old way, so it is empty on a new installation and leaves with the last of those entries. The signs are
+    an entry that the old rule judged, now or before its re-evaluation (``rule_changed``), and any entry from before the
+    panel took over (``panel_since``).
     """
     watch = state.get("watch")
     entries = [entry for entry in watch.values() if isinstance(entry, dict)] if isinstance(watch, dict) else []
-    if "level_rule" in cfg.raw or not any(
+    old_rule = "level_rule" not in cfg.raw and any(
         entry.get("rule_changed") is True or Thresholds.from_snapshot(entry.get("thresholds")).level_rule == "cvss"
         for entry in entries
-    ):
-        return ""
-    return _notice(
-        "<strong>The rule that decides the level of an advisory changed.</strong> Critical now means a remote takeover "
-        "risk or known exploitation, and an advisory that can only stop a service, or has a low impact, is recorded "
-        "and not sent. What you were already told stays as it is. <code>level_rule: cvss</code> in config.yml restores "
-        "the old rule, and <code>level_rule: takeover</code> keeps the new one and hides this notice."
     )
+    # A message counts from the time it was queued: one that waited during the upgrade is from before it.
+    since, seen = _number(state.get("panel_since")), state.get("seen") or {}
+    from_before = any(
+        not since or core.seen_claim_time(seen.get(cve), state.get("deliveries")) < since
+        for cve in (watch if isinstance(watch, dict) else ())
+    )
+    parts = []
+    if old_rule:
+        parts.append(
+            "<strong>The rule that decides the level of an advisory changed.</strong> Critical now means a remote "
+            "takeover risk or known exploitation, and an advisory that can only stop a service, or has a low impact, "
+            "is recorded and not sent. What you were already told stays as it is. <code>level_rule: cvss</code> in "
+            "config.yml restores the old rule, and <code>level_rule: takeover</code> keeps the new one."
+        )
+    if "warnings" not in cfg.raw and from_before:
+        parts.append(
+            "<strong>A warning no longer sends a message.</strong> It is <a href='/inbox?state=panel'>recorded in the "
+            "panel</a> and is sent when it becomes critical. <code>warnings: immediately</code> in config.yml "
+            "restores the messages, and <code>warnings: panel</code> keeps them off."
+        )
+    if not parts:
+        return ""
+    return _notice(" ".join(parts) + " State a key in config.yml to hide its part of this notice.")
 
 
 def _run_notice(code: int | None) -> str:
@@ -530,7 +548,9 @@ ALERT_PAGE_SIZE = 50
 #: The filters /alerts keeps in the URL. One tuple, so the form and the pagination links cannot disagree.
 ALERT_FILTERS = ("tag", "source", "outcome", "q", "since", "until", "inventory")
 #: The outcomes a seen record can carry. A filter value outside this list matches nothing.
-SEEN_OUTCOMES = ("delivered", "dropped", "filtered", "suppressed", "backlog", "alias", "not-security")
+SEEN_OUTCOMES = ("delivered", "dropped", "filtered", "panel", "suppressed", "backlog", "alias", "not-security")
+#: The outcomes of an advisory that was judged and not sent; ``core.unsent_note`` holds its title, link and reason.
+UNSENT_OUTCOMES = ("panel", "suppressed", "backlog")
 #: The states one inbox row can carry, most current first. ``open`` is a filter over the queue states, never a
 #: state a row holds: one link names everything the queue still owes, without inventing a fourth state.
 INBOX_STATES = (
@@ -541,6 +561,7 @@ INBOX_STATES = (
     "delivered",
     "dropped",
     "filtered",
+    "panel",
     "suppressed",
     "backlog",
     "alias",
@@ -1058,6 +1079,20 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
             else:
                 mentions.append((identifier, fact))
 
+    # What was kept about an advisory that sent no message, so its row has a title as a delivered one has.
+    notes = state.get("unsent")
+    kept = {
+        identifier: note
+        for note in (notes if isinstance(notes, list) else ())
+        if isinstance(note, dict)
+        for identifier in _stored_strings(note.get("ids"))
+    }
+    # The CVEs of the messages that a channel accepted: such a warning of the panel was sent after all.
+    told: set[str] = set()
+    waiting = [entry for key in ("pending", "parked") for entry in (state.get(key) or ()) if isinstance(entry, dict)]
+    for event in (*waiting, *deliveries.values()):
+        if isinstance(event, dict) and event.get("kind") in _WHOLE_KINDS and core.channel_accepted(event):
+            told.update(_stored_strings(event.get("cves")))
     snapshot_related: dict[str, tuple[tuple[str, ...], int]] = {}
     for identifier, record in seen.items():
         if not isinstance(identifier, str) or not isinstance(record, dict):
@@ -1071,6 +1106,9 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
         # One projection per message: a delivery snapshot is shared by every identifier it named, so
         # rebuilding it here would be quadratic for a message naming thousands of advisories.
         snapshot_key = reference if isinstance(reference, str) else f"inline:{identifier}"
+        if record.get("outcome") in UNSENT_OUTCOMES and identifier in kept:
+            snapshot = kept[identifier]
+            snapshot_key = f"unsent:{id(snapshot)}"
         if snapshot_key not in snapshot_related:
             snapshot_related[snapshot_key] = _related(_stored_strings(snapshot.get("ids")))
         outcome = record.get("outcome")
@@ -1089,7 +1127,8 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
         # A suppression can record an identifier another message already owns (state written before the
         # writer stopped doing that); then it is history about that identifier, not its current state, and
         # belongs under "Also" rather than in a filtered view.
-        if seen_owned(identifier, record):
+        rose = outcome == "panel" and identifier in told
+        if seen_owned(identifier, record) and not rose:
             own(identifier, fact)
         else:
             mentions.append((identifier, fact))
@@ -1249,6 +1288,7 @@ def _transport_text(row: Mapping) -> str:
         "delivered": "accepted by a channel",
         "dropped": "dropped before delivery",
         "filtered": "out of scope",
+        "panel": "a warning in the panel, not sent",
         "suppressed": "recorded, not sent",
         "backlog": "older than the backlog window",
         "alias": "an alias already recorded",
@@ -1620,6 +1660,7 @@ def _seen_advisory(
     evidence: tuple[str, str] | None = None,
     measured: str = "",
     unsent: Mapping | None = None,
+    identifier: str = "",
 ) -> str:
     """The detail page for an identifier the state has seen: the snapshot, or only what the seen record holds.
 
@@ -1638,20 +1679,32 @@ def _seen_advisory(
     record = delivery if isinstance(delivery, Mapping) else record
     back = "<p class='back'><a href='/alerts'>← Back to alerts</a></p>"
     history = _notification_history(events, exclude=reference if isinstance(reference, str) else None)
-    if unsent is not None and outcome in ("suppressed", "backlog"):
+    if unsent is not None and outcome in UNSENT_OUTCOMES:
+        vectors = " · ".join(f"<code>{esc(vector)}</code>" for vector in _stored_strings(unsent.get("vectors")))
         facts += [
             (
                 "Why it was not sent then",
                 esc(_field(unsent.get("reason"))) or "<span class='muted'>not recorded</span>",
             ),
+            *([("CVSS vector", vectors)] if vectors else []),
             ("Identifiers", _identifier_list(unsent.get("ids"))),
             *([evidence] if evidence else []),
             ("Advisory", _external_link(unsent.get("link")) or "<span class='muted'>not recorded</span>"),
         ]
+        # Only a message that names this CVE told about it: ``events`` also has those about another CVE of the advisory.
+        told = any(
+            core.channel_accepted(event) and identifier in _stored_strings(event.get("cves")) for _, event in events
+        )
         return (
             f"<p class='lead'><b>{esc(_field(unsent.get('title')))}</b></p>"
             "<p>When this advisory was first seen, it was judged and no message was delivered for it, so a tag and a "
             f"message text were not recorded.{' What happened later is listed below.' if events else ''}</p>"
+            + (
+                "<p>It was recorded as a warning, and <code>warnings: panel</code> keeps warnings here. If it becomes "
+                "critical while it is watched, or is added to CISA KEV later, one message is sent.</p>"
+                if outcome == "panel" and identifier.startswith("CVE-") and not told  # Only a CVE is watched.
+                else ""
+            )
             + _facts(facts)
             + measured
             + history
@@ -1700,6 +1753,12 @@ def _seen_advisory(
         # Confirmed applicability sits under the text relevance it is kept apart from.
         *([evidence] if evidence else []),
         ("Accepted by", delivered),
+        # A CVE that the message named as suppressed and that rose to a warning later, without a message.
+        *(
+            [("Recorded later, not sent", f"{esc(_field(unsent.get('reason')))} ({esc(_when(unsent.get('at')))})")]
+            if unsent is not None
+            else []
+        ),
         ("Advisory", _external_link(record.get("link")) or "<span class='muted'>not recorded</span>"),
     ]
     return (
@@ -3321,10 +3380,14 @@ def create_app(
         rows = inbox_rows(state, now=now, quiet_hours=runtime.cfg.quiet_hours)
         today = _day_text(now)
         today_start = _day_start(today, "today")
+        week = _day_text(now - 6 * 86400)
+        week_start = _day_start(week, "week")
         undelivered_critical = held_count = parked_count = carried_count = pending_count = delivered_today = 0
+        panel_week = 0
         # One pass matching _matches_inbox semantics so each tile and its /inbox link cannot disagree.
         for row in rows:
             is_open_critical = is_held = is_parked = is_carried = is_pending = is_delivered_today = False
+            is_panel_week = False
             for fact in row.get("facts") or ():
                 if fact.get("mention"):
                     continue
@@ -3340,9 +3403,11 @@ def create_app(
                     is_parked = True
                 elif fact_state == "carried":
                     is_carried = True
-                elif fact_state == "delivered":
+                elif fact_state in ("delivered", "panel"):
                     at = _epoch(fact.get("at")) if isinstance(fact.get("at"), int) else None
-                    if at is not None and at >= today_start:
+                    if fact_state == "panel":
+                        is_panel_week = at is not None and at >= week_start
+                    elif at is not None and at >= today_start:
                         is_delivered_today = True
             undelivered_critical += is_open_critical
             held_count += is_held
@@ -3350,6 +3415,7 @@ def create_app(
             carried_count += is_carried
             pending_count += is_pending
             delivered_today += is_delivered_today
+            panel_week += is_panel_week
         deferred = len(pending) + len(parked) + carried
         code_text, code_tone = _exit_code(last.get("code"))
         left_by_budget = _budget_deferred(last)
@@ -3466,6 +3532,11 @@ def create_app(
                         f"{delivered_today} <a class='small' "
                         f"href='/inbox?state=delivered&amp;since={esc(today)}'>open the inbox</a>",
                     ),
+                    (
+                        "Identifiers of warnings kept in the panel without a message, last 7 days (UTC)",
+                        f"{panel_week} <a class='small' "
+                        f"href='/inbox?state=panel&amp;since={esc(week)}'>open the list</a>",
+                    ),
                     ("Total identifiers", f"{len(seen)} <a class='small' href='/alerts'>open alerts</a>"),
                 ]
             )
@@ -3581,7 +3652,7 @@ def create_app(
             table = (
                 "<div class='scroll'><table><tr><th scope='col'>ID</th><th scope='col'>Tag</th>"
                 "<th scope='col'>Source id</th><th scope='col'>Title</th><th scope='col'>Outcome</th>"
-                "<th scope='col'>First seen (UTC)</th></tr>" + "".join(table_rows) + "</table></div>"
+                "<th scope='col'>Recorded (UTC)</th></tr>" + "".join(table_rows) + "</table></div>"
             )
         elif any(filters.values()):
             table = _empty("No records match these filters.", "<a href='/alerts'>Clear the filters</a>")
@@ -3777,6 +3848,7 @@ def create_app(
                     evidence,
                     _measured_values(state, _cves_of(identifier, snapshot, unsent)),
                     unsent,
+                    identifier,
                 )
             else:
                 body = _queued_advisory(
@@ -6057,8 +6129,9 @@ def create_app(
             "<input type='text' name='threshold:suppress_below_cvss' size='5' "
             f"value='{threshold_text('suppress_below_cvss')}'></label>"
             "</div>"
-            f"<p class='muted small'>Level rule in force: <b>{esc(rule.level_rule)}</b> (<code>level_rule</code> in "
-            "config.yml; this page does not change it).</p>"
+            f"<p class='muted small'>Level rule in force: <b>{esc(rule.level_rule)}</b> (<code>level_rule</code>). "
+            f"Warnings in force: <b>{esc(runtime.cfg.warnings)}</b> (<code>warnings</code>). Both are set in "
+            "config.yml; this page does not change them.</p>"
             f"<p class='muted small'>{rule_text} An empty field uses the YAML value. A change applies "
             "to the next pass, and it re-baselines what is already watched instead of sending the backlog out."
             "</p>"
@@ -6975,9 +7048,15 @@ def create_app(
             # ``core.reevaluate`` queues an escalation for a CVE that now judges critical, or warning with a measured
             # score at or above the floor or a high impact. For any other facts it records the verdict and sends
             # nothing.
-            escalates = level == "critical" or (level == "warning" and core.warning_is_news(facts, thresholds))
+            rises = level == "warning" and core.warning_is_news(facts, thresholds)
+            panel = cfg.warnings == "panel"
+            escalates = level == "critical" or (rises and not panel)
             # An escalation is about one CVE, the one its watch entry is keyed by, and names no other identifier.
             escalated = sorted({identifier.upper() for identifier in identifiers if core.CVE_RE.fullmatch(identifier)})
+            # Without a CVE id and without a score nothing can raise the advisory later, so the panel does not keep it.
+            measurable = bool(escalated) or cvss is not None
+            kept = panel and level == "warning" and not escalation and measurable
+            fate = "recorded in the panel and no message is sent" if kept else "sent as a warning"
             decisions = {
                 "kev": "the CVE is in the CISA KEV catalog: exploitation observed in the wild.",
                 "ssvc": "CISA records active exploitation (SSVC).",
@@ -6993,19 +7072,30 @@ def create_app(
             }
             if reason in decisions:
                 why = decisions[reason]
+            elif level == "critical":
+                why = f"the advisory's own severity is at or above {thresholds.critical_cvss} and no vector was read."
             elif takeover:
                 if escalation:
                     outcome = (
                         "but a CVE whose first message recorded it as suppressed is escalated as a warning"
                         if escalates
+                        else "but a CVE whose first message recorded it as suppressed is recorded in the panel, and no "
+                        "escalation is queued"
+                        if rises
                         else "so no escalation is queued"
                     )
                 elif level == "suppressed":
                     outcome = "so it is recorded and watched and no message is sent"
                 else:
-                    outcome = "so it is sent as a warning"
+                    outcome = f"so it is {fate}"
                 detail = core.level_detail(facts, kev_known, thresholds=thresholds)
                 why = f"no critical rule matches ({detail}), {outcome}."
+            elif escalation and rises and panel:
+                why = (
+                    "no CVE, score or exploitation signal reaches the critical rules, but the score is at or above "
+                    "the suppression floor, so a CVE whose first message recorded it as suppressed is recorded in "
+                    "the panel and no escalation is queued."
+                )
             elif escalation and not escalates:
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and the score is unknown or "
@@ -7026,17 +7116,17 @@ def create_app(
                 # Suppression needs a measured score: without one the item is unknown, not low.
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and no score is known, so "
-                    "the severity is unknown and the item is sent as a warning."
+                    f"the severity is unknown and the item is {fate}."
                 )
             elif kev_choice == "unknown":
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and the KEV catalog is "
-                    "unknown, so the item cannot be suppressed and is sent as a warning."
+                    f"unknown, so the item cannot be suppressed and is {fate}."
                 )
             else:
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and the item is at or above "
-                    "the suppression floor, so it is sent as a warning."
+                    f"the suppression floor, so it is {fate}."
                 )
             tone = {"critical": "critical", "warning": "warning", "suppressed": "ok"}[level]
             label = {"critical": "Critical", "warning": "Warning", "suppressed": "Suppressed"}[level]
@@ -7049,7 +7139,7 @@ def create_app(
                     "above to see where it would go.",
                     "warning",
                 )
-            elif level == "suppressed":
+            elif level == "suppressed" or kept:
                 # Nothing is sent, so naming a route would describe a message that never exists.
                 destination = "<p class='muted'>No message is sent, so nothing is routed.</p>"
             else:
@@ -7267,7 +7357,8 @@ def create_app(
         )
         body = (
             "<p class='muted'>What one advisory would be classified as, and where the message would go, under "
-            f"{scope}: {thresholds_now}. Nothing is delivered and nothing is written.</p>"
+            f"{scope}: {thresholds_now}; warnings: <b>{esc(cfg.warnings)}</b>. Nothing is delivered and nothing is "
+            "written.</p>"
             f"{form}{result}"
         )
         return page("Threshold preview", body, active="/config", actions=sign_out_form(request))

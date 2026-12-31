@@ -34,6 +34,19 @@ def _skip_the_directory_sync(monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
     monkeypatch.setattr(state, "_sync_directory", lambda directory: None)
 
 
+@pytest.fixture(autouse=True)
+def _regressions_send_warnings(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """``test_regressions.py`` was written when every warning was sent, and it uses warnings to test delivery.
+
+    Its configurations do not state ``warnings``, so for that file only the default is ``immediately``, as if each of
+    them stated it. The default itself is tested in ``test_warnings_panel.py``.
+    """
+    if request.module.__name__ == "test_regressions":
+        from advisory_radar import config
+
+        monkeypatch.setattr(config, "WARNINGS", ("immediately", "panel"))
+
+
 @pytest.fixture
 def read_only_sqlite(monkeypatch: pytest.MonkeyPatch):
     """Make one SQLite document database read-only at the engine, and leave every other file alone.
