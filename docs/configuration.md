@@ -350,11 +350,10 @@ payload that a channel refuses and that carries no critical advisory never keeps
 does carry one from being tried in the same pass. A payload is what one request carries: a
 message, or the digest of the advisories one destination has not yet accepted. The rule behind
 the guarantee is that a failure does not end the pass. After the first failure (a refusal, an
-unreachable channel, a route that names no enabled notifier, or a message that cannot be parked
-because the parked list is full) the pass goes on, but it sends only payloads that carry a
-critical advisory. A payload with none waits for the next pass: it is not sent, and it does not
-count as an attempt for the messages it would have carried. A message, or a group's batch, that
-has already started still goes to all of its channels. A destination that already accepted
+unreachable channel, or a route that names no enabled notifier) the pass goes on, but it sends
+only payloads that carry a critical advisory. A payload with none waits for the next pass: it is
+not sent, and it does not count as an attempt for the messages it would have carried. A message,
+or a group's batch, that has already started still goes to all of its channels. A destination that already accepted
 an advisory is never sent it again. This matters most for digests. A destination that has accepted
 the critical advisory of a group is owed only that group's warnings, so its digest carries no
 critical advisory, and if it refuses that digest the critical advisories of the other groups are
@@ -366,6 +365,22 @@ attempt per pass, and a channel that is down receives one request for every crit
 digest, so the critical advisories reach the parking limit together. Warnings that no critical
 payload carries wait untouched. After a failure, a later critical advisory can reach a channel
 before an earlier one that the channel refused.
+
+The parked list holds at most 50 messages. When it is full, a message that has used its three
+attempts stays in the queue. It is not sent again and it is not discarded: it waits until you
+release or drop parked messages, and every pass reports a failure while it waits.
+
+- **Not blocked:** the other messages. A waiting message takes no place in the delivery window or
+  in the room for new advisories, so new advisories are still classified and sent, and the
+  warnings behind it are still tried.
+- **Blocked:** new advisories from feeds, critical ones included, once 50 messages wait in this
+  way. This limit keeps the queue bounded while a channel stays broken. The new advisories are kept
+  unclassified in the state and the log reports `classification stopped`. They are not lost, but
+  they are not sent either, even if the channel recovers, until you make room with
+  `release-parked`, `drop-parked` or `/parked` and fewer than 50 messages wait. The next pass moves
+  the waiting messages into the parked list, where they need a decision too, and the pass after it
+  classifies new advisories again. Escalations and Adobe Commerce bulletins are not counted by this
+  limit.
 
 A generic `webhook` notifier may carry a signing secret, referenced from the environment:
 
@@ -559,7 +574,8 @@ directory of `state_path` or of the configuration file, and not contain the dire
 `latest` (single newest `*.json` file); `merge` opts in to combining every non-hidden `*.json` file
 in `dir` incrementally into one inventory, failing closed if any file is corrupt, unreadable, a
 symlink, non-regular, or pushes directory or raw total entry limits over their bounds, and retrying
-on the next pass if directory membership changes mid-merge. With the shipped compose file `/data`
+on the next pass if directory membership changes mid-merge. A merge is
+[as old as its least recently changed file](inventory.md#the-age-of-a-merge). With the shipped compose file `/data`
 is the data volume, so `/data/inventory` is a directory of that volume. Without `dir`, an upload on
 `/inventory` is the only way in. Formats, limits and the meaning of each result are in
 [inventory.md](inventory.md).
@@ -810,6 +826,27 @@ often enough that rotation is unlikely. A `csaf` source reads by a cursor instea
 tried to read and could not is reported as a failure, and so is a backlog, once the oldest listed
 document it has not read yet was listed more than 12 hours ago ([CSAF directories](sources.md#csaf-directories)).
 
+A source in a gap keeps its last trusted window and stays failed until a window, full or not, shares an entry
+with it again. Every pass until then ends as failed, also one that did not read the source. A FreshRSS query with more entries than one export, or a source disabled for long, may never do that.
+An outage or a pass budget cut in between changes the error on `/sources`, but the source is still in the gap.
+You can accept the loss for that one source at any time in the gap, with the **Accept gap** button on `/sources`
+(it asks you to confirm) or from a shell:
+
+```sh
+advisory-radar accept-gap -- <source-id>
+```
+
+The command reads the YAML and the settings overlay, waits for the state lock (the web action answers `409`
+instead while a pass holds it) and sends nothing. It drops the stored window and feed validators of that source,
+so the next pass reads the current window and classifies what it has not seen by the rules of
+[First sight, backlog and outages](#first-sight-backlog-and-outages): the last successful read is kept, so
+entries published since then are alerted even when they are more than 7 days old, a few per pass. Entries that
+left the window unread are lost. `/sources` shows when the last gap of the source was accepted. The action is
+refused for an unknown source id and for a source that is not in a gap. Removing a source from the
+configuration also discards its stored window and that record.
+
+For a feed with `follow_next_url`, the first walk after the action sets the new baseline. When a limit cuts that
+walk, the pages it did not reach count as part of the accepted loss.
 
 ## The pass budget
 
@@ -938,6 +975,13 @@ What bounds the lookups of one pass is therefore explicit, and none of it is a s
 | NVD requests, shared by the re-scores, the drain and the classification | 10 |
 | NVD requests the drain may make of those | 5, so a large advisory cannot leave the new items without a score |
 | Candidates classified, per source | 15, each looking up at most 10 CVEs |
+
+**A rejected NVD key.** `nvd_api_key` is optional. NVD answers an unknown, expired or inactive key with an empty 404
+and the header `message: Invalid apiKey.`. Such an answer is a failed lookup, not "no score": nothing is cached and
+the advisory is not suppressed for it. The pass logs one warning, without the key, and sends no further NVD request;
+the other CVEs that needed NVD in that pass count as failed too. The dashboard shows "NVD API key: rejected" until
+NVD answers a later request with the key or the setting is removed. Replace the key, or remove it to use the
+anonymous limit.
 
 **KEV evidence does not wait.** A capped CVE is read against the KEV catalogue on every pass, whatever the budget
 left: the catalogue is a local set, so this costs no request. A CVE that is listed is escalated to critical in that

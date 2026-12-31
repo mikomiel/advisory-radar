@@ -27,7 +27,9 @@ of the type you chose.
 
 `matrix`, `ntfy`, `pushover`, `slack_webhook`, `smtp` and `log` show text as it arrives, so they get the message with the
 Markdown removed, and so does the `gotify` title. A URL that came from feed text gets a zero-width space after its `:`, so a client does not
-make it a link; the advisory link stays a normal URL. The other channels get the Markdown.
+make it a link; the advisory link stays a normal URL. An address that the ntfy `click` rule below refuses, such as
+an internal name or an IP address, is replaced by `…`, and so is one too long for the message.
+The other channels get the Markdown.
 
 ## Adding a notifier from the web UI
 Open `/config#notifiers`. The table there lists every type with what it needs; **Add** opens a form for that
@@ -187,7 +189,7 @@ notifiers:
 Publishes UTF-8 JSON to the server root with the `topic` in the document. `url` is the server, `priority` runs
 from 1 to 5 and defaults to 3. `message` sends the body without repeating `title` (falling back to `title` when
 the body is empty). Both are sent as plain text. `message` is cut to 3500 characters and 4096 UTF-8 bytes without
-splitting a character, and a cut keeps the advisory link. `click` is included only for a public `https://` link that passes the notification URL guard
+splitting a character, and a cut keeps the advisory link whole. `click` is included only for a public `https://` link that passes the notification URL guard
 (ASCII host, no userinfo or percent-encoded authority, no control/whitespace/markup characters, not a
 single-label host, an IP literal including shorthand/hex/octal IPv4, or `internal`/`local`/`localhost`/`home.arpa`
 and their subdomains, and not listed in `hidden_source_hosts`).
@@ -239,7 +241,7 @@ notifiers:
 Posts JSON to `https://api.pushover.net/1/messages.json`. `token` is the application token and `key` is your user
 key or a group key; both are reference keys. `priority` is an integer from -2 to 1 and defaults to 0. Priority 2
 (emergency) is refused, because it needs receipt handling. `title` is cut to 250 characters and `message` to 1024,
-both as plain text, so a long message or digest loses its end and closes with `…`; a cut keeps the advisory link. A guarded advisory
+both as plain text, so a long message or digest loses its end and closes with `…`; a cut keeps the advisory link whole, or leaves it out when it is too long. A guarded advisory
 link (the same rule as ntfy's `click`) of at most 512 characters is also sent as `url`. An HTTP 200 whose JSON
 says another `status` than 1 does not count as delivered. The limits are those of the
 [Pushover API](https://pushover.net/api).
