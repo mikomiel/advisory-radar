@@ -776,7 +776,7 @@ You can accept the loss for that one source at any time in the gap, with the **A
 (it asks you to confirm) or from a shell:
 
 ```sh
-advisory-radar accept-gap <source-id>
+advisory-radar accept-gap -- <source-id>
 ```
 
 The command reads the YAML and the settings overlay, waits for the state lock (the web action answers `409`

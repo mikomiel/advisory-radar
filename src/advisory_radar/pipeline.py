@@ -504,7 +504,7 @@ def _run_pass(
             LOG.error(
                 "source %s: window gap: %s shares no entry with the last trusted one (%d entries read); items may have "
                 "been missed. Keeping the last trusted window and deferring this source. "
-                "To accept the loss, use Accept gap on /sources or run: advisory-radar accept-gap %s",
+                "To accept the loss, use Accept gap on /sources or run: advisory-radar accept-gap -- %s",
                 source.id,
                 reason,
                 len(window.items),
@@ -522,7 +522,7 @@ def _run_pass(
                 error=(
                     f"{GAP_ERROR_PREFIX} {reason} shares no entry with the previous pass; the source "
                     "is deferred until it shares one again. To accept the loss, use Accept gap on /sources or run: "
-                    f"advisory-radar accept-gap {source.id}"
+                    f"advisory-radar accept-gap -- {source.id}"
                 ),
             )
             continue

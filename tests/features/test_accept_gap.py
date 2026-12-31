@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from dataclasses import replace
 
 import pytest
@@ -29,7 +31,9 @@ def _state(cfg) -> dict:
 
 
 def _cli(tmp_path, source_id: str, now: int = NOW + 120) -> int:
-    return cli.main(["--config", str(tmp_path / "config.yml"), "accept-gap", source_id], env={}, clock=lambda: now)
+    return cli.main(
+        ["--config", str(tmp_path / "config.yml"), "accept-gap", "--", source_id], env={}, clock=lambda: now
+    )
 
 
 def test_accepting_a_gap_lets_the_source_continue_from_its_current_window(tmp_path):
@@ -37,7 +41,7 @@ def test_accepting_a_gap_lets_the_source_continue_from_its_current_window(tmp_pa
     notifier = Notifier()
     assert _pass(cfg, [_window("1001")], notifier, NOW) == 0
     assert _pass(cfg, [_window("1002")], notifier, NOW + 60) == 1
-    assert "advisory-radar accept-gap s1" in _state(cfg)["source_health"]["s1"]["error"]
+    assert "advisory-radar accept-gap -- s1" in _state(cfg)["source_health"]["s1"]["error"]
     assert len(notifier.sent) == 1
     stored = _state(cfg)
     stored["feeds"] = {"s1": {"etag": "old"}, "s2": {"etag": "kept"}}
@@ -53,6 +57,22 @@ def test_accepting_a_gap_lets_the_source_continue_from_its_current_window(tmp_pa
     assert len(notifier.sent) == 2, "the unseen entry of the current window is classified"
     assert _state(cfg)["windows"]["s1"] == ["s1:1002"]
     assert _state(cfg)["accepted_gaps"] == {"s1": NOW + 120}
+
+
+@pytest.mark.parametrize("source_id", ["-vendor", "-h", "--help"])
+def test_the_command_a_gap_names_works_for_an_id_that_looks_like_an_option(tmp_path, source_id):
+    config(tmp_path)
+    path = tmp_path / "config.yml"
+    path.write_text(path.read_text().replace("id: s1", f'id: "{source_id}"'))
+    cfg = cli.load_config(path, {})
+    for turn, guid in enumerate(("1001", "1002")):
+        window = WindowSource(source_id, [item(guid, f"Advisory CVE-2099-{guid}")], truncated=True)
+        _pass(cfg, [window], Notifier(), NOW + turn)
+    command = re.search(r"advisory-radar (accept-gap .*)", _state(cfg)["source_health"][source_id]["error"])
+    assert command is not None
+    argv = ["--config", str(path), *shlex.split(command[1])]
+    assert cli.main(argv, env={}, clock=lambda: NOW + 60) == 0
+    assert source_id not in _state(cfg)["windows"]
 
 
 def test_accept_gap_refuses_an_unknown_source_and_one_without_a_gap(tmp_path, caplog):
