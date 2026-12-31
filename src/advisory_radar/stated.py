@@ -44,7 +44,7 @@ _TURNED = re.compile(r"\b(?:not?|cannot|never|unrelated)\b|n['\u2019]t\b", re.IG
 #: Any other full stop can be an abbreviation or a version, so the words before it stay in the sentence. A new line
 #: is a start too, but not one that can be the rest of a wrapped sentence.
 _END = re.compile(
-    rf"(?:(?<!\S)(?:(?!etc\.)(?:[a-z]+-)*[a-z]{{3,}}|{_YEAR}|{_CVE})|\))[.!]\s(?=[^a-z])|\n(?=[A-Z])(?!CVE-)"
+    rf"(?:(?<!\S)(?:(?!(?:etc|resp|approx|corp|dept|misc|ver|incl)\.)(?:[a-z]+-)*[a-z]{{3,}}|{_YEAR}|{_CVE})|\))[.!]\s(?=[^a-z])|\n(?=[A-Z])(?!CVE-)"
 )
 
 
@@ -72,7 +72,7 @@ def _exploited(sentences: Iterable[str], named: set[str]) -> dict[str, str]:
 
 def in_item(title: str, text: str, about: Iterable[str]) -> dict[str, str]:
     """What a vendor's item says is exploited. ``about`` has every flaw it names. A title needs no full stop."""
-    titled = _sentences(title if title.endswith(".") else f"{title}.", ITEM_CHARS)
+    titled = _sentences(title if title.endswith((".", "!")) else f"{title}.", ITEM_CHARS)
     return _exploited([*titled, *_sentences(text, ITEM_CHARS)], {*about, *_ids(title), *_ids(text)})
 
 

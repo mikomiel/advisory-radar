@@ -211,9 +211,12 @@ exactly one CVE, and no GitHub advisory that is not known to be the same flaw.
 - A statement in other words, or with one word more, such as `We are aware of reports that ...`.
 - `Exploited in the wild.` alone, because it can be a heading with the answer `No`.
 - `This flaw is actively exploited.` after words that may not end a sentence. Only a lower-case word, a closing bracket, a
-  year or a CVE id before the full stop, or a new line, ends one. `Fixed in 1.2. This flaw ...` does not.
+  year or a CVE id before the full stop, or a new line, ends one. `Fixed in 1.2. This flaw ...` does not. The
+  paragraphs of an RSS or Atom item are read as one line, so a statement after a heading, a list or a full date is
+  missed there.
 - The closing words after a `not`, or before a sentence that speaks about exploitation again.
-- An item with several CVEs that does not say which one, and an item that names only CVEs on record.
+- An item with several CVEs that does not say which one.
+- An item that names only CVEs on record, also when they are only in the panel. Their CVE.org record is still read.
 - The text of a `kev` or `nvd` source and of a changedetection.io page change, which can carry lines that were removed.
   A page change is recognised in the `changedetection` source and in the native webhook payload. Text that you send
   as a generic webhook, or read as an RSS feed, counts as the vendor's.
