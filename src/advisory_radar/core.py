@@ -4000,8 +4000,11 @@ def sweep_kev(
         scores = first.get("scores")
         score = scores.get(cve) if isinstance(scores, dict) else watch.get("cvss")
         entry_thresholds = rules(cve, first)
-        if before == "suppressed" and entry_thresholds.level_rule == "takeover":
-            before = "low_impact"  # This rule suppresses by impact too, whatever the score.
+        if before == "suppressed" and (
+            entry_thresholds.level_rule == "takeover" or (_number(score) or 0) >= entry_thresholds.suppress_below_cvss
+        ):
+            # The takeover rule suppresses by impact too, and it may have judged this CVE before the setting changed.
+            before = "low_impact"
         cached = state["cache"].get(cve) or {}  # Still there when the CVE is watched: what the message says of it.
         note = unsent_note(state, cve) or {}
         _queue_escalation(

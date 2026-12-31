@@ -586,6 +586,14 @@ def test_a_late_kev_entry_calls_only_a_low_score_low(rule, row, low):
     assert "not sent" in entry["body"] and ("recorded as LOW" in entry["body"]) is low
 
 
+def test_a_high_score_is_not_called_low_after_the_rule_was_changed_back():
+    state = core.new_state()
+    classify(state, network(cna=[(7.5, DOS)]))
+    core.sweep_kev(state, {CVE: (NOW + DAY) // DAY}, NOW + DAY, thresholds=Thresholds())
+    body = deliver(state, NOW + DAY)["body"]
+    assert "recorded and not sent" in body and "LOW" not in body
+
+
 def test_a_second_provider_with_a_takeover_vector_escalates_once():
     state, first = core.new_state(), network(cna=[(9.1, ACCOUNT)])
     classify(state, first)
