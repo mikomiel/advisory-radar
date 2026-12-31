@@ -317,6 +317,8 @@ it used, and reads the live configuration without writing anything, so the link 
 Under `takeover` it also takes CISA's Automatable and Technical Impact values, judges that one
 vector (CVSS 3.x or 4.0) and assumes that no other provider gave one. Tick *a lookup failed* to preview a CVE that could
 not be measured completely. The login setting is the one in force, not an input of the page.
+Without a CVE id, for example with only a GHSA id, the result is for an advisory that names no CVE, and the page says so:
+a pass reads the CVE from the OSV record or the advisory and judges that CVE instead. Add its id and numbers to preview it.
 A route that matches on identifiers needs them: without one the page says the destination
 cannot be predicted rather than guessing. A numeric or `kev` predicate needs the advisory's
 CVE id for the same reason: the classifier records a score per CVE it judged, so an

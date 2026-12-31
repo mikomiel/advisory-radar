@@ -7440,9 +7440,20 @@ def create_app(
                             "first message told (its level and its score), which a preview does not read. If it is "
                             "sent, this is where it goes.</p>"
                         )
+            condition = ""
+            if no_cve:
+                # A pass reads the CVEs that the OSV record or the advisory page names and judges those. The page asks
+                # no provider, so the answer for the typed ids holds only when there is none.
+                label += ", if it names no CVE"
+                condition = _notice(
+                    "The ids above name no CVE, and this page looks nothing up. The result and its route are right "
+                    "only if the OSV record and the advisory name no CVE either. If they name one, a pass judges that "
+                    "CVE by its own score and vector, and the level can be different: add the CVE id and its numbers "
+                    "above.",
+                    "warning",
+                )
             result = (
-                "<h2>Result</h2>"
-                f"<p>{_badge(label, tone)} {esc(why)}</p>"
+                "<h2>Result</h2>" + condition + f"<p>{_badge(label, tone)} {esc(why)}</p>"
                 f"<p class='muted small'>Measured: <code>{esc(line)}</code></p>" + destination
             )
         if takeover:

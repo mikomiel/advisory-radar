@@ -400,8 +400,42 @@ def test_the_preview_of_an_advisory_without_a_cve_answers_as_a_real_pass_does(tm
         assert [entry["tag"] for entry in state["pending"]] == ([tag] if tag else [])
         query = {"preview": "1", "ids": ids, "cvss": score} | ({"lookup_failed": "1"} if other in ids else {})
         result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
-        assert f">{(tag or 'warning').capitalize()}<" in result
+        assert f">{(tag or 'warning').capitalize()}, if it names no CVE<" in result
         assert ("no message is sent" in result) is (tag is None) and "CVEs unscored" not in result
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_the_preview_of_a_ghsa_says_that_the_cve_in_its_record_decides(tmp_path, failed):
+    ghsa = "GHSA-aaaa-bbbb-cccc"
+    record = {"id": ghsa, "aliases": [CVE], "database_specific": {"severity": "HIGH" if failed else "CRITICAL"}}
+    base = network(cna=[(7.8, LOCAL)], nvd=[])
+
+    def http(method, url, headers, body):
+        if ghsa in url:
+            return 200, {}, json.dumps(record).encode()
+        return (503, {}, b"") if failed else base(method, url, headers, body)
+
+    state = core.new_state()
+    intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
+    item = core.Item("g1", "Note", "https://vendor.example.com/a", ghsa, NOW, (ghsa,))
+    core.classify_new(
+        state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=TAKEOVER, panel=True
+    )
+    assert state["pending"] == []  # the CVE in the record is a warning in the panel
+
+    browser = client(tmp_path)
+    query = {"preview": "1", "ids": ghsa, "cvss": "8.9" if failed else "9.0"} | (
+        {"lookup_failed": "1"} if failed else {}
+    )
+    result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
+    assert f">{'Warning' if failed else 'Critical'}, if it names no CVE<" in result
+    assert "a pass judges that CVE by its own score and vector" in result
+
+    # With the id and the numbers of that CVE the page answers as the pass did, without the condition.
+    query |= {"ids": f"{CVE} {ghsa}"} if failed else {"ids": f"{CVE} {ghsa}", "cvss": "7.8", "vector": LOCAL}
+    result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
+    assert ">Warning<" in result and "recorded in the panel and no message is sent" in result
+    assert "names no CVE" not in result
 
 
 def test_the_preview_states_both_outcomes_when_one_of_several_ghsa_lookups_may_fail(tmp_path):
