@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import urllib.parse
 
 import pytest
@@ -1178,7 +1179,8 @@ def test_pushover_and_slack_cut_by_characters_and_keep_the_link():
     assert pushed["url"] == _ADVISORY
     blocks = _slack_sent(entry)["blocks"]
     assert blocks[0]["text"]["text"] == "漏" * 150
-    assert blocks[1]["text"]["text"] == "漏" * 3000
+    assert len(blocks[1]["text"]["text"]) == 3000
+    assert blocks[1]["text"]["text"].endswith(f"漏…\n{_ADVISORY}")
     assert blocks[2]["text"]["text"] == f"<{_ADVISORY}|Advisory>"
 
 
@@ -1277,6 +1279,31 @@ def test_a_push_message_never_ends_in_a_part_of_a_link():
     wide_link = "https://vendor.example.com/" + "é" * 900
     entry = {"title": "T", "body": f"\n{'x' * 200}\n{core._autolink(wide_link)}", "tag": "warning", "link": wide_link}
     assert _pushover_sent(entry)["message"] == f"{'x' * 95}…\n{wide_link}"
+
+
+@pytest.mark.parametrize("room", range(560, 1240, 7))
+def test_no_copy_of_a_repeated_link_is_cut(room):
+    link = "https://vendor.example.com/" + "a" * 573
+    other = "HTTPS://other.example.com/" + "b" * 200
+    body = (
+        f"\n- Advisory: {core._autolink(link)}\n{'é' * (room - 540)}\n- Channel: {core._autolink(link)} {other}\n- end"
+    )
+    entry = {"title": "T", "body": body, "tag": "warning", "link": link}
+    calls: list = []
+    NtfyNotifier("n", "https://ntfy.example", "alerts").send(
+        {**entry, "body": body + "é" * 3000}, recording_http(calls)
+    )
+    texts = [
+        _pushover_sent(entry)["message"],
+        json.loads(calls[0][3])["message"],
+        _slack_sent({**entry, "body": "x" * (room + 1200) + body})["blocks"][1]["text"]["text"],
+    ]
+    assert [len(text) <= limit for text, limit in zip(texts, (1024, 3500, 3000), strict=True)] == [True] * 3
+    for text in texts:
+        assert link in text
+        shown = re.findall(r"https?://\S*", text, re.IGNORECASE)
+        assert set(shown) <= {link, other}
+        assert not re.search(r"(?i)\bh(t(t(p(s(:/?)?)?)?)?)?…", text)
 
 
 @pytest.mark.parametrize(

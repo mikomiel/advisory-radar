@@ -248,30 +248,30 @@ def _safe_click_url(link: object) -> str | None:
 #: ntfy's documented message limit is in bytes; the character limit is the older, narrower cap.
 _NTFY_MESSAGE_CHARS = 3500
 _NTFY_MESSAGE_BYTES = 4096
+_LIVE_URL = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
-def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS) -> str:
-    """``text`` within ``chars`` and ntfy's byte cap, never splitting a character and keeping the link it printed.
+def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS, size: int = _NTFY_MESSAGE_BYTES) -> str:
+    """``text`` within ``chars`` characters and ``size`` bytes, keeping the link it printed.
 
-    A link that does not fit is left out whole. Pushover passes 1024 characters, which UTF-8 can never carry past the
-    byte cap.
+    The cut never splits a character or a URL: a URL that does not fit is left out whole.
     """
 
-    def cut(count: int, size: int) -> str:
-        return text[:count].encode()[:size].decode(errors="ignore")
+    def cut(count: int, room: int) -> str:
+        kept = text[:count].encode()[:room].decode(errors="ignore")
+        for url in _LIVE_URL.finditer(text):
+            if url.start() < len(kept) <= url.end():  # also a whole one: the ellipsis behind it would join it
+                return text[: url.start()]
+        return kept
 
-    if cut(chars, _NTFY_MESSAGE_BYTES) == text:
+    if len(text) <= chars and len(text.encode()) <= size:
         return text
-    head = cut(chars - 1, _NTFY_MESSAGE_BYTES - 3)
+    head = cut(chars - 1, size - 3)
     url = link.replace("@", "%40") if isinstance(link, str) else ""  # the spelling ``core._autolink`` prints
     tail = f"…\n{url}"
-    start = text.find(url) if url else -1
-    if start < 0 or start + len(url) < len(head):  # an ellipsis right behind the link would join it
+    if not url or url not in text or url in head or len(tail) > chars or len(tail.encode()) > size:
         return head + "…"
-    head = head[:start]  # no half a URL
-    if len(tail) > chars or len(tail.encode()) > _NTFY_MESSAGE_BYTES:
-        return head + "…"
-    return cut(chars - len(tail), _NTFY_MESSAGE_BYTES - len(tail.encode()))[:start] + tail
+    return cut(chars - len(tail), size - len(tail.encode())) + tail
 
 
 def _non_blank_optional(value: str | None, name: str, notifier_id: str) -> str | None:
@@ -411,9 +411,10 @@ class SlackWebhookNotifier:
             return {"type": "plain_text", "text": text[:limit], "emoji": False}
 
         title = to_plain(entry["title"])
+        body = to_plain(entry["body"]).strip() or title
         blocks = [
             {"type": "header", "text": plain(title, 150)},
-            {"type": "section", "text": plain(to_plain(entry["body"]).strip() or title, 3000)},
+            {"type": "section", "text": plain(_fit_message(body, entry.get("link"), 3000, 12000), 3000)},
         ]
         if (link := _safe_click_url(entry.get("link"))) is not None:
             # The guard already refuses ``<``, ``>`` and ``|``, so the URL cannot end the link early.
