@@ -6284,6 +6284,8 @@ def create_app(
         status_code: int = 200,
     ):
         """The checklist. No product or feed is ticked, except what a refused submission (``ticked``) had ticked."""
+        # The page repeats the filter, so take the known value and not the text of the request.
+        audience = next((key for key in products.AUDIENCES if key == audience), "")
         try:
             catalogue = products.load_catalogue()
             target, document = saved_scope()
@@ -6305,6 +6307,7 @@ def create_app(
         configured = configured_feeds(overlay)
         scope = document or {"products": [], "excluded_products": []}
         present = {row["id"] for row in scope["products"]}
+        excluded_ids = {name.casefold() for name in scope["excluded_products"]}
         chosen = ticked or {}
         # A Debian source reads every package. Only the reader knows whether that is wanted or left over from a save
         # that stopped before the watchlist was written; without a saved list nobody has chosen it yet.
@@ -6316,7 +6319,7 @@ def create_app(
         dropped = {
             product.id: ", ".join(products.missing_packages(product, document["debian_source_packages"]))
             for product in catalogue.products
-            if document is not None and product.id in present and reads_debian(configured)
+            if document is not None and product.id in present - excluded_ids and reads_debian(configured)
         }
 
         def box(name: str, value: str, label: str) -> str:
@@ -6339,9 +6342,9 @@ def create_app(
 
         rows = []
         for product in catalogue.products:
-            if audience in products.AUDIENCES and audience not in product.audiences:
+            if audience and audience not in product.audiences:
                 continue
-            excluded = product.id in scope["excluded_products"]
+            excluded = product.id in excluded_ids
             if excluded:
                 name = f"<b>{esc(product.name)}</b> {_badge('excluded in your list', 'warning')}"
             elif product.id in present:
@@ -6413,23 +6416,24 @@ def create_app(
                 ),
                 "warning",
             )
+        see_all = " Choose the audience All to see every row." if audience else ""
         lacking = [
             product.name
             for product in catalogue.products
-            if product.id in present
+            if product.id in present - excluded_ids
             and any(feed.security_only and feed.url not in configured for feed in product.feeds)
         ]
         if lacking:
             narrows += _notice(
                 f"In your list, but a security feed of theirs is not among your sources: {esc(', '.join(lacking))}. "
-                "Tick the feed below to add it.",
+                f"Tick the feed below to add it.{see_all}",
                 "warning",
             )
         unread = [product.name for product in catalogue.products if dropped.get(product.id)]
         if unread:
             narrows += _notice(
                 "In your list, but the list drops the Debian advisories about their packages: "
-                f"{esc(', '.join(unread))}. Tick the Debian feed below to add the packages.",
+                f"{esc(', '.join(unread))}. Tick the Debian feed below to add the packages.{see_all}",
                 "warning",
             )
         broad = feed_line(catalogue.broad_feed, box("broad", "1", "{}"))
@@ -6569,11 +6573,11 @@ def create_app(
                     "Restart the program, then open this page again."
                 )
             present = {row["id"] for row in document["products"]} if document else set()
-            touched = picked | {key for key, _ in ticked}
-            orphans = sorted(touched - picked - present)
+            touched = {key for key in by_id if key in picked or any(key == name for name, _ in ticked)}
+            orphans = sorted(touched - picked - present)  # like ``excluded``, ids of the catalogue
             if orphans:
                 return refuse(f"tick the product as well as its feed: {esc(', '.join(orphans))}.")
-            excluded = sorted(touched & set(document["excluded_products"])) if document else []
+            excluded = sorted(touched & {name.casefold() for name in document["excluded_products"]}) if document else []
             if excluded:
                 return refuse(f"your watchlist excludes {esc(', '.join(excluded))}; remove the exclusion first.")
             if not (picked or present):

@@ -189,6 +189,11 @@ def test_nothing_is_preselected_and_the_page_names_what_is_missing(panel):
     assert "without a product filter" in page
 
 
+def test_an_unknown_audience_is_not_repeated_on_the_page(panel):
+    page = panel.get("/watchlist/products", params={"audience": "no-such-group"}).text
+    assert "no-such-group" not in page and page.count("name='product'") == len(CATALOGUE.products)
+
+
 def test_the_audience_filters_the_checklist(panel):
     page = panel.get("/watchlist/products?audience=ai").text
     assert page.count("name='product'") == len(selection("ai"))
@@ -313,6 +318,18 @@ def test_missing_debian_packages_can_be_added_when_the_feed_is_already_a_source(
     assert pick(panel, feed=f"openssl {DSA}").status_code == 303
     assert "openssl" in read_scope(tmp_path)["debian_source_packages"] and added_urls(tmp_path) == before
     assert "drops the Debian advisories" not in panel.get("/watchlist/products").text
+
+
+def test_no_notice_asks_for_a_box_that_the_page_does_not_have(panel, tmp_path):
+    openssl = {"id": "openssl", "aliases": ["openssl"], "domains": []}
+    write_scope(tmp_path, products=[openssl, {"id": "nginx", "aliases": ["nginx"], "domains": []}])
+    assert "Choose the audience All" in panel.get("/watchlist/products?audience=ai").text
+    write_scope(tmp_path, products=[openssl], excluded_products=["OpenSSL"])
+    assert "is not among your sources" not in panel.get("/watchlist/products").text
+    assert pick(panel, product="nginx").status_code == 303
+    page = panel.get("/watchlist/products").text
+    assert DSA in added_urls(tmp_path) and "drops the Debian advisories" not in page
+    assert pick(panel, feed=f"openssl {DSA}").status_code == 400
 
 
 def test_narrowing_without_a_debian_package_is_refused(panel, tmp_path):

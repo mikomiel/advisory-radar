@@ -72,8 +72,8 @@ picker still shows the products as not ticked. Tick them again to finish. If a D
 tick the box for the Debian packages too. Until then, the new sources use your list as it was; without
 a list, every advisory they carry is in scope.
 
-The picker also names every listed product whose security feed is not among your sources, for example
-because you removed the source. Tick the feed to add it. It also names every listed product whose Debian
+The picker also names every listed product that you have not excluded and whose security feed is not
+among your sources, for example because you removed the source. Tick the feed to add it. It also names every listed product whose Debian
 packages your list does not keep while you have a Debian source. Tick the Debian feed of that product to
 add the packages.
 
