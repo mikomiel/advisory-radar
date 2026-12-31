@@ -8,13 +8,15 @@ turns critical, and never re-sends what you already received.
 
 ## Capabilities
 
-- Configurable source plugins: RSS/Atom/JSON Feed, FreshRSS (GReader API), changedetection.io (API poll + inbound webhook), generic inbound webhook, CSAF 2.0 provider directories (schema-checked vendor statements, first provider Red Hat); vendor enrichment for Debian DSA, php.net ChangeLog, Node.js security blog, Adobe APSB bulletins
+- Configurable source plugins: RSS/Atom/JSON Feed, FreshRSS (GReader API), changedetection.io (API poll + inbound webhook), generic inbound webhook, CSAF 2.0 provider directories (schema-checked vendor statements, first provider Red Hat), new CISA KEV rows for the products on your watchlist; vendor enrichment for Debian DSA, php.net ChangeLog, Node.js security blog, Adobe APSB bulletins
 - Enrichment plugins: CVE.org, NVD, FIRST EPSS, CISA KEV, OSV, Debian security tracker
 - Notifier plugins: Discord webhook, Slack webhook, Matrix (client-server API or Hookshot webhook), ntfy, Pushover, Gotify, Apprise, generic webhook
   (optionally signed), SMTP, and `log` (writes each message to the application log and delivers
   nothing, for a shadow run); digests per routing group and local quiet hours for non-critical
   messages
-- Severity decision per CVE with re-evaluation window and one escalation per level; the
+- Severity decision per CVE with a 14-day re-evaluation window and one escalation per level. After the
+  window, a CVE on record that is added to CISA KEV is still reported, once
+  ([details](configuration.md#after-the-window-late-kev-additions)); the
   thresholds are configurable on `/config` globally or per source, and `/thresholds` previews
   what one advisory would be judged as and where its message would go
 - A dashboard of what needs attention — undelivered criticals, quiet-window holds, parked

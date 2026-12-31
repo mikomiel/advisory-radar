@@ -373,17 +373,14 @@ refuses to start, even when the notifier is only disabled, with `the overlay ref
 does not list under overlay_references: ADVISORY_RADAR_STORED_SECRET`.
 
 1. Stop the service and copy the data volume or directory.
-2. Start the service again. On `/config`, take every notifier marked `stored secret` out of the routes and
-   the default selection, then remove it. Entering a `${NAME}` reference in place of each stored value works
-   too. Disabling the notifier is not enough. Stop the service. Without the page, stop the service and delete
-   every entry of the `notifiers` list in `settings.json` that contains `${ADVISORY_RADAR_STORED_SECRET}`. Then
-   take its id out of the routing, in the file that holds it: `routes` and `default` are in `settings.json` after
-   a save of the Routes form, otherwise in `config.yml`. Delete a route that names no other notifier, because an
-   empty `notifiers` list is refused. An empty `default` is accepted and means every enabled notifier. Restoring
-   a copy of the data from before the first stored secret works too, if `config.yml` does not name the notifier.
-3. Delete `secrets.json`.
-4. Install the older release and run `advisory-radar check` before you start the service.
-5. Define the notifier again with `${NAME}` or `${NAME_FILE}`.
+2. Define every entry of the `notifiers` list in `settings.json` under `notifiers:` in `config.yml`, with the
+   same `id` and the same fields, `enabled: false` included. Write each credential as `${NAME}` or `${NAME_FILE}`
+   and set that variable. Where `config.yml` already has the id, change that entry. For a type that the older
+   release does not know, define a channel of another type under the same id.
+3. Delete the whole `notifiers` key from `settings.json`. Leave `routes` and `default` as they are in both files:
+   every id they name still exists, so each message goes where it went before.
+4. Delete `secrets.json`.
+5. Install the older release and run `advisory-radar check` before you start the service.
 
 ## Health checks
 
@@ -466,7 +463,7 @@ cannot change a verdict. Every page behind the login reads the state live.
 | `advisory_radar_enrichment_oldest_age_seconds` | seconds the longest-waiting CVE with outstanding enrichment has waited; `0` when none is outstanding |
 | `advisory_radar_ready` | `1` when `/readyz` would answer `200` |
 | `advisory_radar_state_readable` | `1` when the state document could be read; `0` means the scrape answered with only these two gauges (every other number is unknown, not zero) |
-| `advisory_radar_source_up{source}` | `1` when that source's last fetch succeeded, `0` when it failed; absent until the source has been polled once. The label is the configured source id, which the validator keeps a name — a whole `${NAME}` reference in an id is refused |
+| `advisory_radar_source_up{source}` | `1` when that source's last fetch succeeded, `0` when it failed; absent until the source has been polled once, and for a `kev` source that is off. The label is the configured source id, which the validator keeps a name — a whole `${NAME}` reference in an id is refused |
 | `advisory_radar_source_last_success_timestamp_seconds{source}` | when that source last answered (`0` = never) |
 | `advisory_radar_source_items{source}` | entries in that source's last window |
 
