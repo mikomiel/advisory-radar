@@ -264,12 +264,11 @@ def test_only_a_plain_host_is_shown(location, shown):
 )
 def test_a_gitlab_patch_release_without_a_security_fix_is_not_an_advisory(body, reason):
     link = "https://docs.gitlab.com/releases/patches/patch-release-gitlab-99-0-1-released/"
-    [item] = core._items(
-        feeds.parse_rss(
-            f"<rss version='2.0'><channel><title>GitLab Patch Releases</title><item><title>GitLab Patch Release: 99.0.1"
-            f"</title><link>{link}</link><guid>g</guid><description>{body}</description></item></channel></rss>".encode()
-        )
+    feed = (
+        "<rss version='2.0'><channel><title>GitLab Patch Releases</title><item><title>GitLab Patch Release: 99.0.1"
+        f"</title><link>{link}</link><guid>g</guid><description>{body}</description></item></channel></rss>"
     )
+    [item] = core._items(feeds.parse_rss(feed.encode()))
     policy = core.Policy((), (), (core.Product("gitlab", (), ("gitlab.com",), False),))
     assert core.filter_reason(item, policy) == reason
 
