@@ -981,6 +981,7 @@ def delivered_before(**entry):
         "ids": [LATE],
         "cves": [LATE],
         "levels": {},
+        "kev": False,
         **entry,
     }
     core._delivered(state, message, NOW - DAY, delivered_to=("ops",))
@@ -1000,6 +1001,18 @@ def test_a_clock_that_is_later_than_the_first_sight_does_not_hide_an_addition():
     released = core._released({"parked_at": NOW - 2 * DAY})
     assert swept(delivered_before(**released)) == [[LATE]]
     assert swept(delivered_before()) == [[LATE]]
+    earlier_release = delivered_before(queued_at=NOW - 2 * DAY)
+    for snapshot in earlier_release["deliveries"].values():
+        del snapshot["kev_cves"]
+    assert swept(earlier_release) == [[LATE]], "its clock may be a copy of a later one"
+
+
+def test_the_level_of_a_message_about_several_cves_is_not_claimed_for_one_of_them():
+    state = delivered_before(tag="critical", cves=[LATE, "CVE-2099-1002"], queued_at=NOW - 9 * DAY)
+    assert swept(state) == [[LATE]]
+    assert "sent as critical" not in state["pending"][0]["body"]
+    alone = delivered_before(tag="critical", queued_at=NOW - 9 * DAY)
+    assert swept(alone) == [[LATE]] and "sent as critical" in alone["pending"][0]["body"]
 
 
 @pytest.mark.parametrize(
