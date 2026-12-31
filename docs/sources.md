@@ -430,9 +430,9 @@ published since the last read, and reports those whose structured `affected` dat
 
 **It is new, and not recommended yet.** It can be noisy: a product name is also part of the names of
 add-ons and other tools. On 2026-12-30 the watchlist `wordpress`, `nginx`, `gitlab` matched 7 of the 1,956
-CVEs of three days, and all 7 were in a plugin or another tool, none in the three products. A later change
-of the level rule, which sends remote takeover flaws at once and keeps the rest quieter, is meant to reduce the
-messages. To try the source without disturbing anyone, use the [`log` notifier](notifiers.md#log) or a
+CVEs of three days, and all 7 were in a plugin or another tool, none in the three products. The
+[level rule](configuration.md#level-rule) `takeover` records a CVE that can only stop a service without a message, but
+every other match is still sent. To try the source without disturbing anyone, use the [`log` notifier](notifiers.md#log) or a
 [route](configuration.md#routing) of its own:
 
 ```yaml

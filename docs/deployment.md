@@ -869,7 +869,7 @@ What they decide depends on `level_rule` ([Level rule](configuration.md#level-ru
 `takeover`, the default, `critical_cvss` and `critical_epss` together make a CVE critical. Under
 `cvss`, `critical_cvss` also does so with a remote, unauthenticated, no-interaction vector.
 `suppress_below_cvss` is the floor below which a completely measured CVE is recorded and
-watched but never sent; `takeover` still sends one with a high impact. The note a
+watched but never sent; `takeover` still sends one with a high impact. Under `cvss` the note a
 message carries names the configured bar, not a hardcoded one, and the validation refuses a
 non-number, a value outside its range, and a floor above the critical bar.
 

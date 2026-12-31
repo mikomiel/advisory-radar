@@ -1543,6 +1543,17 @@ def level_of(
     return ("suppressed" if suppress else "warning"), None
 
 
+def warning_is_news(facts: CveFacts, thresholds: Thresholds) -> bool:
+    """Whether a CVE that is a warning now can raise one that was recorded without a message.
+
+    A score at the floor is, and so is what keeps the ``takeover`` rule from suppressing a lower one. An unknown score
+    alone is not: the CVE was recorded on the score of an OSV advisory, and nothing changed.
+    """
+    if facts.cvss is not None and facts.cvss >= thresholds.suppress_below_cvss:
+        return True
+    return thresholds.level_rule == "takeover" and (any(v.high for v in _vectors(facts) or []) or _total_impact(facts))
+
+
 def level_detail(
     facts: CveFacts, kev_known: bool, fallback_cvss: float | None = None, *, thresholds: Thresholds
 ) -> str:
@@ -3223,7 +3234,7 @@ def _former_rule_alerts(entry: dict, facts: CveFacts, kev: bool, judged_by: Thre
     level, reason = level_of(facts, kev, True, thresholds=judged_by)
     if reason == "remote" and not _score_is_new(entry, judged_by):
         level, _ = level_of(replace(facts, remote_unauth=False), kev, True, thresholds=judged_by)
-    if level == "warning" and facts.cvss < judged_by.suppress_below_cvss:
+    if level == "warning" and not warning_is_news(facts, judged_by):
         return False
     return _rank(level) > max(_rank(entry.get("level")), _rank(entry.get("judged")))
 
@@ -3419,9 +3430,7 @@ def reevaluate(
                 replace(current, remote_unauth=False), cve in kev, kev_known, thresholds=entry_thresholds
             )
             evidence = evidence and _rank(level) > told
-        if level == "warning" and not (
-            current.cvss is not None and current.cvss >= entry_thresholds.suppress_below_cvss
-        ):
+        if level == "warning" and not warning_is_news(current, entry_thresholds):
             continue  # Still unscored or LOW: not an escalation.
         if _rank(level) <= max(told, _rank(entry.get("judged"))) and not evidence:
             if held and entry["level"] != "critical":
