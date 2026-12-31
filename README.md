@@ -9,15 +9,15 @@ deduplicated alert per new advisory to the channels you choose.
 
 ## What it does
 
-- Watches RSS/Atom/JSON Feed, FreshRSS, changedetection.io, CSAF 2.0 vendor directories and
-  inbound webhooks, with vendor parsing for Debian DSA, php.net, Node.js and Adobe bulletins.
+- Watches RSS/Atom/JSON Feed, FreshRSS, changedetection.io, CSAF 2.0 vendor directories, new
+  CISA KEV rows for your products and inbound webhooks, with vendor parsing for Debian DSA, php.net, Node.js and Adobe bulletins.
 - Enriches each advisory with CVE.org, NVD, EPSS, CISA KEV, OSV and the Debian
   tracker, re-evaluates it inside the window and escalates once per level.
 - Judges a level per CVE: critical for a remote takeover risk or known exploitation,
   suppressed for denial of service only or a low impact, and a warning for the rest
   ([level rule](docs/configuration.md#level-rule), with thresholds globally or per source);
   an unmeasured severity is never suppressed.
-- Delivers to Discord, Matrix, ntfy, Gotify, Apprise, signed generic webhooks
+- Delivers to Discord, Slack, Matrix (client-server API or Hookshot), ntfy, Pushover, Gotify, Apprise, signed generic webhooks
   and SMTP, with routing groups, digests and quiet hours for non-critical mail.
 - Serves a server-rendered UI and REST API: alert history with URL filters, a
   page per advisory, the parked queue, sources, notifiers and run history.
@@ -115,6 +115,7 @@ verify `advisory-radar` step by step:
 - [Agent-assisted setup](docs/agent-setup.md) — interactive install and verification playbook for coding agents.
 - [Features](docs/features.md) — the full capability list and the problem it
   solves.
+- [Roadmap](docs/roadmap.md) - the product goal and the plan; not a list of what works today.
 - [Screenshots](docs/screenshots.md) — the UI gallery.
 - [Review and merge](docs/maintenance/review-and-merge.md) — the merge policy and its limits.
 

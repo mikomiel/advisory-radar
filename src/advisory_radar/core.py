@@ -42,7 +42,7 @@ from . import adobe, delivery, enrichment, messages, routing
 from .config import ADOBE_SOURCE_ID, DEFAULT_THRESHOLDS, Thresholds
 from .feeds import FeedExport
 from .feeds import parse_feed as parse_greader
-from .http import MESSAGE_LIMIT, Http, inert, log_safe, parse_json
+from .http import MESSAGE_LIMIT, Http, header, inert, log_safe, parse_json
 from .messages import DEFAULT_LANGUAGE
 from .state import SourceError
 from .storage import Store, StoreUnavailable
@@ -108,7 +108,9 @@ DELIVERY_CAP = 5
 #: for the operator.
 MAX_DELIVERY_ATTEMPTS = 3
 PARK_AFTER = 3600
-#: The parked list is bounded; when full, a failing message stays pending (see ``_park``), never discarded.
+#: The parked list is bounded; when full, a failing message stays pending (see ``_park``), never discarded. The
+#: messages that wait in ``pending`` for a place in it are bounded by the same number: at that count
+#: ``classify_new`` queues nothing more, so a channel that stays broken cannot grow the queue without limit.
 MAX_PARKED = 50
 #: Bounds the lookups of one pass; unclassified items stay unseen and are picked up on the next pass.
 MAX_CLASSIFY = 15
@@ -189,6 +191,8 @@ MAX_ADOBE_FIELD = 700
 
 #: The canonical packaged watchlist preserves the legacy sender's package scope.
 NGINX_KEYWORDS = ("cve-", "security", "vulnerab")
+#: What a GitLab patch release without security fixes says of itself.
+GITLAB_NO_SECURITY_FIXES = "not include any security fixes"
 
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 CWE_RE = re.compile(r"CWE-[0-9]{1,6}")
@@ -211,9 +215,6 @@ PHP_RELEASE_RE = re.compile(rf"^PHP ({PHP_VERSION}) [Rr]eleased")
 PHP_SECURITY_TITLE_RE = re.compile(r"\bsecurity release\b", re.IGNORECASE)
 #: The only link hosts whose release titles are trusted to name a PHP version.
 PHP_HOSTS = frozenset({"php.net", "www.php.net"})
-#: nodejs.org's vulnerability feed: ``Wednesday, October 21, 2026 Security Releases``. Title only; an "OpenSSL ...
-#: Assessment" or a HashDoS post is not a release and keeps the feed's own text.
-NODEJS_SECURITY_TITLE_RE = re.compile(r"\bsecurity releases?\b", re.IGNORECASE)
 #: The only link host trusted to name a Node.js vulnerability post, and the only path shape (group 1 is the slug). The
 #: whole path must match, so a longer path or a traversal never qualifies.
 NODEJS_HOST = "nodejs.org"
@@ -255,6 +256,8 @@ class Item:
     title_key: str = ""
     summary_key: str = ""
     text_fields: tuple[tuple[str, str], ...] = ()
+    #: Products are matched on the title alone: the summary, link and source of a KEV row name other products.
+    title_only: bool = False
 
 
 def _normalise_id(match: str) -> str:
@@ -306,19 +309,19 @@ def php_announcement(title: str, link: str) -> bool:
     )
 
 
-def nodejs_slug(title: str, link: str) -> str | None:
-    """The slug of the nodejs.org post a Node.js security release item links to (``october-2026-security-releases``).
+def nodejs_slug(link: str) -> str | None:
+    """The slug of the nodejs.org vulnerability post an item links to (``october-2026-security-releases``).
 
-    The link host must be exactly ``nodejs.org`` and its whole path ``/en/blog/vulnerability/<slug>``; the title must
-    say ``Security Releases``. The query, the fragment and the scheme are ignored, and the page is fetched from
-    ``NODEJS_VULN_URL`` plus the slug, never from the link.
+    The link host must be exactly ``nodejs.org`` and its whole path ``/en/blog/vulnerability/<slug>``. The title is
+    not read: the path already says the post is about a vulnerability. The query, the fragment and the scheme are
+    ignored, and the page is fetched from ``NODEJS_VULN_URL`` plus the slug, never from the link.
     """
     try:
         parts = urllib.parse.urlsplit(link)
     except ValueError:  # a malformed link is simply not a nodejs.org post
         return None
     match = NODEJS_PATH_RE.fullmatch(parts.path) if (parts.hostname or "").lower() == NODEJS_HOST else None
-    return match.group(1) if match and NODEJS_SECURITY_TITLE_RE.search(title) else None
+    return match.group(1) if match else None
 
 
 def _items(export: FeedExport) -> list[Item]:
@@ -379,15 +382,31 @@ def _matches_product(text: str, host: str, product) -> bool:
     return False
 
 
+def _scope_of(item: Item) -> tuple[str, str]:
+    """The link host and the text that a product, wanted or excluded, is matched against."""
+    if getattr(item, "title_only", False):  # a parsed ``FeedEntry`` is filtered too and has no such field
+        return "", item.title
+    text = f"{item.title} {item.summary} {item.source_title}"
+    if match := DSA_RE.match(item.title):
+        text += f" {match.group(2)} - security update"  # one form for aliases: some feeds write the title with "--"
+    return _host(item.link), text
+
+
 def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     """The ids of the configured watchlist products this item matches, sorted.
 
     The one implementation of a product match: ``passes_filter`` uses it for scope, and ``classify_new``
     records the result on the queued message so routing can match on it later.
     """
-    host = _host(item.link)
-    text = f"{item.title} {item.summary} {item.source_title}"
+    host, text = _scope_of(item)
     return tuple(sorted(product.id for product in policy.products if _matches_product(text, host, product)))
+
+
+def _names_excluded(text: str, host: str, policy: Policy) -> bool:
+    by_id = {product.id: product for product in policy.products}
+    # An exclusion may name a product the scope does not define.
+    excluded = (by_id.get(name) or Product(name, (), (), False) for name in policy.excluded_products)
+    return any(_matches_product(text, host, product) for product in excluded)
 
 
 def filter_reason(item: Item, policy: Policy) -> str:
@@ -400,15 +419,9 @@ def filter_reason(item: Item, policy: Policy) -> str:
     dropped, and nginx.org mixes news with security notes. The one implementation of the decision, so the
     page that explains a scope cannot disagree with the pass that applies it.
     """
-    host = _host(item.link)
-    text = f"{item.title} {item.summary} {item.source_title}"
-    by_id = {product.id: product for product in policy.products}
-    for excluded in policy.excluded_products:
-        product = by_id.get(excluded)
-        if product is None:  # an exclusion may name a product the scope does not define
-            product = Product(excluded, (), (), False)
-        if _matches_product(text, host, product):
-            return "excluded-product"
+    host, text = _scope_of(item)
+    if _names_excluded(text, host, policy):
+        return "excluded-product"
     if host == "lists.debian.org" or item.title.startswith("DSA-"):
         match = DSA_RE.match(item.title)
         if not match:
@@ -419,11 +432,19 @@ def filter_reason(item: Item, policy: Policy) -> str:
         return ""
     if policy.products and not matched_products(item, policy):
         return "no-product-match"
+    # An identifier makes a post an advisory, also one that only a structured field names.
     if host == "nginx.org" or host.endswith(".nginx.org"):
         text = f"{item.title} {item.summary}".lower()
-        if not any(keyword in text for keyword in NGINX_KEYWORDS):
+        if not item.explicit and not any(keyword in text for keyword in NGINX_KEYWORDS):
             return "nginx-keyword"
         return ""
+    if host == "docs.gitlab.com":  # its feed lists every patch release
+        text = f"{item.title} {item.summary}".lower()
+        # What the vendor says of the release counts more than a CVE of an earlier one that the post mentions.
+        if GITLAB_NO_SECURITY_FIXES in text or not (
+            item.explicit or any(keyword in text for keyword in NGINX_KEYWORDS)
+        ):
+            return "gitlab-no-security-fix"
     return ""
 
 
@@ -887,6 +908,9 @@ class Intel:
         #: Anchored at construction so dry runs, interrupted passes, and back-to-back processes stay paced.
         self._last_nvd: float = self._monotonic()
         self.nvd_left = MAX_NVD_CALLS
+        #: What NVD last said in this pass about the configured key: rejected (``True``), accepted (``False``), or
+        #: nothing (``None``). After a rejection the pass makes no further NVD request.
+        self.nvd_key_rejected: bool | None = None
         #: Enrichment pages this pass may still fetch: tracker pages (``dsa_cves``), ChangeLogs (``php_cves``) and
         #: Node.js posts (``nodejs_page``).
         self.tracker_left = MAX_TRACKER_FETCHES
@@ -909,11 +933,16 @@ class Intel:
         """Whether ``seconds`` of waiting still end inside the pass budget."""
         return self._remaining is None or self._remaining() > seconds
 
-    def _get(self, url: str, extra_headers: Mapping[str, str] | None = None) -> tuple[int, object]:
+    def _get(
+        self, url: str, extra_headers: Mapping[str, str] | None = None, response_headers: dict[str, str] | None = None
+    ) -> tuple[int, object]:
+        """Status and parsed body of a JSON GET; ``response_headers``, when given, receives the answer's headers."""
         headers = {"Accept": "application/json"}
         if extra_headers:
             headers.update(extra_headers)
-        status, _, body = self._http("GET", url, headers, None)
+        status, received, body = self._http("GET", url, headers, None)
+        if response_headers is not None:
+            response_headers.update(received)
         return status, (parse_json(body) if status == 200 else None)
 
     def _fresh(self, key: str, force: bool) -> dict | None:
@@ -949,14 +978,29 @@ class Intel:
         wait = self._nvd_wait()
         if wait > 0:
             self._sleep(wait)
+        response_headers: dict[str, str] = {}
         try:
             # Without a key this sends no header at all: NVD then applies its anonymous limit, and the pace above
             # already respects it.
             status, document = (
-                self._get(NVD_URL + cve, {"apiKey": self._nvd_key}) if self._nvd_key else self._get(NVD_URL + cve)
+                self._get(NVD_URL + cve, {"apiKey": self._nvd_key}, response_headers)
+                if self._nvd_key
+                else self._get(NVD_URL + cve)
             )
         finally:
             self._last_nvd = self._monotonic()
+        if self._nvd_key:
+            # NVD refuses an unknown, expired or inactive key with an empty 404 that only this header tells apart
+            # from "no record".
+            if status == 404 and "apikey" in header(response_headers, "message").lower():
+                self.nvd_key_rejected = True
+                LOG.warning(
+                    "nvd: the configured nvd_api_key was rejected; no further NVD request in this pass, and the "
+                    "scores it would have given stay unmeasured"
+                )
+                return False, None, False
+            if status in (200, 404):
+                self.nvd_key_rejected = False
         if status == 404:
             return True, None, False
         # A 200 must carry the NVD envelope for *this* CVE: an error body, {} or another CVE's record is a
@@ -1089,7 +1133,12 @@ class Intel:
                 deferred.add(cve)
                 continue
             complete, cvss, ssvc, remote = self._cve_org(cve)
-            if complete and cvss is None:
+            unscored = complete and cvss is None  # CVE.org answered, so only NVD can score it
+            if unscored and self.nvd_key_rejected:
+                # Failed, not deferred: a deferred CVE keeps its place in the re-score and drain queues, and would
+                # hold back those CVE.org can score for as long as the key stays wrong.
+                complete = False
+            elif unscored:
                 # Only the remaining pacing wait since Intel construction or the prior NVD call is spent from the
                 # budget, so a lookup whose wait would end after it is deferred like one past the NVD cap.
                 if self.nvd_left > 0 and (nvd_limit is None or nvd_calls < nvd_limit) and self._fits(self._nvd_wait()):
@@ -1101,7 +1150,9 @@ class Intel:
                     # avoid advancing its daily clock on a CVE it never actually checked.
                     complete = False
                     deferred.add(cve)
-            interrupted = not complete and self.out_of_time()
+            # A rejected key stays a failure when the budget also ended: the next pass gets the same answer.
+            rejected = unscored and cvss is None and self.nvd_key_rejected
+            interrupted = not complete and not rejected and self.out_of_time()
             if interrupted:
                 deferred.add(cve)  # the budget, not the provider, ended this lookup
             complete = complete and epss is not None
@@ -1957,11 +2008,15 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
         "outcome": outcome,
     }
     # The message's claim clock travels with the snapshot. A queue entry queued before ``queued_at`` existed
-    # still has its first attempt, and dropping that would hand its identifiers to a message queued later.
+    # still has its first attempt, and dropping that would hand its identifiers to a message queued later. Such a clock
+    # is later than the true one, and ``queued_late`` says so. So it does for an entry without ``kev_cves``: an earlier
+    # release queued it, and may have copied its clock from a later moment without a mark.
     for key in ("queued_at", "first_attempt_at"):
         stamp = entry.get(key)
         if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
             snapshot["queued_at"] = stamp
+            if key != "queued_at" or entry.get("queued_late") or "kev_cves" not in entry:
+                snapshot["queued_late"] = True
             break
     told = _kev_cves(entry)
     if told is not None:
@@ -2154,14 +2209,27 @@ def delivery_events(state: dict, identifier: str | None = None) -> list[tuple[st
     return events
 
 
-def _unsent(state: dict, ids: Sequence[str], item: Item, outcome: str, reason: str, now: int) -> None:
+def _unsent(
+    state: dict,
+    ids: Sequence[str],
+    item: Item,
+    outcome: str,
+    reason: str,
+    now: int,
+    listed: frozenset[str] = frozenset(),
+) -> None:
     """Record identifiers of an advisory that was judged and not sent, and once per advisory what it was and why.
 
     The text is stored beside ``seen``, not in it: one advisory can name many identifiers, and ``seen`` is never
     pruned. A link too long to keep whole is left out, because a cut one leads elsewhere.
+
+    ``kev`` in the record marks a CVE that the KEV catalogue (``listed``) already had at first sight. The catalogue
+    dates an addition by the day only, so without the mark ``sweep_kev`` could not tell it from one made later on the
+    same day. An unreadable catalogue (an empty ``listed``) proves nothing and leaves no mark.
     """
     for identifier in ids:
-        state["seen"].setdefault(identifier, {"at": now, "outcome": outcome})
+        mark = {"kev": True} if identifier in listed else {}
+        state["seen"].setdefault(identifier, {"at": now, "outcome": outcome, **mark})
     if ids:
         note = {
             "at": now,
@@ -2217,6 +2285,7 @@ def kev_listing(state: Mapping, cve: str) -> tuple[bool | None, str | None, int 
     if isinstance(listed, dict) and cve in listed:
         day = listed[cve]
         return True, day if isinstance(day, str) else None, None
+    # An equal time counts: a pass has one time, and ``record_kev`` runs after it put its new CVEs on record.
     at = held.get("at")
     if not isinstance(at, int) or isinstance(at, bool):
         return None, None, None
@@ -2285,6 +2354,31 @@ def seen_claim_time(record: object, deliveries: object) -> int:
             return stamp
     at = source.get("at")
     return at if isinstance(at, int) and not isinstance(at, bool) else 0
+
+
+def _first_sight_is_exact(record: Mapping, deliveries: Mapping) -> bool:
+    """Whether :func:`seen_claim_time` is when the CVE was first seen, and not only a later moment.
+
+    A message queued by a release without ``queued_at`` left its first attempt, release or delivery time. Later releases
+    copied that without a mark, so only a snapshot that says what it told about KEV, as this version writes it, counts.
+    """
+    if record.get("outcome") not in ("delivered", "dropped"):
+        return True  # recorded when it was judged, without a message
+    snapshot = deliveries.get(record.get("delivery"))
+    return isinstance(snapshot, dict) and {"queued_at", "kev_cves"} <= set(snapshot) and "queued_late" not in snapshot
+
+
+def _left_scope(event: Mapping, policy: Policy | None) -> bool:
+    """Whether a delivered message is about a product that is now excluded or no longer in the watchlist.
+
+    Exclusions are matched as for a new item, on the ids it was matched by, its heading and its link.
+    """
+    if policy is None:
+        return False
+    matched = _stored_list(event.get("products"))
+    if _names_excluded(f"{' '.join(matched)} {event.get('source') or ''}", _host(event.get("link") or ""), policy):
+        return True
+    return bool(matched and policy.products) and not set(matched) & {product.id for product in policy.products}
 
 
 def _queue_time(entry: object) -> int:
@@ -2541,6 +2635,9 @@ def classify_new(
     delivery would send now count towards the cap: a queue held by the window must not take the room a newly
     arrived critical advisory needs, and a message queued below is counted by the same rule, so a warning
     queued during the window still consumes none of it. ``delivery.is_held`` is the one owner of "held".
+    A message that used all its attempts and waits for a place in the full parked list (``_exhausted``) is not
+    sent again, so it takes no room either. Once MAX_PARKED of those wait, nothing more is queued and every
+    candidate is carried until the operator releases or drops parked messages.
 
     ``language`` is the language the queued messages are written in (``messages``). A message is rendered once,
     here, so it keeps the language it was queued in when the setting changes later.
@@ -2560,16 +2657,25 @@ def classify_new(
     advances past them, so without that they can rotate out of the export unrecorded.
     """
     seen: dict = state["seen"]
+    listed = kev if kev_known else frozenset()
     pending: list[dict] = state["pending"]
 
     def sendable(entry: dict) -> bool:
         """Whether delivery would offer this entry to a channel now, rather than hold it for the window."""
-        return not delivery.is_held(now, entry, quiet_hours)
+        return not _exhausted(entry) and not delivery.is_held(now, entry, quiet_hours)
 
     # The delivery cap bounds what this pass may send, so only sendable entries fill it; held ones stay durable
     # and keep their attempts. ``room`` is fixed for the pass: entries queued below do not widen it.
     sendable_pending = sum(1 for entry in pending if sendable(entry))
     room = min(DELIVERY_CAP, sendable_pending + share) if share else DELIVERY_CAP
+    exhausted = sum(1 for entry in pending if _exhausted(entry))
+    if exhausted >= MAX_PARKED:
+        room = 0
+        LOG.error(
+            "classification stopped: %d message(s) wait for a place in the parked list; new items are carried; "
+            "run release-parked or drop-parked",
+            exhausted,
+        )
     claimed = _claimed(state)
     # Item guid -> epoch of its first enrichment fault (``_enrichment_wait``); ``_prune_enrich_clock`` keeps it clean.
     retry: dict[str, int] = state.setdefault("enrich_retry", {})
@@ -2585,7 +2691,7 @@ def classify_new(
             # the next pass would treat it as recent.
             first_sight = item.explicit or (f"src:{item.guid}",)
             unclaimed = [identifier for identifier in first_sight if identifier not in claimed]
-            _unsent(state, unclaimed, item, "backlog", _backlog_reason(item), now)
+            _unsent(state, unclaimed, item, "backlog", _backlog_reason(item), now, listed)
             claimed.update(unclaimed)
             backlog += bool(unclaimed)
             continue
@@ -2597,7 +2703,7 @@ def classify_new(
                 first = list(rest.explicit or (f"src:{rest.guid}",))
                 if _is_history(rest, now, last_ok, trusted):
                     unclaimed_rest = [identifier for identifier in first if identifier not in claimed]
-                    _unsent(state, unclaimed_rest, rest, "backlog", _backlog_reason(rest), now)
+                    _unsent(state, unclaimed_rest, rest, "backlog", _backlog_reason(rest), now, listed)
                     claimed.update(unclaimed_rest)
                     backlog += bool(unclaimed_rest)
                     continue
@@ -2622,7 +2728,7 @@ def classify_new(
         # A carried item was recent when it first arrived, so age must not turn it into history later.
         if _is_history(item, now, last_ok, trusted):
             unclaimed = [identifier for identifier in first_sight if identifier not in claimed]
-            _unsent(state, unclaimed, item, "backlog", _backlog_reason(item), now)
+            _unsent(state, unclaimed, item, "backlog", _backlog_reason(item), now, listed)
             claimed.update(unclaimed)
             backlog += bool(unclaimed)
             continue
@@ -2633,7 +2739,7 @@ def classify_new(
         # A fault leaves it unseen too, and starts its ENRICH_RETRY_SECONDS clock (see ``_enrichment_wait``).
         dsa = dsa_id(item.title)
         php = php_release(item.title, item.link)
-        node = None if dsa or php else nodejs_slug(item.title, item.link)
+        node = None if dsa or php else nodejs_slug(item.link)
         # A php.net "Critical PHP Security Release" news entry names no id and no version: it is enriched by its day.
         day = (
             _day(item.published)
@@ -2987,7 +3093,9 @@ def reevaluate(
             if cve in deferred
             else enrichment.FAILED
         )
-        # An extra lookup that never began is not outstanding work: the CVE keeps its place and its daily clock.
+        # An extra lookup that never began is not outstanding work: the CVE keeps its place and its daily clock. The
+        # shared EPSS request is the start of the lookup of each CVE it names, so when it spends the share they have
+        # had their turn. Otherwise a slow EPSS would take the share again in every pass.
         if not (unscored and result == enrichment.DEFERRED):
             enrichment.record(watch[cve], result, now)
         if outcomes is not None:
@@ -3156,9 +3264,12 @@ def _queue_escalation(
     )
 
 
-def _unheard(event: Mapping) -> bool:
-    """Whether the operator dropped the message before any channel accepted it, so that it told nobody."""
-    return event.get("outcome") == "dropped" and not event.get("delivered_to")
+def adobe_kev_told(state: Mapping) -> set[str]:
+    """Every CVE that a message about an Adobe Commerce bulletin reported as listed in KEV, dropped ones included."""
+    adobe_state = state.get("adobe")
+    seen = adobe_state.get("seen") if isinstance(adobe_state, dict) else None
+    records = seen.values() if isinstance(seen, dict) else ()
+    return {cve for record in records if isinstance(record, dict) for cve in _stored_list(record.get("kev_told"))}
 
 
 def _dropped_cves(state: Mapping, now: int) -> set[str]:
@@ -3176,26 +3287,13 @@ def _dropped_cves(state: Mapping, now: int) -> set[str]:
     }
 
 
-def _tells_kev(event: Mapping, cve: str, day: int, thresholds: Thresholds) -> bool:
-    """Whether a delivery event told its reader that ``cve``, added to KEV on ``day``, is listed there.
-
-    An event an earlier release wrote does not say so and is judged by what it holds. KEV is the first reason a CVE is
-    critical for, so a critical message queued after ``day`` named it, and so did a critical escalation on that day. A
-    first message of that day may have been critical for its vector or EPSS instead: it counts only when the score was
-    too low for either, because a second message costs less than a KEV addition nobody hears about.
-    """
-    told = _kev_cves(event)
-    if told is not None:
-        return cve in told
-    escalation = event.get("kind") == "escalation"
-    levels = event.get("levels")
-    level = event.get("tag") if escalation else levels.get(cve) if isinstance(levels, dict) else None
-    queued = (_queue_time(event) or _event_at(event)) // DAY
-    if level != "critical" or queued < day:
-        return False
-    scores = event.get("scores")
-    score = _number(scores.get(cve)) if isinstance(scores, dict) else None
-    return escalation or queued > day or score is None or score < thresholds.critical_cvss
+def _kev_reported(state: Mapping) -> set[str]:
+    """Every CVE that a queued, parked or delivered message already names as listed in KEV."""
+    deliveries = state.get("deliveries")
+    events = deliveries.values() if isinstance(deliveries, dict) else ()
+    messages = (*state["pending"], *state.get("parked", ()), *events)
+    told = {cve for message in messages if isinstance(message, dict) for cve in _kev_cves(message) or ()}
+    return told | adobe_kev_told(state)  # a bulletin's message names no CVE in ``cves``
 
 
 def sweep_kev(
@@ -3206,7 +3304,10 @@ def sweep_kev(
     thresholds: Thresholds,
     source_thresholds: Mapping[str, Thresholds] | None = None,
     language: str = DEFAULT_LANGUAGE,
-) -> None:
+    policy: Policy | None = None,
+    fresh: bool = False,
+    limit: int = KEV_SWEEP_PER_PASS,
+) -> list[str]:
     """Queue one escalation for each CVE on record that was added to KEV on or after the day it was first seen.
 
     ``reevaluate`` escalates only what is still watched, and only above the level the reader was told. This compares
@@ -3214,39 +3315,54 @@ def sweep_kev(
     however long ago the CVE was seen, whether or not anything was sent for it then, and also when it was already sent
     as critical for another reason. It costs no request, and an empty ``added`` queues nothing.
 
-    Nothing is marked when a message is queued. The delivery events are the record of what was told (``_tells_kev``),
-    and a message in the queue or the parked list still owes its own. A message the operator dropped before any channel
-    accepted it told nobody: its CVE is owed again a day later, as a dropped escalation of a watched CVE is.
+    Nothing is marked when a message is queued. The delivery events are the record of what was told
+    (``_kev_reported``), and a message in the queue or the parked list still owes its own. A dropped message counts
+    too: the operator who dropped it has seen it. An event that an earlier release wrote does not say which CVEs it
+    named as listed, so it does not count: a second message costs less than a KEV addition nobody hears about. For the
+    same reason a CVE whose first sight is not known exactly (``_first_sight_is_exact``) is taken as seen before it.
+
+    ``policy`` is the scope in force: a CVE is left out when the products its message was matched by have left it. A CVE
+    on record without a message is kept, because nothing says which product it is about.
+
+    ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
+    when its CVE went on record after ``dateAdded``, or as already listed (``_unsent``).
+
+    At most ``limit`` messages are queued, and none while ``MAX_PARKED`` critical ones wait: those are never held for
+    quiet hours, so nothing is being delivered. The CVEs still owed after that are returned: the catalogue offers them
+    again in the next pass, except the ``fresh`` ones, which the caller must carry. A ``fresh`` CVE whose first message
+    is still queued or parked, and does not name KEV, is returned as well: its escalation follows that message.
     """
     deliveries = state.get("deliveries")
     deliveries = deliveries if isinstance(deliveries, dict) else {}
+    waiting_entries = (*state["pending"], *state.get("parked", ()))
+    unsent = {identifier for entry in waiting_entries for identifier in entry["ids"]} if fresh else set()
     owed: dict[str, int] = {}
+    held = set(_stored_list(state.get("kev_waiting")))  # the bound held these back: their time does not run out
     for cve, day in added.items():
+        if not fresh and now // DAY - day > KEV_SWEEP_DAYS and cve not in held:
+            continue
         record = state["seen"].get(cve)
+        if record is None and cve in unsent:
+            owed[cve] = day
         if not isinstance(record, dict) or record.get("outcome") == "filtered":
             continue
         # The first sight is when the first message was queued: quiet hours may have held it past the addition.
-        if now // DAY - day <= KEV_SWEEP_DAYS and day >= seen_claim_time(record, deliveries) // DAY:
+        late = record.get("kev") is not True and (
+            day >= seen_claim_time(record, deliveries) // DAY or not _first_sight_is_exact(record, deliveries)
+        )
+        if (fresh or late) and not _left_scope(deliveries.get(record.get("delivery")) or {}, policy):
             owed[cve] = day
-    if not owed:
-        return
 
     def rules(cve: str, event: dict) -> Thresholds:
         return _entry_thresholds(state["watch"].get(cve) or event, thresholds, source_thresholds)
 
-    for entry in (*state["pending"], *state.get("parked", ())):
-        for cve in _kev_cves(entry) or ():
-            owed.pop(cve, None)
-    for event in deliveries.values():
-        if not isinstance(event, dict):
-            continue
-        if _unheard(event) and now - _event_at(event) >= REEVAL_INTERVAL:
-            continue
-        for cve in owed.keys() & set(_stored_list(event.get("cves"))):
-            if _tells_kev(event, cve, owed[cve], rules(cve, event)):
-                del owed[cve]
+    for cve in owed.keys() & _kev_reported(state):
+        del owed[cve]
     # Oldest addition first: it is the next one to leave the window.
-    for cve in sorted(owed, key=lambda cve: (owed[cve], cve))[:KEV_SWEEP_PER_PASS]:
+    ordered = sorted(owed, key=lambda cve: (owed[cve], cve))
+    room = max(0, MAX_PARKED - sum(entry.get("tag") == "critical" for entry in state["pending"]))
+    ready = [cve for cve in ordered if cve in state["seen"]][: min(limit, room)]
+    for cve in ready:
         record = state["seen"][cve]
         reference = record.get("delivery")
         first = deliveries.get(reference) if isinstance(reference, str) else None
@@ -3254,7 +3370,11 @@ def sweep_kev(
         watch = state["watch"].get(cve) or {}
         outcome = record.get("outcome")
         if outcome == "delivered" and first:
-            before = "sent_critical" if _is_critical(first) else "sent"
+            # The message's own tag is its worst level, which may be another CVE's: it counts for a single CVE only.
+            levels = first.get("levels")
+            alone = first.get("tag") if _stored_list(first.get("cves")) == [cve] else None
+            level = levels.get(cve) if isinstance(levels, dict) and levels else alone
+            before = {"critical": "sent_critical", "warning": "sent", "suppressed": "suppressed"}.get(level, "recorded")
         else:
             before = outcome if outcome in ("suppressed", "backlog") else "recorded"
         scores = first.get("scores")
@@ -3276,8 +3396,12 @@ def sweep_kev(
             feed_host="",
             language=language,
         )
-    if len(owed) > KEV_SWEEP_PER_PASS:
-        LOG.info("kev: %d more late addition(s) wait for the next pass", len(owed) - KEV_SWEEP_PER_PASS)
+    waiting = [cve for cve in ordered if cve not in ready]
+    if added and not fresh:  # an empty catalogue was not read, so it settles nothing
+        state["kev_waiting"] = waiting
+    if waiting:
+        LOG.info("kev: %d more late addition(s) wait for the next pass", len(waiting))
+    return waiting
 
 
 # --------------------------------------------------------------------------
@@ -3603,6 +3727,9 @@ def adobe_pass(
     fresh = outstanding[:MAX_ADOBE_NEW]
     followed = 0
     queued = 0
+    # Another bulletin can hold the same CVE, and the ``kev`` source reports one itself when this pass was off or failed
+    # for too long.
+    reported = _kev_reported(state)
     for bulletin in bulletins:
         record = seen.get(bulletin.apsb)
         if record is None:
@@ -3613,9 +3740,14 @@ def adobe_pass(
             if kev_known:
                 record["exploited"] = bool(listed)
             continue
-        if listed and not record["exploited"]:
-            state["pending"].append(_queued(_adobe_kev_message(bulletin, listed, language), now))
-            record["exploited"] = True
+        if not listed or record["exploited"]:
+            continue
+        news = [cve for cve in listed if cve not in reported]
+        reported.update(news)
+        record["kev_told"] = listed  # kept here, because the delivery events are pruned
+        if news:
+            state["pending"].append(_queued(_adobe_kev_message(bulletin, news, language), now))
+            record["exploited"] = True  # the ``kev`` source reports the CVEs that are added after this
             followed += 1
     for bulletin in fresh:
         detail = _adobe_detail(http, bulletin.apsb)
@@ -3654,6 +3786,8 @@ def adobe_pass(
             _queued(_adobe_new_message(bulletin, detail, exploited, language, kev_listed=kev_listed), now)
         )
         seen[bulletin.apsb] = {"cves": cves, "at": now, "exploited": exploited == "yes"}
+        if kev_listed:
+            seen[bulletin.apsb]["kev_told"] = [cve for cve in cves if cve in kev]
         queued += 1
     if retry:
         stored["retry"] = retry
@@ -3695,6 +3829,8 @@ def item_to_state(item: Item) -> dict:
         row["summary_key"] = item.summary_key
     if item.text_fields:
         row["text_fields"] = dict(item.text_fields)
+    if item.title_only:
+        row["title_only"] = True
     return row
 
 
@@ -3738,6 +3874,7 @@ def item_from_state(row: object) -> Item:
         str(data.get("source_title", "")),
         str(data.get("source_url", "")),
         **stored_text_keys(data),
+        title_only=data.get("title_only") is True,
     )
 
 
@@ -3771,7 +3908,7 @@ def deliver(
     payload that carries a critical advisory from being tried in the same pass. A payload is what one POST
     carries: a queued message, or the digest of the advisories one destination still lacks. The rule that keeps
     it is the same on every path: a failure never ends the pass. Once anything has failed (a refused or
-    unreachable channel, a selection that names no built notifier, an entry the full parked list cannot take),
+    unreachable channel, a selection that names no built notifier),
     the pass goes on, but it posts only payloads that carry a critical advisory (:func:`_is_critical`). A payload
     that carries none waits for a later pass: it is not posted, it is not an attempt, and its entries stay
     exactly as they were found. An advisory a destination acknowledged is never sent to it again (``sent_to``),
@@ -3784,7 +3921,9 @@ def deliver(
     ``_park``). Parking is not a failure: the pass goes on with the next message, warnings included, unless the
     parked list is full. Then the message stays pending and the pass has failed. A message that already failed
     MAX_DELIVERY_ATTEMPTS times is never posted again, so a full parked list cannot turn into a duplicate post
-    on every pass. A selection that names no built notifier is a configuration fault: it logs an error, fails
+    on every pass. On later passes it only waits for a place (:func:`_park_exhausted`): the pass reports failure,
+    but the message takes no slot of the window and holds nothing back, warnings included.
+    A selection that names no built notifier is a configuration fault: it logs an error, fails
     the pass and leaves the message queued, never marked delivered and never charged an attempt.
 
     A failed pass tries every critical advisory of its window, where it used to stop at the first failed message.
@@ -3812,8 +3951,10 @@ def deliver(
     if not notifiers:  # an empty notifier list must never mark a message delivered
         return not state["pending"]
     enabled_ids = [notifier.id for notifier in notifiers]
+    # Before the window is taken, and not a failure of a channel: nothing below is held back by it.
+    parked = _park_exhausted(state, now)
     if not digest and quiet_hours is None:
-        return _deliver_each(
+        delivered = _deliver_each(
             state,
             notifiers,
             http,
@@ -3825,21 +3966,23 @@ def deliver(
             inventory_status=inventory_status,
             kev=kev,
         )
-    return _deliver_grouped(
-        state,
-        notifiers,
-        http,
-        now,
-        persist=persist,
-        routes=routes,
-        default=default,
-        enabled_ids=enabled_ids,
-        digest=digest,
-        quiet_hours=quiet_hours,
-        language=language,
-        inventory_status=inventory_status,
-        kev=kev,
-    )
+    else:
+        delivered = _deliver_grouped(
+            state,
+            notifiers,
+            http,
+            now,
+            persist=persist,
+            routes=routes,
+            default=default,
+            enabled_ids=enabled_ids,
+            digest=digest,
+            quiet_hours=quiet_hours,
+            language=language,
+            inventory_status=inventory_status,
+            kev=kev,
+        )
+    return delivered and parked
 
 
 def _is_critical(message: Mapping) -> bool:
@@ -3903,19 +4046,16 @@ def _deliver_each(
 ) -> bool:
     """The pre-digest delivery loop, kept whole: one message at a time, each with its own routing and attempts.
 
-    The window is the first DELIVERY_CAP entries of the queue taken critical-first (:func:`_critical_first`).
+    The window is the first DELIVERY_CAP entries of the queue that have attempts left, taken critical-first
+    (:func:`_critical_first`).
     The loop never ends at a failed message: it records the failure and goes on, and from the next message
     only a critical one is tried (the rule of :func:`deliver`). A warning it skips is left as found.
     """
     failed = False
-    for entry in _kev_first(_critical_first(_kev_first(state["pending"], kev))[:DELIVERY_CAP], kev):
+    for entry in delivery_window(state, now, kev=kev):
         if failed and not _is_critical(entry):
             continue  # not tried after a failure: no attempt, no first-attempt time, nothing written to it
         entry.setdefault("first_attempt_at", now)
-        if entry.get("attempts", 0) >= MAX_DELIVERY_ATTEMPTS:  # only a full parked list leaves one here
-            if not _park(state, entry, entry.get("last_status", 0), now):
-                failed = True
-            continue
         already = set(entry.get("sent_to") or ())
         v = inventory_status(entry) if inventory_status else None
         e = entry if v is None else {**entry, "inventory": v}
@@ -4005,7 +4145,8 @@ def _deliver_grouped(
     The delivery window is filled from entries this pass may actually send, not from the head of the queue:
     the queue is taken critical-first (:func:`_critical_first`), and a held entry is skipped and leaves its
     slot to the next entry, so neither five held warnings nor five sendable ones can hide a critical advisory
-    queued behind them. Held entries stay in ``pending`` and are looked at again on a later pass.
+    queued behind them. Held entries stay in ``pending`` and are looked at again on a later pass. An entry with no
+    attempt left is skipped the same way.
 
     The walk is done before the first POST so a group is complete when it is planned: a later advisory that
     routes to the same channels belongs in the same digest. Groups are keyed by the set of destination ids, so
@@ -4023,25 +4164,10 @@ def _deliver_grouped(
     cannot keep another group's critical from being tried.
     """
     failed = False
-    window = []
-    for entry in _critical_first(_kev_first(state["pending"], kev)):
-        if len(window) >= DELIVERY_CAP:
-            break
-        if delivery.is_held(now, entry, quiet_hours):
-            continue  # still queued: the cap counts entries this pass may send, not held ones
-        window.append(entry)
-    window = _kev_first(window, kev)
-    candidates = []
-    for entry in window:
-        if entry.get("attempts", 0) >= MAX_DELIVERY_ATTEMPTS:  # only a full parked list leaves one here
-            entry.setdefault("first_attempt_at", now)
-            if not _park(state, entry, entry.get("last_status", 0), now):
-                failed = True  # it stays pending and is never posted again; it holds nothing else back
-            continue
-        candidates.append(entry)
+    window = delivery_window(state, now, quiet_hours, kev)
     groups: dict[frozenset[str], list[dict]] = {}
     targets_by_group: dict[frozenset[str], list] = {}
-    for entry in candidates:
+    for entry in window:
         v = inventory_status(entry) if inventory_status else None
         e = entry if v is None else {**entry, "inventory": v}
         selected, label = routing.select(e, routes, default, enabled_ids)
@@ -4207,6 +4333,39 @@ def _deliver_batch(
     return not remaining and not blocked
 
 
+def _exhausted(entry: Mapping) -> bool:
+    """Whether a message used all its attempts: it is never posted again and is only waiting to be parked."""
+    return entry.get("attempts", 0) >= MAX_DELIVERY_ATTEMPTS
+
+
+def delivery_window(
+    state: dict, now: int, quiet_hours: delivery.QuietHours | None = None, kev: Collection[str] = ()
+) -> list[dict]:
+    """The queued messages a pass may send now, at most DELIVERY_CAP of them, in the order they are sent.
+
+    Critical messages get a place first; those that name a CVE in ``kev`` go first within a class and in the sending.
+    The cap counts neither a held message nor one with no attempt left: both stay queued. ``dry-run`` prints this list.
+    """
+    window = [
+        entry
+        for entry in _critical_first(_kev_first(state["pending"], kev))
+        if not _exhausted(entry) and not delivery.is_held(now, entry, quiet_hours)
+    ][:DELIVERY_CAP]
+    return _kev_first(window, kev)
+
+
+def _park_exhausted(state: dict, now: int) -> bool:
+    """Park the messages an earlier pass could not, because the parked list was full; False when any still waits."""
+    waiting = [entry for entry in _critical_first(state["pending"]) if _exhausted(entry)]
+    for position, entry in enumerate(waiting):
+        entry.setdefault("first_attempt_at", now)
+        if not _park(state, entry, entry.get("last_status", 0), now):
+            # The list is full for the rest as well: one line for all of them, not one each on every pass.
+            LOG.error("delivery: %d message(s) with no attempt left wait to be parked", len(waiting) - position)
+            return False
+    return True
+
+
 def _park(state: dict, entry: dict, status: int, now: int) -> bool:
     """Move a message that keeps failing out of ``pending``; the operator releases or drops it.
 
@@ -4249,7 +4408,7 @@ def _released(entry: dict) -> dict:
         for key in ("first_attempt_at", "parked_at"):
             stamp = entry.get(key)
             if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
-                released["queued_at"] = stamp
+                released |= {"queued_at": stamp, "queued_late": True}
                 break
     return released
 
@@ -4367,13 +4526,14 @@ def _audit_ids(entry: dict) -> str:
     return ",".join(shown[:MAX_SHOWN_IDS]) or "no-id"
 
 
-def seed(state: dict, items: Sequence[Item], now: int) -> list[Item]:
+def seed(state: dict, items: Sequence[Item], now: int, listed: frozenset[str] = frozenset()) -> list[Item]:
     """First run: everything older than the seed window is recorded as ``backlog``; the rest is returned to be queued.
 
     A bootstrap reveals history, it never delivers it, so a fresh record says ``backlog`` -- the same outcome an
     old item seen for the first time gets during classification -- and carries no delivery reference. An
     identifier already recorded keeps its first record, including when another source's history names it: the
-    first record wins, as it does for every other write to ``seen``.
+    first record wins, as it does for every other write to ``seen``. ``listed`` is the KEV catalogue, empty when it
+    could not be read (``_unsent``).
     """
     claimed = _claimed(state)
     recent = []
@@ -4387,6 +4547,6 @@ def seed(state: dict, items: Sequence[Item], now: int) -> list[Item]:
         # delivery is what the operator is owed, and a backlog record here would swallow its event.
         fresh = [identifier for identifier in item.explicit or (f"src:{item.guid}",) if identifier not in claimed]
         reason = f"published {_day(item.published)}, before this source was read for the first time"
-        _unsent(state, fresh, item, "backlog", reason, now)
+        _unsent(state, fresh, item, "backlog", reason, now, listed)
         claimed.update(fresh)
     return recent

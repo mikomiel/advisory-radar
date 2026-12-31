@@ -411,7 +411,7 @@ cannot change a verdict. Every page behind the login reads the state live.
 | `advisory_radar_enrichment_oldest_age_seconds` | seconds the longest-waiting CVE with outstanding enrichment has waited; `0` when none is outstanding |
 | `advisory_radar_ready` | `1` when `/readyz` would answer `200` |
 | `advisory_radar_state_readable` | `1` when the state document could be read; `0` means the scrape answered with only these two gauges (every other number is unknown, not zero) |
-| `advisory_radar_source_up{source}` | `1` when that source's last fetch succeeded, `0` when it failed; absent until the source has been polled once. The label is the configured source id, which the validator keeps a name — a whole `${NAME}` reference in an id is refused |
+| `advisory_radar_source_up{source}` | `1` when that source's last fetch succeeded, `0` when it failed; absent until the source has been polled once, and for a `kev` source that is off. The label is the configured source id, which the validator keeps a name — a whole `${NAME}` reference in an id is refused |
 | `advisory_radar_source_last_success_timestamp_seconds{source}` | when that source last answered (`0` = never) |
 | `advisory_radar_source_items{source}` | entries in that source's last window |
 
@@ -839,7 +839,8 @@ Two upstreams reward configuration rather than credentials:
 - **NVD key.** `nvd_api_key: ${NVD_API_KEY}` in the config raises NVD's anonymous limit from 5 requests per
   30 s to 50 (free, requested at <https://nvd.nist.gov/developers/request-an-api-key>). The per-pass budget
   (`MAX_NVD_CALLS`) is unchanged, so a key buys **time, not breadth**: the same lookups wait 0.6 s
-  each instead of 6 s, so a pass finishes sooner.
+  each instead of 6 s, so a pass finishes sooner. What a rejected key does is in
+  [Capped CVEs](configuration.md#capped-cves).
 - **Conditional GET.** An `rss` source keeps the publisher's `ETag`/`Last-Modified` in the state, so an
   unchanged feed answers `304` and costs one round trip instead of the whole document. A URL that answers an
   HTML page is followed once through the page's feed autodiscovery link; no validator is stored for that
