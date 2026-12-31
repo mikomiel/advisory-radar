@@ -741,6 +741,8 @@ def _run_pass(
             # A CVE already on record gets no item. The sweep above reports it, but not when the record is younger
             # than the addition (a new feed's backlog, or a row that was listed late): that is this call. Carried rows
             # count too, but not what another kind of source carried under this id: ``title_only`` marks a KEV row.
+            # No ``policy`` here: the row itself was matched against the scope in force, which outweighs the products
+            # an older message about the CVE named.
             rows = {item.explicit[0]: item for item in items if item.title_only}
             queued_before = len(state["pending"])
             waiting = core.sweep_kev(

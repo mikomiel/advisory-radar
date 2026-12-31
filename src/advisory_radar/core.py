@@ -1915,9 +1915,11 @@ def _first_sight_is_exact(record: Mapping, deliveries: Mapping) -> bool:
 def _left_scope(event: Mapping, policy: Policy | None) -> bool:
     """Whether the products a delivered message was matched by are now excluded or no longer in the watchlist."""
     matched = set(_stored_list(event.get("products")))
-    if policy is None or not policy.products or not matched:
+    if policy is None or not matched:
         return False
-    return bool(matched & set(policy.excluded_products)) or not matched & {product.id for product in policy.products}
+    if matched & set(policy.excluded_products):  # an exclusion counts without a product list too
+        return True
+    return bool(policy.products) and not matched & {product.id for product in policy.products}
 
 
 def _queue_time(entry: object) -> int:
