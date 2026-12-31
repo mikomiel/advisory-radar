@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from . import config, core, pipeline, settings
+from . import config, core, pipeline, secrets_store, settings
 from .config import Config, ConfigError, load_document
 from .http import RedactFilter
 from .state import LockBusy
@@ -59,9 +59,15 @@ def read_config(
     with the overlay, whose values only the validator judges.
     """
     base = load_document(config_path)
-    overlay = settings.load_settings_document(settings.settings_path(_state_path(base, environment)))
+    overlay_path = settings.settings_path(_state_path(base, environment))
+    # The overlay first: a save writes the secrets before the overlay, so an overlay read here never precedes the
+    # secrets it needs. Secrets that are newer than the overlay count as missing until the next load.
+    overlay = settings.load_settings_document(overlay_path)
+    stored = secrets_store.load(secrets_store.secrets_path(overlay_path), environment, overlay["revision"])
+    if stored.damaged:
+        LOG.error("%s; stored secrets are treated as missing", stored.problem)
     document = load_document(config_path, settings=overlay["settings"])
-    cfg = config.config_from_document(document, config_path, environment, lenient=lenient)
+    cfg = config.config_from_document(document, config_path, environment, lenient=lenient, stored=stored)
     return cfg, document, overlay
 
 
@@ -132,6 +138,8 @@ class Runtime:
         except BaseException:
             LOG.removeFilter(redactor)
             raise
+        for identifier, reason in cfg.missing_secrets.items():
+            LOG.warning("notifier %s: secret missing: %s; its messages stay queued", identifier, reason)
         return cls(
             config_path=config_path,
             environment=environment,
@@ -165,6 +173,16 @@ class Runtime:
             sources=[],
             notifiers=[],
         )
+
+    def stored_secrets(self) -> secrets_store.StoredSecrets:
+        """The store as it is on disk now, which is what the next load will use."""
+        if self.overlay_path is None:
+            return secrets_store.StoredSecrets()
+        try:
+            revision = settings.load_settings_document(self.overlay_path)["revision"]
+        except ConfigError:
+            revision = self.overlay["revision"]
+        return secrets_store.load(secrets_store.secrets_path(self.overlay_path), self.environment, revision)
 
     def detach_redaction(self) -> None:
         """Remove this runtime's filter, so a stopped or failed configuration stops filtering."""
@@ -261,7 +279,7 @@ class Runtime:
                     self._redactor = candidate._redactor
                 else:
                     if candidate._redactor is not None:
-                        self._redactor.add(candidate._redactor.raw)
+                        self._redactor.add_reloaded(candidate._redactor.raw)
                         LOG.removeFilter(candidate._redactor)
                 candidate._redactor = None
                 self.wake.set()  # the scheduler waits on this, so a changed interval applies now

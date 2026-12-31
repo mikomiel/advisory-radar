@@ -19,6 +19,7 @@ import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 
@@ -31,9 +32,17 @@ from .routing import INVENTORY_STATUSES, MATCH_KEYS, SEVERITY_TAGS
 from .storage import Store, store_for
 from .watchlist import WATCHLIST_NAME
 
+if TYPE_CHECKING:
+    from .secrets_store import StoredSecrets
+
 _ENV_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?::-([^}]*))?\}")
 #: Virtual ``source_id`` carried by built-in Adobe Commerce bulletins; permanently reserved for feed sources.
 ADOBE_SOURCE_ID = "adobe-commerce"
+#: What an overlay credential key holds when its value is in ``secrets.json`` (``secrets_store``). It has the shape of
+#: a reference, so a release that does not know it refuses the overlay as naming an unlisted variable instead of
+#: sending without the credential. It is never read from the environment.
+STORED_SECRET = "ADVISORY_RADAR_STORED_SECRET"
+STORED_SECRET_MARKER = f"${{{STORED_SECRET}}}"
 
 
 class ConfigError(ValueError):
@@ -209,7 +218,7 @@ def _expand(
     return value
 
 
-def expand_entry(entry: dict, env: Mapping[str, str], resolved: list[str] | None = None) -> dict:
+def expand_entry(entry: dict, env: Mapping[str, str], resolved: list[str] | None = None, lenient: bool = False) -> dict:
     """One plugin entry with its ``${NAME}``/``${NAME_FILE}`` references resolved.
 
     A form or a probe holds an entry as it is written -- a ``${FRESHRSS_TOKEN}`` reference rather than a token --
@@ -217,10 +226,42 @@ def expand_entry(entry: dict, env: Mapping[str, str], resolved: list[str] | None
     naming the variable and never its value: the message is rendered before any redaction exists. A caller that
     may show an error adds the values it just resolved to ``resolved`` so they can be redacted.
     """
-    expanded = _expand(copy.deepcopy(entry), dict(env), resolved)
+    expanded = _expand(copy.deepcopy(entry), dict(env), resolved, lenient=lenient)
     if not isinstance(expanded, dict):  # unreachable for a mapping input; keeps the return type honest
         raise ConfigError("a plugin entry must be a mapping")
     return expanded
+
+
+def stored_secret_keys(entry: Mapping[str, object]) -> tuple[str, ...]:
+    """The credential keys of this notifier's type whose value the overlay marks as stored in ``secrets.json``."""
+    kind = entry.get("type")
+    spec = NOTIFIER_SPECS.get(kind) if isinstance(kind, str) else None
+    return tuple(key for key in spec.secret_keys if entry.get(key) == STORED_SECRET_MARKER) if spec else ()
+
+
+def expand_notifier(
+    entry: dict,
+    env: Mapping[str, str],
+    stored: StoredSecrets | None,
+    resolved: list[str] | None = None,
+    *,
+    lenient: bool = False,
+) -> tuple[dict, str]:
+    """One notifier entry as it will be built, and why its stored secret is missing (empty when none is).
+
+    The one resolver for the marker: the loader and the page that says whether a saved entry is running both use it.
+    A stored value goes in after the expansion, so a ``${OTHER}`` inside one is sent literally; ``resolved`` receives
+    the expanded references only, because the loader redacts every stored value whether it is used or not. When a
+    value is missing the entry keeps every marker, and nothing may be sent with it.
+    """
+    keys = stored_secret_keys(entry)
+    expanded = expand_entry({key: value for key, value in entry.items() if key not in keys}, env, resolved, lenient)
+    if not keys:
+        return expanded, ""
+    values, reason = {}, "no value is stored for this notifier"
+    if stored is not None:
+        values, reason = stored.lookup(entry, expanded)
+    return {**expanded, **{key: values.get(key, STORED_SECRET_MARKER) for key in keys}}, reason
 
 
 def enabled_flag(entry: Mapping[str, object], env: Mapping[str, str], *, fallback: bool = False) -> bool:
@@ -419,6 +460,9 @@ class Config:
     secret_names: tuple[str, ...] = ()
     #: The values those references expanded to, including the contents of a ``${NAME_FILE}``.
     secret_values: tuple[str, ...] = ()
+    #: Per enabled notifier id, why its stored secret cannot be used. ``pipeline.build_plugins`` builds an
+    #: ``UnavailableNotifier`` for each: the channel keeps its messages queued and sends nothing.
+    missing_secrets: Mapping[str, str] = field(default_factory=dict)
 
     def thresholds_for(self, source_id: str | None = None) -> Thresholds:
         """The numbers a source's items are judged by: its own block, or the global one.
@@ -549,7 +593,9 @@ def _overlay_references(document: dict) -> frozenset[str]:
         return frozenset()
     valid = isinstance(raw, list) and all(isinstance(name, str) and _VARIABLE_NAME.fullmatch(name) for name in raw)
     _require(valid, "overlay_references must be a list of environment variable names, e.g. [FEED_TOKEN]")
-    return frozenset(_base_name(name) for name in raw)
+    names = frozenset(_base_name(name) for name in raw)
+    _require(STORED_SECRET not in names, f"overlay_references: {STORED_SECRET} is reserved and cannot be listed")
+    return names
 
 
 def _list_twin(item: object, position: int, twin: object) -> object:
@@ -798,11 +844,52 @@ def load_document(path: Path, *, settings: dict | None = None) -> dict:
         raise ConfigError(f"cannot read {path}: the file is not UTF-8 text") from None
     if not isinstance(document, dict):
         raise ConfigError(f"{path} is not a mapping")
+    _require(
+        STORED_SECRET not in _reference_names(document),
+        f"{STORED_SECRET_MARKER} is reserved for the settings overlay; the YAML names a credential's own variable",
+    )
     if settings is not None:
         _merge_settings(document, settings)
     unknown = set(document) - _TOP_KEYS
     _require(not unknown, f"unknown top-level keys in {path}: {sorted(unknown)}")
     return document
+
+
+def _without_stored_markers(settings: dict, document: dict) -> dict:
+    """The overlay without the stored-secret markers it may carry; a marker anywhere else is refused.
+
+    It may stand only as the whole value of a credential key of a notifier the YAML does not define: a YAML
+    notifier's credentials have an owner already, and a record is found by the literal id.
+    """
+    entries = settings.get("notifiers")
+    if isinstance(entries, list):
+        yaml_entries = document.get("notifiers")
+        yaml_ids = [
+            entry.get("id")
+            for entry in (yaml_entries if isinstance(yaml_entries, list) else [])
+            if isinstance(entry, dict)
+        ]
+        rest = []
+        for entry in entries:
+            keys = stored_secret_keys(entry) if isinstance(entry, dict) else ()
+            if keys:
+                _require(
+                    entry.get("id") not in yaml_ids,
+                    f"settings: notifier {entry.get('id')!r} is defined in the YAML config, so it cannot use a stored "
+                    "secret; rename the one in the YAML, or remove this one from settings.json",
+                )
+                _require(
+                    "$" not in str(entry.get("id")),
+                    f"settings: notifier {entry.get('id')!r} uses a stored secret, so its id must be literal text",
+                )
+                entry = {key: value for key, value in entry.items() if key not in keys}
+            rest.append(entry)
+        settings = {**settings, "notifiers": rest}
+    _require(
+        STORED_SECRET not in _reference_names(settings),
+        f"settings: {STORED_SECRET_MARKER} may only be the whole value of a notifier's credential key",
+    )
+    return settings
 
 
 def _merge_settings(document: dict, settings: dict) -> None:
@@ -811,7 +898,7 @@ def _merge_settings(document: dict, settings: dict) -> None:
 
     validate_settings(settings)
     allowed = _overlay_references(document)
-    unlisted = unlisted_overlay_references(settings, document, allowed)
+    unlisted = unlisted_overlay_references(_without_stored_markers(settings, document), document, allowed)
     if unlisted:
         # Names only: a variable's name is configuration, what it holds may be a credential, and this message is
         # shown on the settings page and logged before any redaction exists.
@@ -1102,12 +1189,18 @@ def _interval_seconds(raw: object, where: str) -> int:
 
 
 def config_from_document(
-    document: dict, path: Path, env: dict[str, str] | None = None, *, lenient: bool = False
+    document: dict,
+    path: Path,
+    env: dict[str, str] | None = None,
+    *,
+    lenient: bool = False,
+    stored: StoredSecrets | None = None,
 ) -> Config:
     """The one validator: a raw document becomes a frozen ``Config``.
 
     The input is copied first: a caller that keeps the merged document (the web UI renders its forms
-    from it) must not receive the expanded, enabled-only version this function builds.
+    from it) must not receive the expanded, enabled-only version this function builds. ``stored`` supplies the values
+    the overlay marks as stored; one that is missing is recorded in ``Config.missing_secrets``, never an error.
     """
     env = os.environ if env is None else env
     document = copy.deepcopy(document)
@@ -1187,9 +1280,19 @@ def config_from_document(
         for key in ("sources", "notifiers")
     }
     document.update(enabled)
-    secret_names = tuple(sorted({match.group(1) for match in _ENV_RE.finditer(yaml.safe_dump(document))}))
-    resolved: list[str] = []
+    secret_names = tuple(
+        sorted({match.group(1) for match in _ENV_RE.finditer(yaml.safe_dump(document))} - {STORED_SECRET})
+    )
+    resolved: list[str] = stored.all_values() if stored is not None else []
+    raw_notifiers = document.pop("notifiers")
     document = _expand(document, env, resolved, lenient=lenient)
+    document["notifiers"] = []
+    missing_secrets: dict[str, str] = {}
+    for entry in raw_notifiers:
+        expanded, reason = expand_notifier(entry, env, stored, resolved, lenient=lenient)
+        document["notifiers"].append(expanded)
+        if reason:
+            missing_secrets[expanded["id"]] = reason
     document.pop("secret_names_source", None)
     secret_values = tuple(sorted({value for value in resolved if value}))
     # Built plugins read the expanded entries; the structural checks above used the raw ones.
@@ -1305,6 +1408,10 @@ def config_from_document(
         "state_path must not be named settings.json: that is the settings overlay's filename beside the state file",
     )
     _require(
+        state_path.name != "secrets.json",
+        "state_path must not be named secrets.json: that is the stored secrets' filename beside the state file",
+    )
+    _require(
         state_path.name != WATCHLIST_NAME,
         f"state_path must not be named {WATCHLIST_NAME}: that is the default watchlist's filename beside the "
         "state file",
@@ -1338,6 +1445,11 @@ def config_from_document(
         "watchlist must not contain a NUL byte",
     )
     watchlist_path = Path(watchlist) if isinstance(watchlist, str) else None
+    # The two files have different writers and locks, so sharing one path cannot be made safe at the write.
+    _require(
+        watchlist_path is None or watchlist_path.resolve() != state_path.with_name("secrets.json").resolve(),
+        "watchlist must not be secrets.json beside the state file: the stored notifier secrets are kept there",
+    )
     raw_hidden = document.get("hidden_source_hosts")
     if raw_hidden is not None:
         _require(
@@ -1382,6 +1494,7 @@ def config_from_document(
         raw=document,
         secret_names=secret_names,
         secret_values=secret_values,
+        missing_secrets=missing_secrets,
     )
 
 
