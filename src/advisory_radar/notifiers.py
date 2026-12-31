@@ -78,8 +78,8 @@ def _signature(secret: str, timestamp: str, body: bytes) -> str:
 
 
 #: One token of the Markdown ``core.render`` writes: an escaped URL scheme, a lone backslash left where a digest
-#: line was cut, an escaped character, our own ``<https://…>`` autolink, or a bold marker.
-_MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<(https://[^<>\s\\]*)>|\*\*")
+#: line was cut, an escaped character, our own ``<https://…>`` autolink, whole or cut, or a bold marker.
+_MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<((?i:https)://[^<>\s\\]*)(>?)|\*\*")
 
 
 def to_plain(text: str) -> str:
@@ -87,12 +87,15 @@ def to_plain(text: str) -> str:
 
     One left-to-right pass, so an escaped character is never read again as markup. A feed-supplied scheme gets a
     zero-width space, so a client that links bare URLs does not make a vendor's URL live; our own autolink becomes
-    a normal URL. The ``> `` quote prefix and the zero-width space after ``@`` stay.
+    a normal URL. It is left out when ``_safe_click_url`` refuses the address, such as an IP address or an internal
+    name, and when ``core.render`` cut it. The ``> `` quote prefix and the zero-width space after ``@`` stay.
     """
 
     def plain(match: re.Match) -> str:
         if match[0] == "\\://":
             return ":\u200b//"
+        if match[2] and (not match[3] or _safe_click_url(match[2]) is None):
+            return "…"
         return match[1] or match[2] or ""
 
     return _MARKUP.sub(plain, text)
@@ -246,29 +249,30 @@ def _safe_click_url(link: object) -> str | None:
 #: ntfy's documented message limit is in bytes; the character limit is the older, narrower cap.
 _NTFY_MESSAGE_CHARS = 3500
 _NTFY_MESSAGE_BYTES = 4096
+_LIVE_URL = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
-def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS) -> str:
-    """``text`` within ``chars`` and ntfy's byte cap, never splitting a character and keeping the link it printed.
+def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS, size: int = _NTFY_MESSAGE_BYTES) -> str:
+    """``text`` within ``chars`` characters and ``size`` bytes, keeping the link it printed.
 
-    The ``matrix`` notifier cuts with it too.
-
-    Pushover passes 1024 characters, which UTF-8 can never carry past the byte cap.
+    The cut never splits a character or a URL: a URL that does not fit is left out whole.
     """
 
-    def cut(count: int, size: int) -> str:
-        return text[:count].encode()[:size].decode(errors="ignore")
+    def cut(count: int, room: int) -> str:
+        kept = text[:count].encode()[:room].decode(errors="ignore")
+        for url in _LIVE_URL.finditer(text):
+            if url.start() < len(kept) <= url.end():  # also a whole one: the ellipsis behind it would join it
+                return text[: url.start()]
+        return kept
 
-    if cut(chars, _NTFY_MESSAGE_BYTES) == text:
+    if len(text) <= chars and len(text.encode()) <= size:
         return text
-    kept = cut(chars - 1, _NTFY_MESSAGE_BYTES - 3) + "…"
+    head = cut(chars - 1, size - 3)
     url = link.replace("@", "%40") if isinstance(link, str) else ""  # the spelling ``core._autolink`` prints
     tail = f"…\n{url}"
-    whole = url in kept and not kept.endswith(f"{url}…")  # an ellipsis right behind it would join the link
-    if not url or url not in text or whole or len(tail.encode()) > chars:
-        return kept
-    head = cut(chars - len(tail), _NTFY_MESSAGE_BYTES - len(tail.encode()))
-    return head[: text.index(url)] + tail  # no half a URL before the whole one
+    if not url or url not in text or url in head or len(tail) > chars or len(tail.encode()) > size:
+        return head + "…"
+    return cut(chars - len(tail), size - len(tail.encode())) + tail
 
 
 def _non_blank_optional(value: str | None, name: str, notifier_id: str) -> str | None:
@@ -408,9 +412,10 @@ class SlackWebhookNotifier:
             return {"type": "plain_text", "text": text[:limit], "emoji": False}
 
         title = to_plain(entry["title"])
+        body = to_plain(entry["body"]).strip() or title
         blocks = [
             {"type": "header", "text": plain(title, 150)},
-            {"type": "section", "text": plain(to_plain(entry["body"]).strip() or title, 3000)},
+            {"type": "section", "text": plain(_fit_message(body, entry.get("link"), 3000, 12000), 3000)},
         ]
         if (link := _safe_click_url(entry.get("link"))) is not None:
             # The guard already refuses ``<``, ``>`` and ``|``, so the URL cannot end the link early.

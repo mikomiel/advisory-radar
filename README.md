@@ -113,6 +113,7 @@ verify `advisory-radar` step by step:
 - [Agent-assisted setup](docs/agent-setup.md) — interactive install and verification playbook for coding agents.
 - [Features](docs/features.md) — the full capability list and the problem it
   solves.
+- [Roadmap](docs/roadmap.md) - the product goal and the plan; not a list of what works today.
 - [Screenshots](docs/screenshots.md) — the UI gallery.
 - [Review and merge](docs/maintenance/review-and-merge.md) — the merge policy and its limits.
 
