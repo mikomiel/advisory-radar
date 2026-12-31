@@ -389,12 +389,13 @@ def test_a_late_kev_addition_says_what_was_measured_long_after_the_watch():
     assert state["pending"][0]["scores"] == {CVE: 7.8}
     message = deliver_one(state, late)
     assert "CVSS 7.8" in message["body"] and "not known yet" not in message["title"]
-    core._prune(state, NOW + core.UNSENT_KEEP)
-    assert CVE not in state["cache"], "the evidence leaves with the note"
+    silent = in_panel()
+    core._prune(silent, NOW + core.UNSENT_KEEP)
+    assert CVE not in silent["cache"], "the evidence leaves with the note"
 
 
 def test_the_evidence_kept_for_the_panel_is_bounded_and_the_newest_stays(monkeypatch):
-    monkeypatch.setattr(core, "MAX_PANEL_EVIDENCE", 2)
+    monkeypatch.setattr(core, "MAX_HELD_EVIDENCE", 2)
     state = core.new_state()
     cves = [f"CVE-2099-{number:04}" for number in range(1, 5)]
     for offset, cve in enumerate(cves):
@@ -404,7 +405,7 @@ def test_the_evidence_kept_for_the_panel_is_bounded_and_the_newest_stays(monkeyp
 
 
 def test_the_cves_that_are_watched_take_no_room_from_the_evidence_of_the_others(monkeypatch):
-    monkeypatch.setattr(core, "MAX_PANEL_EVIDENCE", 2)
+    monkeypatch.setattr(core, "MAX_HELD_EVIDENCE", 2)
     state, late = core.new_state(), NOW + 20 * DAY
     classify(state, unscored(), "CVE-2099-0001")
     for number in range(2, 6):
@@ -445,6 +446,162 @@ def test_a_cve_that_only_its_ghsa_scored_is_not_reported_as_unscored():
     assert state["pending"] == [] and "CVSS 8.9" in core.unsent_note(state, CVE)["reason"]
     again(state, network(nvd=[], ghsa=advisory), NOW + DAY)
     assert "CVSS 8.9" in core.unsent_note(state, CVE)["reason"], "a missing score does not replace the known one"
+    core.send_unmeasured(state, NOW + core.REEVAL_WINDOW + 1, thresholds=TAKEOVER)
+    assert state["pending"] == []
+
+
+def labelled(label="HIGH", vector=""):
+    """No provider scores the CVE. Its GHSA has a label and perhaps a vector."""
+    severity = [{"type": "CVSS_V3", "score": f"CVSS:3.1/{vector}"}] if vector else []
+    advisory = {"aliases": [CVE], "database_specific": {"severity": label}, "severity": severity}
+    return network(nvd=[], ghsa=advisory)
+
+
+def with_ssvc(http, **options):
+    """``http`` with the SSVC decision points of CISA in the CVE.org record."""
+    content = {"options": [{name: value} for name, value in options.items()]}
+    adp = {"providerMetadata": {"shortName": "CISA-ADP"}, "metrics": [{"other": {"type": "ssvc", "content": content}}]}
+
+    def answer(method, url, headers, body):
+        status, fields, raw = http(method, url, headers, body)
+        if url.startswith(core.CVE_ORG_URL):
+            record = json.loads(raw)
+            record["containers"]["adp"] = [adp]
+            raw = json.dumps(record).encode()
+        return status, fields, raw
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("vector", "why"),
+    [("", "no readable CVSS vector"), (LOCAL, "local access only"), (RCE, "remote attack, no login needed")],
+)
+def test_the_score_of_a_ghsa_and_the_reason_do_not_contradict_each_other(vector, why):
+    text = f"{CVE} {GHSA}"
+    state = core.new_state()
+    classify(state, labelled(vector=vector), text)
+    assert core.unsent_note(state, CVE)["reason"].startswith(f"{why}: CVSS 8.9")
+    state = core.new_state()
+    classify(state, labelled(vector=vector), text, panel=False)
+    message = deliver_one(state, NOW)
+    assert message["title"].endswith(f" - {why}") and "CVSS 8.9 (approximate)" in message["body"]
+
+
+@pytest.mark.parametrize("days", [1, 60])
+def test_a_kev_addition_keeps_the_measurement_of_the_ghsa(days):
+    state, late = core.new_state(), NOW + days * DAY
+    classify(state, labelled(vector=RCE), f"{CVE} {GHSA}")
+    if days == 1:
+        again(state, labelled(vector=RCE), late, kev=(CVE,))
+    else:
+        core._prune(state, late)
+        assert not state["watch"]
+        core.sweep_kev(state, {CVE: late // DAY}, late, thresholds=TAKEOVER)
+    message = deliver_one(state, late)
+    assert "CVSS 8.9 (approximate)" in message["body"]
+    assert "remote takeover risk, no login needed" in message["title"]
+
+
+def test_a_message_that_only_a_ghsa_rated_keeps_its_score_for_a_late_kev_addition():
+    state, late = core.new_state(), NOW + 60 * DAY
+    classify(state, labelled(vector=RCE), f"{CVE} {GHSA}", panel=False)
+    deliver_one(state, NOW)
+    core._prune(state, late)
+    assert not state["watch"]
+    core.sweep_kev(state, {CVE: late // DAY}, late, thresholds=TAKEOVER)
+    message = deliver_one(state, late)
+    assert "CVSS 8.9 (approximate)" in message["body"] and "remote takeover risk" in message["title"]
+
+
+@pytest.mark.parametrize("signal", ["kev", "ssvc"])
+def test_a_critical_ghsa_without_a_cve_does_not_hide_a_known_attack(signal):
+    advisory = {"aliases": [], "database_specific": {"severity": "CRITICAL"}}
+    http = with_ssvc(network(cna=[(7.8, LOCAL)], ghsa=advisory), Exploitation="active" if signal == "ssvc" else "none")
+    state = core.new_state()
+    classify(state, http, f"{CVE} {GHSA}", kev=(CVE,) if signal == "kev" else ())
+    message = deliver_one(state, NOW)
+    assert message["title"].startswith("EXPLOITED: ")
+    assert f"{CVE} (+1 more) - CVSS 7.8 - exploited" in message["body"]
+
+
+@pytest.mark.parametrize("panel", [True, False])
+def test_the_bar_is_about_the_score_of_the_remote_vector(panel):
+    state = core.new_state()
+    classify(state, network(cna=[(9.8, LOCAL), (7.5, RCE)]), panel=panel)
+    said = core.unsent_note(state, CVE)["reason"] if panel else deliver_one(state, NOW)["title"]
+    assert "remote attack scored below 8.0" in said
+
+
+@pytest.mark.parametrize("broken", ["cve.org", "nvd"])
+@pytest.mark.parametrize("label", [None, "HIGH"])
+def test_a_failed_lookup_does_not_take_the_score_from_a_kev_message(broken, label):
+    advisory = {"aliases": [CVE], "database_specific": {"severity": label}} if label else None
+    row = [(7.8, LOCAL)]
+    text = f"{CVE} {GHSA}" if label else CVE
+    state = core.new_state()
+    classify(state, network(cna=row if broken == "cve.org" else (), nvd=row, ghsa=advisory), text)
+    fails = network(ghsa=advisory)  # Nobody at CVE.org scores it, and NVD refuses.
+
+    def http(method, url, headers, body):
+        if broken == "cve.org" and url.startswith(core.CVE_ORG_URL):
+            return 503, {}, b""
+        return fails(method, url, headers, body)
+
+    again(state, http, NOW + DAY, kev=(CVE,))
+    message = deliver_one(state, NOW + DAY)
+    assert message["title"].endswith(" - local access only")
+    assert "CVSS 7.8 - " in message["body"]
+
+
+@pytest.mark.parametrize("days", [1, 40])
+def test_a_ghsa_about_a_cve_that_was_sent_shows_its_score(days):
+    state, late = core.new_state(), NOW + days * DAY
+    classify(state, network(cna=[(9.8, RCE)]))
+    deliver_one(state, NOW)
+    core._prune(state, late)
+    classify(state, labelled("CRITICAL"), GHSA, now=late, panel=False)
+    message = deliver_one(state, late)
+    assert "not scored" not in message["title"] and "CVSS 9.0 (approximate)" in message["body"]
+
+
+def test_the_reason_and_the_score_of_a_note_are_about_the_same_cve():
+    other = "CVE-2099-0002"
+    harmless, local = network(cna=[(9.8, DOS)]), network(cna=[(5.0, LOCAL)])
+
+    def http(method, url, headers, body):
+        if other not in url or url.startswith(core.EPSS_URL):
+            return harmless(method, url, headers, body)
+        status, fields, answer = local(method, url.replace(other, CVE), headers, body)
+        return status, fields, answer.replace(CVE.encode(), other.encode())
+
+    state = core.new_state()
+    classify(state, http, f"{CVE} {other}")
+    assert core.unsent_note(state, other)["reason"].startswith(f"local access only: {other}: CVSS 5.0")
+
+
+def test_a_rise_in_the_panel_keeps_the_score_of_the_ghsa():
+    state = core.new_state()
+    classify(state, labelled("LOW"), f"{CVE} {GHSA}")
+    assert outcome(state) == "suppressed"
+    again(state, with_ssvc(labelled("LOW"), **{"Technical Impact": "total"}), NOW + DAY)
+    assert outcome(state) == "panel"
+    reason = core.unsent_note(state, CVE)["reason"]
+    assert reason.startswith("total impact by CISA") and "CVSS 3.9" in reason
+
+
+def test_a_score_that_was_taken_back_is_not_sent_as_never_scored():
+    state = in_panel()
+    again(state, network(nvd=[]), NOW + DAY)
+    core.send_unmeasured(state, NOW + core.REEVAL_WINDOW + 1, thresholds=TAKEOVER)
+    assert state["pending"] == [] and "CVSS 7.8" in core.unsent_note(state, CVE)["reason"]
+
+
+def test_a_cve_with_a_label_in_the_cache_is_not_sent_as_unscored():
+    state = core.new_state()
+    classify(state, network(nvd=[]))
+    classify(state, labelled("LOW"), GHSA, now=NOW + 3600, panel=False)
+    state["pending"].clear()
     core.send_unmeasured(state, NOW + core.REEVAL_WINDOW + 1, thresholds=TAKEOVER)
     assert state["pending"] == []
 

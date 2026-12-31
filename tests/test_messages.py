@@ -201,7 +201,7 @@ ESCALATION_PL = lines(
     ADVISORY,
 )
 ADOBE_NEW_PL = lines(
-    "Ataki: nie - maks. CVSS: 9.8 - wymaga konta: nie  ",
+    "Brak w CISA KEV - maks. CVSS: 9.8 - wymaga konta: nie  ",
     "Poprawka: Adobe Commerce 2.4.7-p1, 2.4.6-p6  ",
     "Do decyzji: czy powiadomić klientów?  ",
     f"<{ADOBE_PAGE}apsb26-02.html>",

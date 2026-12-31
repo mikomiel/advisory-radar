@@ -274,7 +274,7 @@ ROWS = [
     ("ssvc-active", (7.8, LOCAL), {"Exploitation": "active"}, "", False, False, "critical", "sent", "ssvc"),
     ("takeover-8.0", (8.0, RCE), {}, "", False, False, "critical", "sent", "takeover"),
     ("takeover-v4", (9.3, RCE_V4), {}, "", False, False, "critical", "sent", "takeover"),
-    ("just-below", (7.9, RCE), {}, "", False, False, "warning", "panel", "score below 8.0"),
+    ("just-below", (7.9, RCE), {}, "", False, False, "warning", "panel", "remote attack scored below 8.0"),
     (
         "automatable-total",
         (7.8, LOCAL),

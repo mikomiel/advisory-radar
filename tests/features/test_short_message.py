@@ -267,12 +267,13 @@ def test_every_adobe_message_keeps_the_limits_and_its_answers(language, link):
     versions = tuple(f"2.4.{n}-2099-oct" for n in range(40))
     tables = (), (("Adobe Commerce", versions), ("Magento Open Source", versions))
     answers = itertools.product((True, False, None), ("critical", "moderate"), (9.8, None), tables, ("", "A hotfix."))
+    status = {"yes": say("exploited.kev"), "no": "ot in CISA KEV" if language == "en" else "rak w CISA KEV"}
     for (login, severity, score, fixed, hotfix), exploited in itertools.product(answers, ("yes", "no", "unknown")):
         detail = adobe.Detail((adobe.CveDetail(CVE, severity, login, score),), (), fixed, hotfix, False)
         entry = checked(core._adobe_new_message(bulletin, detail, exploited, language, kev_listed=exploited == "yes"))
         heading, about, versions_line = entry["lines"][:3]
         assert "APSB99-12345" in heading and entry["lines"][-1] == f"<{link}>"
-        assert say("exploited.kev" if exploited == "yes" else f"exploited.{exploited}") in about
+        assert status.get(exploited, say("unknown")) in about
         assert ("9.8" if score else say("unknown")) in about
         assert versions_line.startswith({"en": "Fixed", "pl": "Poprawka: "}[language])
         assert say("decision") in entry["lines"]
@@ -458,7 +459,7 @@ def test_the_reasons_of_each_rule_have_words():
 @pytest.mark.parametrize(
     ("found", "rule", "english", "polish"),
     [
-        (facts(7.5, RCE), TAKEOVER, "score below 8.0", "ocena poniżej 8.0"),
+        (facts(7.5, RCE), TAKEOVER, "remote attack scored below 8.0", "atak zdalny z oceną poniżej 8.0"),
         (facts(7.5, RCE), DEFAULT_THRESHOLDS, "remote attack, no login needed", "atak zdalny bez logowania"),
         (facts(vector=ACCOUNT), TAKEOVER, "needs a login", "wymaga logowania"),
         (facts(vector=CLICK), TAKEOVER, "needs user interaction", "wymaga działania użytkownika"),

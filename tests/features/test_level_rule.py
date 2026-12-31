@@ -92,7 +92,7 @@ def test_the_vector_bars_do_not_follow_critical_cvss():
 @pytest.mark.parametrize(
     ("fact", "detail"),
     [
-        (facts(7.9, RCE), "score below 8.0"),
+        (facts(7.9, RCE), "remote attack scored below 8.0"),
         (facts(9.9, ACCOUNT), "needs a login"),
         (facts(8.8, CLICK), "needs user interaction"),
         (facts(8.8, CLICK.replace("PR:N", "PR:H")), "needs a login and user interaction"),

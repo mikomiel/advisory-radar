@@ -551,7 +551,8 @@ Affected: before 1.31.2. Fixed version: see the link
    starts with `NOW`. Then come the product (or the advisory's heading, cut to fit) and what the vulnerability allows.
    A routing `tag` is still `critical` or `warning`.
 2. The CVE that decided the level, how many more the advisory names, its CVSS when one was measured, and its
-   exploitation status. `not in CISA KEV` is a fact about the KEV catalogue. It does not say that there are
+   exploitation status. A CVE that only a GitHub advisory rates gets a score that stands for the rating, marked
+   `(approximate)`. `not in CISA KEV` is a fact about the KEV catalogue. It does not say that there are
    no attacks: the vendor may know of some before CISA does, and the link says more. When the catalogue could not be
    read, or the advisory has no CVE id, the status is `unknown`. A high EPSS is
    a forecast and is never written as exploitation.
@@ -570,6 +571,7 @@ vulnerability. Without such a statement a critical takeover is a `remote takeove
 
 An Adobe Commerce bulletin keeps the same limits. It names the bulletin, whether it is exploited, the highest CVSS,
 whether a login is needed, the fixed versions, and the link. A critical one also asks whether customers must be told.
+When both KEV and Adobe's page were read and neither reports exploitation, it says `not in CISA KEV` too.
 
 Everything else, such as all identifiers, the EPSS value, the vectors and the source, is on the advisory page
 (`/advisories/<id>`). A message that an earlier release queued is delivered as it was written.
