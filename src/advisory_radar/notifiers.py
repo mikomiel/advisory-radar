@@ -46,7 +46,7 @@ import urllib.parse
 import uuid
 from collections.abc import Callable
 
-from . import messages
+from . import delivery, messages
 from .http import Http, log_safe, parse_json
 
 #: The application logger: ``pipeline.attach_redaction`` installs the secret filter on it, and a logger
@@ -434,13 +434,12 @@ _MATRIX_MESSAGE_CHARS = 4000
 def _matrix_txn_id(entry: dict) -> str:
     """The transaction id of one message: the same on every retry, so a lost answer does not post it twice.
 
-    Only what delivery never rewrites goes in, not the attempt bookkeeping. The queue time separates equal texts
-    queued at different times. A message with no queue clock, such as a test send, is never the same message
-    twice, so it gets a random part instead.
+    A message with no queue time, such as a test send, is never the same message twice, so its id is random.
     """
-    stamp = entry.get("queued_at") or entry.get("first_attempt_at") or uuid.uuid4().hex
-    identity = [stamp, entry.get("kind"), entry.get("ids"), entry["title"], entry["body"]]
-    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    covers = entry.get("covers") or [delivery.identity(entry)]
+    if not covers[0][0]:
+        return uuid.uuid4().hex
+    return hashlib.sha256(json.dumps(covers).encode()).hexdigest()
 
 
 class MatrixNotifier:

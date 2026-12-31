@@ -1,5 +1,7 @@
 """A retry of a Matrix message after a lost answer keeps the transaction id of the first try."""
 
+from dataclasses import replace
+
 import pytest
 
 from advisory_radar import core, pipeline
@@ -31,7 +33,8 @@ def test_a_retry_of_entries_without_a_queue_time_has_the_same_transaction_id(tmp
         raise OSError("no answer")
 
     notifier = MatrixNotifier("m", "https://matrix.example.com", "token", "!abc:example.org")
-    for now in (NOW, NOW + 60):
+    for now, language in ((NOW, "en"), (NOW + 60, "pl")):  # a digest is written again, in the language of its pass
+        cfg = replace(cfg, language=language)
         assert pipeline.run_pass(cfg, [], [notifier], http=lost, clock=lambda now=now: now, sleep=lambda s: None) == 1
         cfg.state_path.write_text(sent[0][1], encoding="utf-8")  # the process ended before the answer was recorded
     assert len(sent) == 2 and sent[0][0] == sent[1][0]
