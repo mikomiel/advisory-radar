@@ -479,7 +479,7 @@ def test_suppressed_and_unknown_severity_stay_explicit(tmp_path):
     assert "not recorded" in low_body and "no message was delivered" in low_body
     assert "CVEs and levels" not in low_body
     assert "critical" not in words(low_body).lower()
-    assert "2.5" not in words(low_body)
+    assert "2.5" in words(low_body)
 
     delivered_alerts = alert_table(client.get("/alerts", params={"outcome": "delivered"}).text)
     unknown_row = body_rows(delivered_alerts)[0]

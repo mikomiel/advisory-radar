@@ -83,6 +83,31 @@ class Bare(Scored):
         return status, headers_, payload
 
 
+class LowInNvd(Bare):
+    """``Bare`` whose NVD scores the CVEs in ``low`` 2.0: only a CVE that gets its NVD request is known to be low."""
+
+    bare = True
+
+    def __init__(self, clock: Clock) -> None:
+        super().__init__(clock)
+        self.low: set[str] = set()
+        self.active: set[str] = set()
+
+    def __call__(self, method, url, headers, body):
+        status, headers_, payload = super().__call__(method, url, headers, body)
+        cve = url.rsplit("=", 1)[-1]
+        if url.startswith(core.NVD_URL) and cve in self.low:
+            data = {"version": "3.1", "baseScore": 2.0, "vectorString": "CVSS:3.1/AV:L"}
+            metrics = {"cvssMetricV31": [{"type": "Primary", "cvssData": data}]}
+            return 200, {}, json.dumps({"vulnerabilities": [{"cve": {"id": cve, "metrics": metrics}}]}).encode()
+        if url.startswith(core.CVE_ORG_URL) and url.rsplit("/", 1)[1] in self.active:
+            other = {"type": "ssvc", "content": {"options": [{"Exploitation": "active"}]}}
+            adp = {"providerMetadata": {"shortName": "CISA-ADP"}, "metrics": [{"other": other}]}
+            identity = {"cveId": url.rsplit("/", 1)[1], "state": "PUBLISHED"}
+            return 200, {}, json.dumps({"cveMetadata": identity, "containers": {"cna": {}, "adp": [adp]}}).encode()
+        return status, headers_, payload
+
+
 def looked_up(net: Net, start: int = 0) -> list[str]:
     """The CVEs asked of CVE.org since call number ``start``, in order."""
     return [url.rsplit("/", 1)[1] for url in net.calls[start:] if url.startswith(core.CVE_ORG_URL)]
@@ -1231,6 +1256,190 @@ def test_the_docs_describe_the_drain_the_window_and_the_gauges():
         assert phrase in configuration
     for name in ("advisory_radar_enrichment_cves", "advisory_radar_enrichment_oldest_age_seconds"):
         assert name in deployment
+
+
+# ---------------------------------------------------------------------------
+# A CVE without a score is measured again sooner while it is new, and what a lookup found stays for the pages
+
+
+def bare_net(clock: Clock) -> Bare:
+    net = Bare(clock)
+    net.bare = True
+    return net
+
+
+def test_an_unscored_cve_is_measured_every_two_hours_for_three_days_then_daily(tmp_path):
+    fresh, old = "CVE-2099-0001", "CVE-2099-0002"
+    prepare(
+        tmp_path,
+        watch={
+            fresh: aged(0),
+            old: aged(3, last_eval=NOW),
+        },
+    )
+    clock = Clock()
+    net = bare_net(clock)
+    cfg = config(tmp_path, ids=("a",))
+    asked = {}
+    for quarter in range(4 * 24 * 4 + 1):  # four days of passes, one every 15 minutes
+        clock.now = NOW + quarter * 900
+        start = len(net.calls)
+        assert run(cfg, net, clock) == 0
+        for cve in looked_up(net, start):
+            asked.setdefault(cve, []).append(quarter / 4)
+    hours = asked[fresh]
+    assert hours[0] == 2 and {b - a for a, b in zip(hours, hours[1:], strict=False) if b < 72} == {2}
+    assert [hour for hour in hours if hour >= 72] == [94], (
+        "after three days it waits a day from its last lookup at 70 h"
+    )
+    assert asked[old] == [24, 48, 72, 96]
+
+
+def test_a_cve_that_gets_a_score_goes_to_the_daily_clock(tmp_path):
+    cve = "CVE-2099-0001"
+    prepare(tmp_path, watch={cve: aged(0)})
+    clock = Clock()
+    net = bare_net(clock)
+    cfg = config(tmp_path, ids=("a",))
+    clock.advance(2 * 3600)
+    assert run(cfg, net, clock) == 0
+    net.bare = False
+    clock.advance(2 * 3600)
+    assert run(cfg, net, clock) == 0
+    state = stored(tmp_path)
+    assert state["cache"][cve]["cvss"] == 7.5
+    assert state["watch"][cve]["cvss"] is None, "what the message was sent with is not rewritten"
+    start = len(net.calls)
+    clock.advance(DAY - 60)
+    assert run(cfg, net, clock) == 0
+    assert looked_up(net, start) == []
+    clock.advance(60)
+    assert run(cfg, net, clock) == 0
+    assert looked_up(net, start) == [cve]
+
+
+def test_a_backlog_of_unscored_cves_starves_neither_due_ones_nor_the_drain_nor_new_items(tmp_path):
+    unscored = {f"CVE-2099-{1000 + n}": aged(1, last_eval=NOW - 3 * 3600) for n in range(40)}
+    due = {f"CVE-2099-{2000 + n}": aged(5, cvss=7.5, last_eval=NOW - 2 * DAY) for n in range(3)}
+    waiting = {f"CVE-2099-{3000 + n}": aged(1, kev_only=True, last_eval=NOW) for n in range(2)}
+    prepare(tmp_path, watch={**unscored, **due, **waiting}, seeded={"a": True})
+    clock = Clock()
+    net = bare_net(clock)
+    net.feeds["https://a.example.com/feed"] = advisory("fresh", ["CVE-2099-5001"], hours=1)
+    assert run(config(tmp_path, ids=("a",)), net, clock) == 0
+    asked = looked_up(net)
+    assert set(asked[:3]) == set(due) and set(asked[3:5]) == set(waiting), "due CVEs and the drain go first"
+    assert asked[5] == "CVE-2099-5001", "then the new item"
+    left = core.MAX_NVD_CALLS - len(due) - len(waiting) - 1
+    assert len(asked) == 6 + left and set(asked[6:]) <= set(unscored), "the rest gets what is left of NVD"
+    assert "CVE-2099-5001" in stored(tmp_path)["cache"], "NVD was left for the new item, which was measured in full"
+    # The whole backlog has its turn: the longest unasked goes first, and no CVE is asked twice before the others.
+    start = len(net.calls)
+    for _ in range(8):
+        clock.advance(60)
+        assert run(config(tmp_path, ids=("a",)), net, clock) == 0
+    later = [cve for cve in looked_up(net, start) if cve in unscored]
+    assert len(later) == len(set(later)) == 40 - left and not set(later) & set(asked)
+
+
+@pytest.mark.parametrize(("due", "news"), [(7, [1, 1]), (0, [10])])
+def test_the_extra_lookups_never_take_the_nvd_request_that_shows_a_new_item_is_low(tmp_path, due, news):
+    watch = {f"CVE-2099-{1000 + n}": aged(1, last_eval=NOW - 3 * 3600) for n in range(5)}
+    watch |= {f"CVE-2099-{2000 + n}": aged(1) for n in range(due)}
+    prepare(tmp_path, watch=watch, seeded={"a": True})
+    clock = Clock()
+    net = LowInNvd(clock)
+    names = [[f"CVE-2099-{5000 + 100 * i + n}" for n in range(count)] for i, count in enumerate(news)]
+    net.low = {cve for cves in names for cve in cves}
+    net.feeds["https://a.example.com/feed"] = rss(*((f"g{i}", cves, 1) for i, cves in enumerate(names)))
+    assert run(config(tmp_path, ids=("a",)), net, clock) == 0
+    assert net.posts == []
+    assert {stored(tmp_path)["seen"][cve]["outcome"] for cve in net.low} == {"suppressed"}
+
+
+@pytest.mark.parametrize("accepted", [[], ["other"]])
+def test_a_dropped_escalation_of_an_unscored_cve_comes_back_after_a_day_not_after_two_hours(tmp_path, accepted):
+    cve = "CVE-2099-0001"
+    dropped = {"at": NOW - 3600, "outcome": "dropped", "kind": "escalation", "cves": [cve], "ids": [cve]}
+    dropped["delivered_to"] = accepted
+    prepare(tmp_path, watch={cve: aged(1, last_eval=NOW - 2 * 3600)}, deliveries={"d1": dropped})
+    clock = Clock()
+    net = LowInNvd(clock)
+    net.active.add(cve)
+    cfg = config(tmp_path, ids=("a",))
+    sent = []
+    for quarter in range(24 * 4):
+        clock.now = NOW + quarter * 900
+        assert run(cfg, net, clock) == 0
+        sent += [quarter / 4] * (len(net.posts) - len(sent))
+    assert sent == [22], "a day after its last lookup, as in the daily re-evaluation"
+
+
+def test_a_slow_provider_of_the_extra_lookups_does_not_hold_the_queued_messages(tmp_path):
+    prepare(
+        tmp_path,
+        watch={f"CVE-2099-{1000 + n}": aged(1, last_eval=NOW - 3 * 3600) for n in range(5)},
+        seeded={"a": True},
+    )
+    clock = Clock()
+    net = LowInNvd(clock)
+    net.cost["CVE-2099-10"] = 100
+    net.feeds["https://a.example.com/feed"] = advisory("fresh", ["CVE-2099-5001"], hours=1)
+    assert run(config(tmp_path, ids=("a",)), net, clock) == 0
+    assert len(net.posts) == 1 and clock.now - NOW <= 75, "a tenth of the ten minutes, not all of them"
+
+
+def test_a_slow_epss_takes_the_share_of_the_extra_lookups_once_not_in_every_pass(tmp_path):
+    cves = [f"CVE-2099-{1000 + n}" for n in range(3)]
+    prepare(tmp_path, watch={cve: aged(1, last_eval=NOW - 3 * 3600) for cve in cves}, seeded={"a": True})
+    clock = Clock()
+    net = bare_net(clock)
+    net.cost[core.EPSS_URL] = 200
+    cfg = config(tmp_path, ids=("a",))
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+        clock.advance(900)
+    assert sum(url.startswith(core.EPSS_URL) for url in net.calls) == 1 and looked_up(net) == []
+
+
+def test_a_failed_lookup_keeps_the_older_evidence_and_its_time(tmp_path):
+    cve = "CVE-2099-0001"
+    prepare(tmp_path, watch={cve: aged(1, cvss=7.5)})
+    clock = Clock()
+    net = Scored(clock)
+    cfg = config(tmp_path, ids=("a",))
+    assert run(cfg, net, clock) == 0
+    before = stored(tmp_path)["cache"][cve]
+    assert before["evidence"]["cvss"] == [["CNA", "3.1", 7.5, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N"]]
+    net.down.add(cve)
+    clock.advance(DAY)
+    assert run(cfg, net, clock) == 0
+    clock.advance(DAY - 60)
+    start = len(net.calls)
+    assert run(cfg, net, clock) == 0
+    state = stored(tmp_path)
+    assert state["watch"][cve]["enrich"]["state"] == enrichment.FAILED
+    assert state["cache"][cve] == before, "past its 24 hours it is kept to show, with the time it was read"
+    assert looked_up(net, start) == [], "and its score still counts as known"
+    clock.advance(15 * DAY)
+    assert run(cfg, net, clock) == 0 and run(cfg, net, clock) == 0
+    clock.advance(31 * DAY)
+    assert run(cfg, net, clock) == 0
+    assert cve not in stored(tmp_path)["cache"], "it leaves with the watch entry"
+
+
+def test_a_cache_entry_of_the_previous_release_is_used_until_its_ordinary_clock(tmp_path):
+    cve = "CVE-2099-0001"
+    legacy = {"at": NOW - 3600, "cvss": 7.5, "ssvc": None, "epss": 0.1, "percentile": 0.5, "remote_unauth": False}
+    prepare(tmp_path, watch={cve: aged(1, last_eval=NOW - 3 * 3600)}, cache={cve: legacy})
+    clock = Clock()
+    net = Scored(clock)
+    cfg = config(tmp_path, ids=("a",))
+    assert run(cfg, net, clock) == 0
+    assert looked_up(net) == [] and stored(tmp_path)["cache"][cve] == legacy
+    clock.advance(21 * 3600)
+    assert run(cfg, net, clock) == 0
+    assert looked_up(net) == [cve] and stored(tmp_path)["cache"][cve]["evidence"]["cvss"]
 
 
 class Catalogue(Listed):

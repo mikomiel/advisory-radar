@@ -8,13 +8,15 @@ turns critical, and never re-sends what you already received.
 
 ## Capabilities
 
-- Configurable source plugins: RSS/Atom/JSON Feed, FreshRSS (GReader API), changedetection.io (API poll + inbound webhook), generic inbound webhook, CSAF 2.0 provider directories (schema-checked vendor statements, first provider Red Hat), new CISA KEV rows for the products on your watchlist; vendor enrichment for Debian DSA, php.net ChangeLog, Node.js security blog, Adobe APSB bulletins
+- Configurable source plugins: RSS/Atom/JSON Feed, FreshRSS (GReader API), changedetection.io (API poll + inbound webhook), generic inbound webhook, CSAF 2.0 provider directories (schema-checked vendor statements, first provider Red Hat), new CISA KEV rows for the products on your watchlist, newly published NVD records for them (new, can be noisy); vendor enrichment for Debian DSA, php.net ChangeLog, Node.js security blog, Adobe APSB bulletins
 - Enrichment plugins: CVE.org, NVD, FIRST EPSS, CISA KEV, OSV, Debian security tracker
 - Notifier plugins: Discord webhook, Slack webhook, Matrix (client-server API or Hookshot webhook), ntfy, Pushover, Gotify, Apprise, generic webhook
   (optionally signed), SMTP, and `log` (writes each message to the application log and delivers
   nothing, for a shadow run); digests per routing group and local quiet hours for non-critical
   messages
-- Severity decision per CVE with a 14-day re-evaluation window and one escalation per level. After the
+- Severity decision per CVE with a 14-day re-evaluation window and one escalation per level. A new CVE
+  without a score is measured again [every 2 hours for 3 days](configuration.md#a-cve-without-a-score),
+  then daily. After the
   window, a CVE on record that is added to CISA KEV is still reported, once
   ([details](configuration.md#after-the-window-late-kev-additions)); the
   thresholds are configurable on `/config` globally or per source, and `/thresholds` previews
@@ -31,7 +33,9 @@ turns critical, and never re-sends what you already received.
   does not track
 - Filterable `/alerts` and `/runs` lists with their state in the URL, keyset pagination for
   the alert history, and a per-advisory page (`/advisories/<id>`) showing the stored
-  classification, delivery record and later notification events. The source filter matches the
+  classification, delivery record, later notification events, [what each provider
+  measured](configuration.md#measured-values) and, for an advisory that was not sent, its title, link
+  and the reason. The source filter matches the
   configured source id,
   never the advisory heading
 - A wall-clock budget per pass (`pass_budget`, 10 minutes by default): the sources, candidates and Adobe Commerce read a
