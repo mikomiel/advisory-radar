@@ -42,7 +42,7 @@ from . import adobe, delivery, enrichment, messages, routing
 from .config import ADOBE_SOURCE_ID, DEFAULT_THRESHOLDS, Thresholds
 from .feeds import FeedExport
 from .feeds import parse_feed as parse_greader
-from .http import MESSAGE_LIMIT, Http, inert, log_safe, parse_json
+from .http import MESSAGE_LIMIT, Http, header, inert, log_safe, parse_json
 from .messages import DEFAULT_LANGUAGE
 from .state import SourceError
 from .storage import Store, StoreUnavailable
@@ -677,6 +677,9 @@ class Intel:
         #: Anchored at construction so dry runs, interrupted passes, and back-to-back processes stay paced.
         self._last_nvd: float = self._monotonic()
         self._nvd_left = MAX_NVD_CALLS
+        #: What NVD last said in this pass about the configured key: rejected (``True``), accepted (``False``), or
+        #: nothing (``None``). After a rejection the pass makes no further NVD request.
+        self.nvd_key_rejected: bool | None = None
         #: Enrichment pages this pass may still fetch: tracker pages (``dsa_cves``), ChangeLogs (``php_cves``) and
         #: Node.js posts (``nodejs_page``).
         self.tracker_left = MAX_TRACKER_FETCHES
@@ -697,11 +700,16 @@ class Intel:
         """Whether ``seconds`` of waiting still end inside the pass budget."""
         return self._remaining is None or self._remaining() > seconds
 
-    def _get(self, url: str, extra_headers: Mapping[str, str] | None = None) -> tuple[int, object]:
+    def _get(
+        self, url: str, extra_headers: Mapping[str, str] | None = None, response_headers: dict[str, str] | None = None
+    ) -> tuple[int, object]:
+        """Status and parsed body of a JSON GET; ``response_headers``, when given, receives the answer's headers."""
         headers = {"Accept": "application/json"}
         if extra_headers:
             headers.update(extra_headers)
-        status, _, body = self._http("GET", url, headers, None)
+        status, received, body = self._http("GET", url, headers, None)
+        if response_headers is not None:
+            response_headers.update(received)
         return status, (parse_json(body) if status == 200 else None)
 
     def _fresh(self, key: str, force: bool) -> dict | None:
@@ -736,14 +744,29 @@ class Intel:
         wait = self._nvd_wait()
         if wait > 0:
             self._sleep(wait)
+        response_headers: dict[str, str] = {}
         try:
             # Without a key this sends no header at all: NVD then applies its anonymous limit, and the pace above
             # already respects it.
             status, document = (
-                self._get(NVD_URL + cve, {"apiKey": self._nvd_key}) if self._nvd_key else self._get(NVD_URL + cve)
+                self._get(NVD_URL + cve, {"apiKey": self._nvd_key}, response_headers)
+                if self._nvd_key
+                else self._get(NVD_URL + cve)
             )
         finally:
             self._last_nvd = self._monotonic()
+        if self._nvd_key:
+            # NVD refuses an unknown, expired or inactive key with an empty 404 that only this header tells apart
+            # from "no record".
+            if status == 404 and "apikey" in header(response_headers, "message").lower():
+                self.nvd_key_rejected = True
+                LOG.warning(
+                    "nvd: the configured nvd_api_key was rejected; no further NVD request in this pass, and the "
+                    "scores it would have given stay unmeasured"
+                )
+                return False, None, False
+            if status in (200, 404):
+                self.nvd_key_rejected = False
         if status == 404:
             return True, None, False
         # A 200 must carry the NVD envelope for *this* CVE: an error body, {} or another CVE's record is a
@@ -857,7 +880,12 @@ class Intel:
                 deferred.add(cve)
                 continue
             complete, cvss, ssvc, remote = self._cve_org(cve)
-            if complete and cvss is None:
+            unscored = complete and cvss is None  # CVE.org answered, so only NVD can score it
+            if unscored and self.nvd_key_rejected:
+                # Failed, not deferred: a deferred CVE keeps its place in the re-score and drain queues, and would
+                # hold back those CVE.org can score for as long as the key stays wrong.
+                complete = False
+            elif unscored:
                 # Only the remaining pacing wait since Intel construction or the prior NVD call is spent from the
                 # budget, so a lookup whose wait would end after it is deferred like one past the NVD cap.
                 if self._nvd_left > 0 and (nvd_limit is None or nvd_calls < nvd_limit) and self._fits(self._nvd_wait()):
@@ -869,7 +897,9 @@ class Intel:
                     # avoid advancing its daily clock on a CVE it never actually checked.
                     complete = False
                     deferred.add(cve)
-            interrupted = not complete and self.out_of_time()
+            # A rejected key stays a failure when the budget also ended: the next pass gets the same answer.
+            rejected = unscored and cvss is None and self.nvd_key_rejected
+            interrupted = not complete and not rejected and self.out_of_time()
             if interrupted:
                 deferred.add(cve)  # the budget, not the provider, ended this lookup
             complete = complete and epss is not None
