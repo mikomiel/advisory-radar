@@ -21,7 +21,7 @@
   "products": [
     {
       "id": "linux-kernel",
-      "aliases": ["linux kernel"],
+      "aliases": ["linux kernel", "linux - security update"],
       "domains": ["kernel.org"]
     },
     {
@@ -41,7 +41,7 @@
     },
     {
       "id": "docker-engine",
-      "aliases": ["docker engine", "docker desktop", "moby", "containerd", "runc"],
+      "aliases": ["docker engine", "docker desktop", "docker.io - security update", "moby", "containerd", "runc"],
       "domains": ["docker.com", "containerd.io"]
     },
     {
@@ -56,7 +56,7 @@
     },
     {
       "id": "apache-httpd",
-      "aliases": ["apache http server", "apache httpd"],
+      "aliases": ["apache http server", "apache httpd", "apache2"],
       "domains": ["httpd.apache.org"]
     },
     {

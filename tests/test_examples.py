@@ -11,7 +11,6 @@ operator turns it on.
 """
 
 import re
-from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -199,14 +198,11 @@ def test_preset_watchlist_installed_before_first_pass_scopes_queue(preset, expec
     assert "CVE-2026-99992" in queued_ids
 
 
-#: Debian source packages whose name is neither the product id nor one of its aliases.
-PRODUCT_PACKAGES = {
-    "apache-httpd": "apache2",
-    "composer-tool": "composer",
-    "docker-engine": "docker.io",
-    "linux-edge": "linux",
-    "linux-kernel": "linux",
-}
+def _debian_products(policy, package: str) -> tuple[str, ...]:
+    """The products of a Debian advisory about ``package``. Its title is all that Debian's feed says."""
+    item = core.Item("g", f"DSA-9999-1 {package} - security update", "https://lists.debian.org/x", "", None, ())
+    assert core.filter_reason(item, policy) == ""
+    return core.matched_products(item, policy)
 
 
 @pytest.mark.parametrize("preset", PRESETS)
@@ -220,18 +216,38 @@ def test_every_preset_product_has_a_source_or_package_rule_or_is_noted(preset):
     hosts = [urlsplit(source["url"]).hostname for source in cfg.sources]
 
     for product in policy.products:
-        names = (product.id, *product.aliases, PRODUCT_PACKAGES.get(product.id, ""))
-        packaged = any(fnmatchcase(name, pattern) for name in names for pattern in policy.debian_source_packages)
+        versioned = {"php8.*": "php8.4", "postgresql*": "postgresql-17"}
+        packages = [versioned.get(pattern, pattern) for pattern in policy.debian_source_packages]
+        packaged = any(product.id in _debian_products(policy, package) for package in packages)
         sourced = any(host == domain or host.endswith("." + domain) for host in hosts for domain in product.domains)
         built_in = cfg.adobe_commerce and product.id in ("magento", "adobe-commerce")
         assert packaged or sourced or built_in or product.id in noted, f"{preset}: nothing can match {product.id}"
 
 
 @pytest.mark.parametrize("preset", PRESETS)
-def test_preset_watches_apache2(preset):
+def test_a_debian_advisory_is_recorded_under_the_product_of_its_package(preset):
+    """Routes match on the recorded product, so a package that passes the scope must also name its product."""
     policy = load_policy(EXAMPLES / preset / "watchlist.json")
-    item = core.Item("g", "DSA-9999-1 apache2 - security update", "https://lists.debian.org/x", "", None, ())
-    assert core.filter_reason(item, policy) == ""
+    expected = {
+        "devops-stack": {
+            "apache2": "apache-httpd",
+            "containerd": "docker-engine",
+            "docker.io": "docker-engine",
+            "linux": "linux-kernel",
+            "postgresql-17": "postgresql",
+            "valkey": "redis",
+        },
+        "magento-agency": {
+            "apache2": "apache-httpd",
+            "composer": "composer-tool",
+            "linux": "linux-edge",
+            "mysql-8.0": "mariadb",
+            "php8.4": "php-core",
+            "rabbitmq-server": "rabbitmq",
+        },
+    }[preset]
+    missing = {package for package, product in expected.items() if product not in _debian_products(policy, package)}
+    assert not missing
 
 
 @pytest.mark.parametrize(
@@ -273,6 +289,7 @@ def test_preset_feed_items_match_their_product(preset, source_id, feed_title, ti
         ("devops-stack", "Red Hat Enterprise Linux security update", ()),
         ("devops-stack", "Linux kernel privilege escalation", ("linux-kernel",)),
         ("devops-stack", "Flaw in a docker image of another tool", ()),
+        ("devops-stack", "Flaw in the image docker.io/library/tool", ()),
         ("devops-stack", "Docker Desktop escape", ("docker-engine",)),
         ("devops-stack", "runc container breakout", ("docker-engine",)),
         ("magento-agency", "Flaw in a PHP library and the email composer of a CMS", ()),
