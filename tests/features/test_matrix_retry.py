@@ -2,28 +2,36 @@
 
 import pytest
 
-from advisory_radar import core
+from advisory_radar import core, pipeline
+from advisory_radar.config import load_config
 from advisory_radar.notifiers import MatrixNotifier
 
 NOW = 1_792_600_000
 
 
 @pytest.mark.parametrize("clocks", [({}, {}), ({"queued_at": NOW - 60}, {})], ids=["none", "one"])
-@pytest.mark.parametrize("digest", [True, False])
-def test_a_retry_of_entries_without_a_queue_time_has_the_same_transaction_id(digest, clocks):
-    """An entry of an old release has no ``queued_at``, and before its first try no other time."""
+@pytest.mark.parametrize("digest", ["true", "false"])
+def test_a_retry_of_entries_without_a_queue_time_has_the_same_transaction_id(tmp_path, digest, clocks):
+    """An entry of an old release has no ``queued_at``. The retry starts from the state on disk at the first request."""
+    config = tmp_path / "config.yml"
+    config.write_text(f"state_path: {tmp_path}/state.json\ndigest: {digest}\nsources: []\n", encoding="utf-8")
+    cfg = load_config(config, {})
     state = core.new_state()
     state["pending"] = [
         {"kind": "new", "title": f"T{n}", "body": "b", "tag": "warning", "ids": [f"CVE-2099-100{n}"], **clock}
         for n, clock in enumerate(clocks)
     ]
-    urls: list[str] = []
+    cfg.store().save(state)
+    sent: list[tuple[str, str]] = []
 
     def lost(method, url, headers=None, body=None):
-        urls.append(url)
+        if "/rooms/" not in url:
+            return 404, {}, b""
+        sent.append((url, cfg.state_path.read_text(encoding="utf-8")))
         raise OSError("no answer")
 
     notifier = MatrixNotifier("m", "https://matrix.example.com", "token", "!abc:example.org")
     for now in (NOW, NOW + 60):
-        assert core.deliver(state, [notifier], lost, now, digest=digest) is False
-    assert len(urls) == 2 and urls[0] == urls[1]
+        assert pipeline.run_pass(cfg, [], [notifier], http=lost, clock=lambda now=now: now, sleep=lambda s: None) == 1
+        cfg.state_path.write_text(sent[0][1], encoding="utf-8")  # the process ended before the answer was recorded
+    assert len(sent) == 2 and sent[0][0] == sent[1][0]
