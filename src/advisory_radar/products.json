@@ -112,14 +112,14 @@
        {"url": "https://sansec.io/atom.xml", "type": "rss", "security_only": true, "max_age_days": 90}
      ]},
     {"id": "php-core", "name": "PHP", "audiences": ["magento", "ecommerce", "devops"],
-     "aliases": ["php-fpm", "php 8"], "domains": ["php.net"],
+     "aliases": ["php-fpm", "php 8", "php8"], "domains": ["php.net"],
      "debian_packages": ["php8.*"],
      "feeds": [
        {"url": "https://www.php.net/releases/feed.php", "type": "rss", "security_only": true, "max_age_days": 90},
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
      ]},
     {"id": "composer-tool", "name": "Composer", "audiences": ["magento"],
-     "aliases": ["composer/composer", "getcomposer"], "domains": ["getcomposer.org"],
+     "aliases": ["composer/composer", "getcomposer", "composer - security update"], "domains": ["getcomposer.org"],
      "debian_packages": ["composer"],
      "feeds": [
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
@@ -151,7 +151,7 @@
      ]},
     {"id": "mariadb", "name": "MariaDB / MySQL", "audiences": ["magento", "devops", "ecommerce"],
      "aliases": ["mysql"], "domains": ["mariadb.org", "mysql.com"],
-     "debian_packages": ["mariadb*"],
+     "debian_packages": ["mariadb*", "mysql-*"],
      "feeds": [
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
      ]},
@@ -162,7 +162,8 @@
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
      ]},
     {"id": "docker-engine", "name": "Docker", "audiences": ["devops", "selfhosting"],
-     "aliases": ["docker engine", "docker desktop", "moby", "containerd", "runc"], "domains": ["docker.com", "containerd.io"],
+     "aliases": ["docker engine", "docker desktop", "docker.io - security update", "moby", "containerd", "runc"],
+     "domains": ["docker.com", "containerd.io"],
      "debian_packages": ["containerd", "docker.io", "runc"],
      "feeds": [
        {"url": "https://docs.docker.com/security/security-announcements/index.xml", "type": "rss", "security_only": true, "max_age_days": null},
@@ -231,7 +232,7 @@
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
      ]},
     {"id": "linux-kernel", "name": "Linux kernel", "audiences": ["devops", "selfhosting", "magento"],
-     "aliases": ["linux kernel"], "domains": ["kernel.org"],
+     "aliases": ["linux kernel", "linux - security update"], "domains": ["kernel.org"],
      "debian_packages": ["linux"],
      "feeds": [
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}

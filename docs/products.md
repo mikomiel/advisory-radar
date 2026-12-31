@@ -49,10 +49,9 @@ Without a watchlist, or with an empty one, every advisory that arrives is judged
 product you save changes that**: from then on, an advisory that matches no product in your list is
 dropped, also from the sources you already had. Tick everything you want to hear about.
 
-When no list is saved yet, the packaged default accepts every Debian package (`*`). Your first save
-replaces that with the packages of the products you ticked, or keeps `*` if they have none. A `*` that
-is still there when you add your first Debian source gives way to the packages of your products then,
-and the page says so. If you run a product that is not in this catalogue, add its Debian packages on
+When no list is saved yet, the packaged default accepts every Debian package (`*`). The save that adds
+your first Debian source replaces `*` with the packages of your products, and the page says so. A
+product that has no Debian package adds no Debian source, so `*` stays until then. If you run a product that is not in this catalogue, add its Debian packages on
 `/watchlist`. When a Debian source is already configured, `*` stays, and the picker shows that it is
 there. All other rows, packages and exclusions of a saved list stay, and the picker only adds to it.
 
@@ -76,5 +75,5 @@ for up to a week before the project notices, and a correction reaches you only w
 Your own instance shows the health of the sources you configured on `/sources`.
 
 The catalogue is `src/advisory_radar/products.json`. To propose a product, give its feed address
-and say whether the feed is only about security. `python scripts/check_product_feeds.py` checks
-every feed from your machine and changes nothing.
+and say whether the feed is only about security. `uv run --frozen --no-dev python scripts/check_product_feeds.py`
+checks every feed from your machine and changes nothing.

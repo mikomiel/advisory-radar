@@ -155,16 +155,16 @@ def extend_scope(
 ) -> dict:
     """``document`` with a row for each chosen product it lacks, and the Debian packages those products need.
 
-    Nothing already there is changed, except a ``*`` package pattern that never had an effect: it would keep every
-    Debian advisory. That is the packaged default (``None`` means that no list is saved), and a list whose first Debian
-    source comes with this save (``first_debian_source``). It gives way to the packages of the chosen products and of
-    the ``listed`` ones, the catalogue products already in the list. With none of those it stays, because the document
-    needs a pattern.
+    ``None`` means that no list is saved, so the packaged default is the start. Nothing already there is changed,
+    except a ``*`` package pattern that never had an effect, because the first Debian source comes with this save
+    (``first_debian_source``): from then on it would keep every Debian advisory. It gives way to the packages of the
+    chosen products and of the ``listed`` ones, the catalogue products already in the list. With none of those it
+    stays, because the document needs a pattern.
     """
     chosen = tuple(chosen)
     base = watchlist.read_watchlist(watchlist.DEFAULT_DOCUMENT) if document is None else document
     present = {row["id"] for row in base["products"]}
-    unused = document is None or (first_debian_source and "*" in base["debian_source_packages"])
+    unused = first_debian_source and "*" in base["debian_source_packages"]
     needing = (*listed, *chosen) if unused else chosen
     wanted = list(dict.fromkeys(package for product in needing for package in product.debian_packages))
     packages = [name for name in base["debian_source_packages"] if not (unused and wanted and name == "*")]

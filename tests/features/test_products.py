@@ -57,6 +57,18 @@ def test_every_audience_selection_is_a_valid_watchlist_under_the_size_cap(audien
     assert len(serialize_json(document).encode()) <= watchlist.MAX_WATCHLIST_BYTES
 
 
+def test_a_debian_advisory_names_the_product_of_its_package():
+    """Routes and exclusions use the recorded product, and a Debian title holds little more than the package name."""
+    examples = {"php8.*": "php8.4", "mariadb*": "mariadb-10.11", "mysql-*": "mysql-8.0", "postgresql*": "postgresql-17"}
+    policy = watchlist.parse_policy(products.extend_scope(None, CATALOGUE.products, first_debian_source=True))
+    for row in CATALOGUE.products:
+        for pattern in row.debian_packages:
+            title = f"DSA-9999-1 {examples.get(pattern, pattern)} -- security update"
+            item = core.Item("1", title, "https://lists.debian.org/x", "", None, ())
+            assert core.filter_reason(item, policy) == "", title
+            assert core.matched_products(item, policy) == (row.id,), title
+
+
 def test_the_debian_feed_belongs_to_exactly_the_products_with_debian_packages():
     for row in CATALOGUE.products:
         assert bool(row.debian_packages) == (DSA in {feed.url for feed in row.feeds}), row.id
@@ -298,6 +310,26 @@ def test_a_list_over_the_size_cap_is_refused_and_keeps_the_ticks(panel, tmp_path
     assert "step 1 of 2" in refused.text and str(watchlist.MAX_WATCHLIST_BYTES) in refused.text
     assert "value='nginx' checked" in refused.text
     assert read_scope(tmp_path) == before and not added_urls(tmp_path)
+
+
+def test_a_page_older_than_an_identical_save_writes_nothing(panel, tmp_path):
+    """A save of the same settings moves the revision only, and the watchlist is written before the overlay."""
+    assert pick(panel, product="n8n", feed=[]).status_code == 303
+    before = scope_path(tmp_path).read_bytes()
+    state = envelope(panel)
+    path = tmp_path / "data" / "settings.json"
+    core_settings = json.loads(path.read_text())["settings"] if path.exists() else {}
+    web_module.save_settings(path, core_settings, now=1)
+    assert pick(panel, state, product="openssl").status_code == 409
+    assert scope_path(tmp_path).read_bytes() == before
+
+
+def test_a_first_list_keeps_every_package_of_a_debian_source_that_is_already_there(panel, tmp_path):
+    assert pick(panel, product="openssl").status_code == 303
+    scope_path(tmp_path).unlink()
+    assert "Every Debian package stays accepted" in panel.get("/watchlist/products").text
+    assert pick(panel, product="nginx").status_code == 303
+    assert read_scope(tmp_path)["debian_source_packages"] == ["*"]
 
 
 def test_a_stale_page_writes_nothing(panel, tmp_path):

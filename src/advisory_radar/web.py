@@ -6343,10 +6343,12 @@ def create_app(
                 "scope</b>: an advisory that matches no listed product is then dropped, also from the sources you "
                 "already have."
                 + (
-                    " Debian advisories are kept only for the packages of the products you tick, if those products "
-                    "have any."
-                    if document is None
-                    else ""
+                    ""
+                    if document is not None
+                    else " Every Debian package stays accepted, because you already have a Debian source."
+                    if reads_debian(configured)
+                    else " Debian advisories are kept only for the packages of the products you tick, if those "
+                    "products have any."
                 ),
                 "warning",
             )
@@ -6448,9 +6450,10 @@ def create_app(
             )
 
         try:
-            if submitted_revision(form) is None:
-                raise ValueError("no revision")
+            revision = submitted_revision(form)
         except ValueError:
+            revision = None
+        if revision is None:
             return refuse("this form carries no overlay revision that can be checked; reload the page.")
         try:
             catalogue = products.load_catalogue()
@@ -6471,15 +6474,18 @@ def create_app(
         problems = {url: added_source_error({"type": "rss", "url": url}) for url in wanted}
 
         with SETTINGS_LOCK:
-            overlay, _ = saved_overlay()
+            overlay, saved_revision = saved_overlay()
             base, _ = form_document(overlay)
             try:
                 target, document = saved_scope()
             except SourceError as exc:
                 return refuse(esc(exc))
             expected = first(form, "scope")
-            if first(form, "fingerprint") != form_fingerprint(base) or expected != (
-                watchlist.digest(document) if document else ""
+            # All three before the first write: the watchlist is written before the overlay checks its own revision.
+            if (
+                revision != saved_revision
+                or first(form, "fingerprint") != form_fingerprint(base)
+                or expected != (watchlist.digest(document) if document else "")
             ):
                 return changed()
             present = {row["id"] for row in document["products"]} if document else set()

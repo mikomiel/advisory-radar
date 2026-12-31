@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Check every feed of the product catalogue with the reader the product uses, and report in one GitHub issue.
 
-    python scripts/check_product_feeds.py                 # print the report
-    python scripts/check_product_feeds.py --update-issue  # also write it to the issue (GITHUB_TOKEN, GITHUB_REPOSITORY)
+    uv run --frozen --no-dev python scripts/check_product_feeds.py  # print the report
+
+``--update-issue`` also writes it to the issue (``GITHUB_TOKEN``, ``GITHUB_REPOSITORY``).
 
 ``.github/workflows/product-feeds.yml`` runs it every week. It is not a pull-request gate: a publisher can break a
 feed at any time, and that must not block an unrelated change. A broken feed is therefore a line in the issue and
