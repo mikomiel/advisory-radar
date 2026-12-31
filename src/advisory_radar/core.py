@@ -40,7 +40,7 @@ from collections.abc import Callable, Collection, Container, Iterable, Iterator,
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import adobe, delivery, enrichment, messages, routing
+from . import adobe, delivery, enrichment, messages, routing, stated
 from .config import ADOBE_SOURCE_ID, Thresholds
 from .feeds import FeedExport
 from .feeds import parse_feed as parse_greader
@@ -501,6 +501,8 @@ class CveFacts:
     evidence: dict | None = None
     #: The CVSS rows of the OSV advisories on record that alias the CVE: one more provider beside ``evidence``.
     advisory_rows: tuple = ()
+    #: The words of the CVE record or the vendor's item that this CVE is exploited, when they count for the level.
+    stated: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -833,6 +835,13 @@ def cve_org_evidence(document: Mapping) -> dict:
     return {**evidence, "fixed": fixed} if fixed else evidence
 
 
+def _description(document: Mapping) -> str:
+    """The English description that the CNA wrote in a CVE.org record."""
+    rows = [row for _, cna in _containers(document)[:1] for row in _dicts(cna.get("descriptions"))]
+    english = (row.get("value") for row in rows if str(row.get("lang")).lower().startswith("en"))
+    return next((text for text in english if isinstance(text, str)), "")
+
+
 def nvd_evidence(document: Mapping) -> tuple[list[list], list[str]]:
     """(the CVSS rows, the CWE ids) of an NVD response. A score NVD only passes on is marked ``NVD (secondary)``."""
     records = _dicts(document.get("vulnerabilities"))
@@ -1055,7 +1064,9 @@ class Intel:
             # A missing or different identity is not evidence about the requested CVE (an error body has none).
             return False, None, None, False
         cvss, ssvc, remote, malformed = cve_org_facts(document)
-        self._evidence.setdefault(cve, {}).update(cve_org_evidence(document))
+        words = stated.in_record(_description(document), cve.upper())
+        # The key says, if only with None, that this release read the text (``_news_statement``).
+        self._evidence.setdefault(cve, {}).update(cve_org_evidence(document) | {"stated": words})
         # An unreadable supported metric means the severity was not measured in full: fail closed.
         return (not malformed, cvss, ssvc, remote)
 
@@ -1510,19 +1521,45 @@ class Intel:
 
 
 #: Every reason ``critical_reason`` gives. An item with several critical CVEs shows the one whose reason comes first.
-CRITICAL_REASONS = ("kev", "ssvc", "takeover", "remote", "login", "epss")
+CRITICAL_REASONS = ("kev", "ssvc", "stated", "takeover", "remote", "login", "epss")
+
+
+def _statement(value: object) -> dict | None:
+    """A stored statement of exploitation; None for a damaged one. The state is JSON a person can edit."""
+    usable = isinstance(value, dict) and isinstance(value.get("text"), str)
+    return value if usable and value.get("source") in ("vendor", "record") else None
+
+
+def _record_statement(facts: CveFacts) -> dict | None:
+    words = facts.evidence.get("stated") if isinstance(facts.evidence, dict) else None
+    return _statement({"text": words, "source": "record"})
+
+
+def _item_statements(item: Item, source_id: str, about: Sequence[str]) -> dict[str, dict]:
+    """What the text of an item, which names the flaws ``about``, states as exploited, by CVE.
+
+    A row of KEV or NVD is no vendor's text, and a changedetection.io page change can carry the lines that were
+    removed. Its guid says so, after the source id that ``pipeline`` puts first.
+    """
+    page_change = item.guid.removeprefix(f"{source_id}:").startswith(("wh:cd:", "cd:"))
+    if item.title_only or page_change or _host(item.source_url) == "nvd.nist.gov":
+        return {}
+    found = stated.in_item(item.title, item.summary, about)
+    return {cve: {"text": text, "source": "vendor"} for cve, text in found.items()}
 
 
 def critical_reason(facts: CveFacts, kev: bool, *, thresholds: Thresholds) -> str | None:
     """One of ``CRITICAL_REASONS`` (first match wins), else None.
 
     ``takeover`` and ``login`` belong to the ``takeover`` rule, ``remote`` to the ``cvss`` rule. ``remote`` also judges
-    facts that an earlier release stored without vectors.
+    facts that an earlier release stored without vectors. ``facts.stated`` is set under the ``takeover`` rule only.
     """
     if kev:
         return "kev"
     if facts.ssvc == "active":
         return "ssvc"
+    if facts.stated:
+        return "stated"
     vectors = _vectors(facts) if thresholds.level_rule == "takeover" else None
     if vectors is not None:
 
@@ -2240,6 +2277,8 @@ def render(
         exploited = "kev"
     elif decider.facts.ssvc == "active":
         exploited = "ssvc"
+    elif decider.facts.stated:
+        exploited = decider.facts.stated["source"]
     else:  # KEV lists CVE ids only, so it says nothing about an advisory without one.
         exploited = "none" if kev_known and decider.identifier.startswith("CVE-") else "unknown"
     facts = [messages.text(language, f"exploitation.{exploited}")]
@@ -2372,6 +2411,8 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
             if key != "queued_at" or entry.get("queued_late") or "kev_cves" not in entry:
                 snapshot["queued_late"] = True
             break
+    if "stated" in entry:
+        snapshot["stated"] = entry["stated"]
     told = _kev_cves(entry)
     if told is not None:
         snapshot["kev_cves"] = told
@@ -2414,6 +2455,21 @@ def _record_event(state: dict, entry: dict, now: int, outcome: str, delivered_to
 #: them. They are one fact and move together: rules that do not belong to the judgement beside them make the next
 #: re-evaluation read a settings change where there was none, and re-baseline the entry in silence.
 _JUDGEMENT_KEYS = frozenset({"judged", "thresholds", "source_id"})
+
+
+def _news_statement(entry: dict, facts: CveFacts, thresholds: Thresholds) -> CveFacts:
+    """``facts`` with what the CVE record states, when that is news about a watched CVE.
+
+    ``stated`` of the entry is whether the record said it already. Without the key, after an upgrade or a new rule,
+    what the record says now is only noted, so neither sends a backlog.
+    """
+    if thresholds.level_rule != "takeover":
+        entry.pop("stated", None)
+    elif isinstance(entry.get("stated"), bool):
+        return facts if entry["stated"] else replace(facts, stated=_record_statement(facts))
+    elif isinstance(facts.evidence, dict) and "stated" in facts.evidence:  # Else nothing read the text yet.
+        entry["stated"] = _record_statement(facts) is not None
+    return facts
 
 
 def _watch_after_new_message(existing: object, incoming: dict) -> dict:
@@ -2503,6 +2559,8 @@ def _delivered(
                 record["source_id"] = source_id
             if "scores" in entry:  # A message queued before the key existed has no score on record: legacy.
                 record["cvss"] = entry["scores"].get(cve)
+            if "stated" in entry:
+                record["stated"] = False
             # A delivery only ever raises the watch, as an escalation does: a message that names a CVE the entry
             # already holds higher must not lower it, and must not move its clock either.
             state["watch"][cve] = _watch_after_new_message(state["watch"].get(cve), record)
@@ -2806,6 +2864,8 @@ def _suppressed(
             # it later: without this, a re-evaluation would fall back to the global block and re-baseline a
             # CVE whose source never changed its rules.
             watch["source_id"] = source_id
+        if thresholds.level_rule == "takeover":
+            watch["stated"] = False  # See ``_news_statement``.
         state["watch"][cve] = watch
 
 
@@ -3345,6 +3405,11 @@ def classify_new(
             # A KEV CVE decides the item whatever the other lookups came to, so it is sent now. The CVEs the budget
             # kept from a lookup were not measured: they are watched as capped, and ``enrichment`` owes each one.
             facts = {cve: replace(fact, skipped=True) if cve in cut else fact for cve, fact in facts.items()}
+        if thresholds.level_rule == "takeover":
+            # A GitHub advisory that no lookup ties to a CVE can be another flaw.
+            other = [ghsa for ghsa in ghsas if not aliases.get(ghsa)]
+            said = _item_statements(item, source_id, [*cves, *other])
+            facts = {cve: replace(fact, stated=_record_statement(fact) or said.get(cve)) for cve, fact in facts.items()}
         # A source page that stayed unreadable past ENRICH_RETRY_SECONDS: the item was never measured, so it may be
         # a warning but never suppressed (as after a failed OSV lookup), and its message says why it is unknown.
         # An OSV score is evidence about the CVEs that advisory aliases, not about every CVE in the item: a LOW
@@ -3470,6 +3535,8 @@ def classify_new(
                 # The heading then starts with the product names the item was matched on: see ``_left_scope``.
                 **({"by_name": True} if item.names else {}),
             }
+            if thresholds.level_rule == "takeover":
+                queued["stated"] = [{**fact.stated, "cve": cve} for cve, fact in facts.items() if fact.stated]
             pending.append(queued)
             # Counted by the same rule as the entries already there: a warning queued inside the window is
             # held and leaves the room free, while a critical queued now consumes it.
@@ -3633,7 +3700,7 @@ def reevaluate(
     change is the same kind of rule change, so an entry judged under other numbers is re-baselined once
     (``entry["thresholds"]``) instead of being escalated: otherwise lowering the floor would send the whole
     watch list out at once. Observed exploitation is the exception -- a KEV hit or CISA's active flag that a
-    reader was never told about is a miss, whatever the thresholds say.
+    reader was never told about is a miss, whatever the thresholds say. So is ``_news_statement``.
 
     ``language`` is the language the escalation messages are written in (``messages``); the text of the first
     message that an escalation quotes is shown as it was queued.
@@ -3699,6 +3766,7 @@ def reevaluate(
         current = facts[cve]
         entry = watch[cve]
         entry_thresholds = _entry_thresholds(entry, thresholds, source_thresholds)
+        current = _news_statement(entry, current, entry_thresholds)
         # Membership is positive evidence on its own; kev_known only gates the *absence*-based suppression.
         deciding = critical_reason(current, cve in kev, thresholds=entry_thresholds)
         if cve in deferred and not deciding:
@@ -3734,7 +3802,7 @@ def reevaluate(
         entry["thresholds"] = entry_thresholds.snapshot()
         if judged_by.level_rule != entry_thresholds.level_rule:
             entry["rule_changed"] = True  # For the dashboard's notice; it leaves with the entry.
-        evidence = reason in ("kev", "ssvc") and _rank(level) > told
+        evidence = reason in ("kev", "ssvc", "stated") and _rank(level) > told
         rule_changed = judged_by.snapshot()[3:] != entry["thresholds"][3:]  # The rule or its login setting.
         if rule_changed and _former_rule_alerts(
             entry, current, cve in kev, judged_by, first_score=level == "critical" and cve in unscored_before
@@ -3849,7 +3917,7 @@ def _queue_escalation(
     """
     cves = list(unmeasured or [cve])
     if facts.cvss is None and not facts.complete and not unmeasured:
-        facts = _measured_before(state, cve, facts)
+        facts = replace(_measured_before(state, cve, facts), stated=facts.stated)
     heading, body = render(
         level,
         Decider(cve, facts, reason, _label_score(state, cve) if facts.cvss is None and not unmeasured else None),
@@ -3892,6 +3960,7 @@ def _queue_escalation(
             "source": title,
             "link": link,
             "thresholds": thresholds.snapshot(),
+            **({"stated": [{**facts.stated, "cve": cve}]} if facts.stated else {}),
         }
     )
 

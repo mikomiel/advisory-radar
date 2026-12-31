@@ -14,8 +14,8 @@ deduplicated alert per new advisory to the channels you choose.
   Debian DSA, php.net, Node.js and Adobe bulletins.
 - Enriches each advisory with CVE.org, NVD, EPSS, CISA KEV, OSV and the Debian
   tracker, re-evaluates it inside the window and escalates once per level.
-- Judges a level per CVE: critical for a remote takeover risk or known exploitation,
-  suppressed for denial of service only or a low impact, and a warning for the rest
+- Judges a level per CVE: critical for a remote takeover risk or known exploitation (CISA, the vendor or the
+  CVE record says so), suppressed for denial of service only or a low impact, and a warning for the rest
   ([level rule](docs/configuration.md#level-rule), with thresholds globally or per source);
   an unmeasured severity is never suppressed.
 - Sends critical advisories and keeps warnings in the panel until they become critical;

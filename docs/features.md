@@ -16,8 +16,9 @@ turns critical, and never re-sends what you already received.
   messages
 - [Short messages](configuration.md#what-a-message-says) of at most five lines: the product, what the vulnerability
   allows, whether it is exploited, the versions and the link. The full evidence is on the advisory page
-- A [level rule](configuration.md#level-rule) that keeps critical for a remote takeover risk or known exploitation, and
-  records what can only stop a service, or has a low impact, without a message; `level_rule: cvss` decides by the score
+- A [level rule](configuration.md#level-rule) that keeps critical for a remote takeover risk or known exploitation, also when
+  only [the vendor or the CVE record states it](configuration.md#what-a-text-states), and records what
+  can only stop a service, or has a low impact, without a message; `level_rule: cvss` decides by the score
 - [Warnings](configuration.md#warnings) stay in the panel, with their reason, and send one message when they become
   critical; `warnings: immediately` sends each of them. A warning that nothing can measure again is always sent
 - A change of `warnings` or of the level rule applies to the next pass and sends nothing by itself
