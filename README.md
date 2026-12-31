@@ -10,7 +10,8 @@ deduplicated alert per new advisory to the channels you choose.
 ## What it does
 
 - Watches RSS/Atom/JSON Feed, FreshRSS, changedetection.io, CSAF 2.0 vendor directories, new
-  CISA KEV rows for your products and inbound webhooks, with vendor parsing for Debian DSA, php.net, Node.js and Adobe bulletins.
+  CISA KEV rows and new NVD records for your products, and inbound webhooks, with vendor parsing for
+  Debian DSA, php.net, Node.js and Adobe bulletins.
 - Enriches each advisory with CVE.org, NVD, EPSS, CISA KEV, OSV and the Debian
   tracker, re-evaluates it inside the window and escalates once per level.
 - Judges a level per CVE — critical, warning or suppressed — from global and
