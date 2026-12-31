@@ -5654,7 +5654,11 @@ def create_app(
                         updated.pop(key, None)
                     elif value:
                         set_credential(updated, key, value)
-                    elif no_typing and key in notifier_row_references(spec) and entry.get(key) != STORED_SECRET_MARKER:
+                    elif (
+                        (no_typing or "$" in identifier)  # a composed id takes references only, wherever it is saved
+                        and key in notifier_row_references(spec)
+                        and entry.get(key) != STORED_SECRET_MARKER
+                    ):
                         updated.pop(key, None)  # the reference field shows what is set, so an empty one clears it
                 marked = stored_secret_keys(updated)
                 if (

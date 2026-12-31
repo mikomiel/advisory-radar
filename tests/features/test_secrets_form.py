@@ -505,6 +505,19 @@ def test_a_composed_id_takes_references_only(tmp_path):
     assert "tenant-${TENANT}" in text and "field:tenant-${TENANT}:token" not in text, "a field that would be refused"
 
 
+def test_the_reference_of_a_composed_id_can_be_cleared_over_https(tmp_path):
+    env = {"TENANT": "north"}
+    page = browser(tmp_path, body=YAML.replace("overlay_references: [", "overlay_references: [TENANT, "), env=env)
+    name = "tenant-${TENANT}"
+    assert save(page, **{"new:id": name, "new:type": "webhook", "new:reference": "${ELSEWHERE}"}).status_code == 303
+    row = {f"enabled:{name}": "1", f"field:{name}:secret": "${TOKEN}"}
+    assert save(page, **row).status_code == 303
+    assert page.overlay()["notifiers"][0]["secret"] == "${TOKEN}"
+    assert save(page, **{**row, f"field:{name}:secret": ""}).status_code == 303
+    entry = page.overlay()["notifiers"][0]
+    assert "secret" not in entry and entry["url"] == "${ELSEWHERE}"
+
+
 def test_no_name_is_looked_up_while_the_settings_are_locked(tmp_path):
     held = []
 
