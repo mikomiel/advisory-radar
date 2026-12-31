@@ -656,8 +656,11 @@ def _shown_location(location: str) -> str:
 
     A path or query can hold a credential in a percent-encoded spelling that log redaction does not recognise.
     """
+    location = location.strip()
+    if not location.isprintable() or " " in location:
+        return "<invalid URL>"  # ``urlsplit`` drops a tab or a line break and joins what stood around it
     try:
-        parts = urllib.parse.urlsplit(location.strip())
+        parts = urllib.parse.urlsplit(location)
     except ValueError:
         return "<invalid URL>"
     host = parts.netloc.rpartition("@")[2]
