@@ -320,7 +320,8 @@ not be measured completely. The login setting is the one in force, not an input 
 With ids that name no CVE, for example only a GHSA id, the result is for an advisory that names no CVE, and the page says
 so. KEV, SSVC and EPSS are then not used, and the score counts only as that of a GHSA. If the OSV record or the advisory
 names a CVE, a pass judges that CVE instead: add its id and numbers to preview it. With no id at all, the numbers are
-judged as those of one CVE.
+judged as those of one CVE. With several CVE or GHSA ids, a pass rates each by its own numbers and the highest level
+decides, so a result below critical holds only if no other id is rated higher, and the page says so.
 A route that matches on identifiers needs them: without one the page says the destination
 cannot be predicted rather than guessing. A numeric or `kev` predicate needs the advisory's
 CVE id for the same reason: the classifier records a score per CVE it judged, so an

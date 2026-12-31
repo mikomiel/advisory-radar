@@ -7456,11 +7456,11 @@ def create_app(
                             "first message told (its level and its score), which a preview does not read. If it is "
                             "sent, this is where it goes.</p>"
                         )
-            condition = ""
+            condition, conditions = "", []
             if no_cve:
                 # A pass reads the CVEs that the OSV record or the advisory page names and judges those. The page asks
                 # no provider, so the answer for the typed ids holds only when there is none.
-                label += ", if it names no CVE"
+                conditions.append("it names no CVE")
                 condition = _notice(
                     "The ids above name no CVE, and this page looks nothing up. The result and its route are right "
                     "only if the OSV record and the advisory name no CVE either. If they name one, a pass judges that "
@@ -7469,6 +7469,17 @@ def create_app(
                     "GHSA record gives a score.",
                     "warning",
                 )
+            if not escalation and level != "critical" and len({*escalated, *named}) > 1:
+                # ``core.judge`` rates each CVE and each GHSA without one by its own numbers. The highest level wins.
+                conditions.append("no other id is rated higher")
+                condition += _notice(
+                    "A pass rates each CVE and GHSA above by its own numbers, and the highest level decides. This page "
+                    "knows one set of numbers, so the result and its route are right only if they are those of the id "
+                    "with the highest level. Preview the ids one by one to compare them.",
+                    "warning",
+                )
+            if conditions:
+                label += ", if " + " and ".join(conditions)
             result = (
                 "<h2>Result</h2>" + condition + f"<p>{_badge(label, tone)} {esc(why)}</p>"
                 f"<p class='muted small'>Measured: <code>{esc(line)}</code></p>" + destination

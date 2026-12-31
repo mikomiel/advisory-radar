@@ -400,7 +400,8 @@ def test_the_preview_of_an_advisory_without_a_cve_answers_as_a_real_pass_does(tm
         assert [entry["tag"] for entry in state["pending"]] == ([tag] if tag else [])
         query = {"preview": "1", "ids": ids, "cvss": score} | ({"lookup_failed": "1"} if other in ids else {})
         result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
-        assert f">{(tag or 'warning').capitalize()}, if it names no CVE<" in result
+        condition = "it names no CVE" + (" and no other id is rated higher" if other in ids else "")
+        assert f">{(tag or 'warning').capitalize()}, if {condition}<" in result
         assert ("no message is sent" in result) is (tag is None) and "CVEs unscored" not in result
 
 
@@ -477,8 +478,46 @@ def test_the_preview_of_a_ghsa_says_that_the_cve_in_its_record_decides(tmp_path,
     # With the id and the numbers of that CVE the page answers as the pass did, without the condition.
     query |= {"ids": f"{CVE} {ghsa}"} if failed else {"ids": f"{CVE} {ghsa}", "cvss": "7.8", "vector": LOCAL}
     result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
-    assert ">Warning<" in result and "recorded in the panel and no message is sent" in result
+    assert ">Warning, if no other id is rated higher<" in result
+    assert "recorded in the panel and no message is sent" in result
     assert "names no CVE" not in result
+
+
+@pytest.mark.parametrize("rule", ["takeover", "cvss"])
+@pytest.mark.parametrize("first", ["GHSA-aaaa-bbbb-cccc", CVE])
+def test_the_preview_of_several_ids_says_that_the_highest_level_decides(tmp_path, first, rule):
+    other = "GHSA-dddd-eeee-ffff"
+    base = network(cna=[(3.9, DOS)], ghsa={"database_specific": {"severity": "LOW"}})
+
+    def http(method, url, headers, body):
+        if other in url:
+            return 200, {}, json.dumps({"id": other, "database_specific": {"severity": "CRITICAL"}}).encode()
+        return base(method, url, headers, body)
+
+    numbers = TAKEOVER if rule == "takeover" else DEFAULT_THRESHOLDS
+    browser = client(tmp_path, f"level_rule: {rule}\n")
+
+    def sent(*ids):
+        state = core.new_state()
+        intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
+        item = core.Item("g1", "Note", "https://vendor.example.com/a", " ".join(ids), NOW, ids)
+        core.classify_new(
+            state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=numbers, panel=True
+        )
+        return [entry["tag"] for entry in state["pending"]]
+
+    def shown(score, *ids):
+        query = {"preview": "1", "ids": " ".join(ids), "cvss": score} | ({"vector": DOS} if score == "3.9" else {})
+        return browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
+
+    assert sent(first) == [] and "no other id" not in shown("3.9", first)
+    assert sent(first, other) == ["critical"]
+    result = shown("3.9", first, other)
+    assert "no other id is rated higher<" in result and "the highest level decides" in result
+    # A critical result needs no such condition: nothing is rated higher.
+    if first != CVE:
+        result = shown("9.0", first, other)
+        assert ">Critical, if it names no CVE<" in result
 
 
 def test_the_preview_states_both_outcomes_when_one_of_several_ghsa_lookups_may_fail(tmp_path):
