@@ -1037,6 +1037,12 @@ def test_an_addition_for_a_product_that_left_the_scope_is_not_reported(products,
     assert swept(state, policy) == ([[LATE]] if told else [])
 
 
+def test_an_exclusion_counts_without_a_product_list():
+    state = delivered_before(queued_at=NOW - 9 * DAY, products=["nginx"])
+    assert swept(state, watchlist.Policy(("*",), ("nginx",), ())) == []
+    assert swept(state, watchlist.Policy(("*",), (), ())) == [[LATE]]
+
+
 def test_a_swept_message_is_stored_before_the_rest_of_the_pass(tmp_path, monkeypatch):
     prepare(tmp_path, **on_record(200))
     clock = Clock()
