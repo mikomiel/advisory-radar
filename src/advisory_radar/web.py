@@ -6127,7 +6127,8 @@ def create_app(
         )
         if rule.level_rule == "takeover":
             rule_text = (
-                "A CVE is <b>critical</b> when it is in KEV, when CISA records active exploitation or rates it "
+                "A CVE is <b>critical</b> when it is in KEV, when the vendor or the CVE record clearly says that it is "
+                "exploited, when CISA records active exploitation or rates it "
                 "automatable with total impact, or when a CVSS vector with a score of "
                 f"{core.TAKEOVER_CVSS} or more says that it can be attacked over the network with no login and no user "
                 "action, with a high impact on confidentiality or integrity. That bar is fixed. The first two numbers "

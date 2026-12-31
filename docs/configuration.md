@@ -195,7 +195,8 @@ knows only a short list of complete English sentences (`src/advisory_radar/state
 
 - `This vulnerability is being actively exploited in the wild.`
 - `Example is aware that an exploit for CVE-2099-0001 exists in the wild.`
-- `..., as exploited in the wild in May 2099.` as the last words of a CVE.org description. An item is not read for these
+- `..., as exploited in the wild in May 2099.` at the end of a sentence in a CVE.org description, when no later sentence
+  mentions exploitation. An item is not read for these
 
 Such a statement makes the CVE critical whatever its score, and never lowers a level. `level_rule: cvss` does not use
 it. The advisory page shows the words that counted, whose text it is and the CVE, so that you can check it.
