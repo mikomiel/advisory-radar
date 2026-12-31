@@ -34,13 +34,18 @@
     },
     {
       "id": "php-core",
-      "aliases": ["php-fpm", "php 8"],
+      "aliases": ["php group", "php-fpm", "php 8", "php8"],
       "domains": ["php.net"]
     },
     {
       "id": "composer-tool",
-      "aliases": ["composer/composer", "getcomposer"],
+      "aliases": ["composer/composer", "getcomposer", "composer - security update"],
       "domains": ["getcomposer.org"]
+    },
+    {
+      "id": "apache-httpd",
+      "aliases": ["apache http server", "apache httpd", "apache2"],
+      "domains": ["httpd.apache.org"]
     },
     {
       "id": "nginx",
@@ -74,7 +79,7 @@
     },
     {
       "id": "linux-edge",
-      "aliases": ["linux kernel", "openssl", "openssh"],
+      "aliases": ["linux kernel", "linux - security update", "openssl", "openssh"],
       "domains": ["debian.org", "openssl.org", "openssh.com"]
     }
   ]

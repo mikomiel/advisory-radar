@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 
-from .http import header, json_text, log_safe, parse_json, private_destination
+from .http import header, json_text, parse_json, private_destination
 
 Http = Callable[[str, str, Mapping[str, str], bytes | None], tuple[int, dict[str, str], bytes]]
 FEED_ITEMS = 100
@@ -559,6 +559,9 @@ def _rss_2_export(root: ET.Element) -> FeedExport:
     return FeedExport(tuple(items), False)
 
 
+_PHP_PAGE_RE = re.compile(r"https?://((?:www\.)?php\.net/releases/\d{1,3}_\d{1,3}_\d{1,3}\.php)\Z", re.ASCII)
+
+
 def _atom_export(root: ET.Element) -> FeedExport:
     channel_title = _atom_text(root.find(f"{_ATOM}title"))
     # Only an alternate link is a public site. A rel="self" link is the subscription URL and can carry a
@@ -576,12 +579,12 @@ def _atom_export(root: ET.Element) -> FeedExport:
                 link = candidate.get("href", "")
                 break
         if not link:
-            # Out-of-line content (RFC 4287 §4.1.3): php.net's release entries name their page only here.
+            # Out-of-line content (RFC 4287 §4.1.3): php.net's release entries name their page only here. It is no link
+            # for a reader and can hold a feed credential, so no other host's is taken, and no other page's.
             content = node.find(f"{_ATOM}content")
-            source = content.get("src", "") if content is not None else ""
-            if source.startswith(("http://", "https://")):
-                # php.net spells these pages ``http://``, and a message prints only https links.
-                link = re.sub(r"^http://(?=(?:www\.)?php\.net/)", "https://", source)
+            page = _PHP_PAGE_RE.match(content.get("src", "")) if content is not None else None
+            if page:
+                link = f"https://{page[1]}"  # php.net spells it ``http://``, and a message prints only https links
         guid = _raw_text(node.find(f"{_ATOM}id")) or link
         title = _atom_text(node.find(f"{_ATOM}title"))
         if not guid or not title:
@@ -642,26 +645,31 @@ def _validators_of(response_headers: Mapping[str, str]) -> dict[str, str]:
     return stored
 
 
-#: The longest redirect target an error names. A longer one loses its path instead of being cut, because a cut
-#: could split a configured secret and leave a prefix that redaction no longer recognises.
-MAX_LOCATION_CHARS = 200
 _REDIRECT_STATUSES = frozenset({301, 302, 307, 308})
+#: The only authority an error shows: a host name or a bracketed IPv6 literal, with an optional port. Any other
+#: spelling can carry a percent-encoded password that log redaction does not recognise.
+_PLAIN_AUTHORITY = re.compile(r"(?:[A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\])(?::[0-9]{1,5})?")
 
 
 def _shown_location(location: str) -> str:
-    """A ``Location`` value as an error may show it: no userinfo, query or fragment, and one ASCII line."""
+    """A ``Location`` value as an error may show it: the scheme and the host only.
+
+    A path or query can hold a credential in a percent-encoded spelling that log redaction does not recognise.
+    """
+    location = location.strip()
+    if not location.isprintable() or " " in location:
+        return "<invalid URL>"  # ``urlsplit`` drops a tab or a line break and joins what stood around it
     try:
-        parts = urllib.parse.urlsplit(location.strip())
+        parts = urllib.parse.urlsplit(location)
     except ValueError:
         return "<invalid URL>"
-    if parts.scheme not in ("", "http", "https") or (parts.scheme and not parts.netloc) or "@" in parts.path:
-        return "<invalid URL>"  # the userinfo of a malformed value sits in its path
     host = parts.netloc.rpartition("@")[2]
-    shown = log_safe(urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", "")))
-    if len(shown) > MAX_LOCATION_CHARS:
-        origin = log_safe(urllib.parse.urlunsplit((parts.scheme, host, "", "", "")))
-        shown = f"{origin}/..." if host and len(origin) <= MAX_LOCATION_CHARS else "<too long to show>"
-    return f"{shown} (query not shown)" if parts.query else shown
+    if not host:
+        return "<a path on the same host>" if not parts.scheme and parts.path.startswith("/") else "<invalid URL>"
+    if parts.scheme not in ("", "http", "https") or not _PLAIN_AUTHORITY.fullmatch(host):
+        return "<an address that cannot be shown>"
+    shown = f"{parts.scheme}://{host}" if parts.scheme else host
+    return f"{shown} (path not shown)" if parts.path not in ("", "/") or parts.query else shown
 
 
 def _answered(what: str, status: int, headers: Mapping[str, str]) -> str:

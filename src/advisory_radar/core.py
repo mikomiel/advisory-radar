@@ -42,7 +42,7 @@ from . import adobe, delivery, enrichment, messages, routing
 from .config import ADOBE_SOURCE_ID, DEFAULT_THRESHOLDS, Thresholds
 from .feeds import FeedExport
 from .feeds import parse_feed as parse_greader
-from .http import MESSAGE_LIMIT, Http, inert, log_safe, parse_json
+from .http import MESSAGE_LIMIT, Http, header, inert, log_safe, parse_json
 from .messages import DEFAULT_LANGUAGE
 from .state import SourceError
 from .storage import Store, StoreUnavailable
@@ -103,7 +103,9 @@ DELIVERY_CAP = 5
 #: for the operator.
 MAX_DELIVERY_ATTEMPTS = 3
 PARK_AFTER = 3600
-#: The parked list is bounded; when full, a failing message stays pending (see ``_park``), never discarded.
+#: The parked list is bounded; when full, a failing message stays pending (see ``_park``), never discarded. The
+#: messages that wait in ``pending`` for a place in it are bounded by the same number: at that count
+#: ``classify_new`` queues nothing more, so a channel that stays broken cannot grow the queue without limit.
 MAX_PARKED = 50
 #: Bounds the lookups of one pass; unclassified items stay unseen and are picked up on the next pass.
 MAX_CLASSIFY = 15
@@ -167,6 +169,8 @@ MAX_ADOBE_FIELD = 700
 
 #: The canonical packaged watchlist preserves the legacy sender's package scope.
 NGINX_KEYWORDS = ("cve-", "security", "vulnerab")
+#: What a GitLab patch release without security fixes says of itself.
+GITLAB_NO_SECURITY_FIXES = "not include any security fixes"
 
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 GHSA_RE = re.compile(r"GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}", re.IGNORECASE)
@@ -353,6 +357,14 @@ def _matches_product(text: str, host: str, product) -> bool:
     return False
 
 
+def _match_text(item: Item) -> str:
+    """The text that product names are looked up in."""
+    text = f"{item.title} {item.summary} {item.source_title}"
+    if match := DSA_RE.match(item.title):
+        text += f" {match.group(2)} - security update"  # one form for aliases: some feeds write the title with "--"
+    return text
+
+
 def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     """The ids of the configured watchlist products this item matches, sorted.
 
@@ -360,7 +372,7 @@ def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     records the result on the queued message so routing can match on it later.
     """
     host = _host(item.link)
-    text = f"{item.title} {item.summary} {item.source_title}"
+    text = _match_text(item)
     return tuple(sorted(product.id for product in policy.products if _matches_product(text, host, product)))
 
 
@@ -375,7 +387,7 @@ def filter_reason(item: Item, policy: Policy) -> str:
     page that explains a scope cannot disagree with the pass that applies it.
     """
     host = _host(item.link)
-    text = f"{item.title} {item.summary} {item.source_title}"
+    text = _match_text(item)
     by_id = {product.id: product for product in policy.products}
     for excluded in policy.excluded_products:
         product = by_id.get(excluded)
@@ -393,11 +405,19 @@ def filter_reason(item: Item, policy: Policy) -> str:
         return ""
     if policy.products and not matched_products(item, policy):
         return "no-product-match"
+    # An identifier makes a post an advisory, also one that only a structured field names.
     if host == "nginx.org" or host.endswith(".nginx.org"):
         text = f"{item.title} {item.summary}".lower()
-        if not any(keyword in text for keyword in NGINX_KEYWORDS):
+        if not item.explicit and not any(keyword in text for keyword in NGINX_KEYWORDS):
             return "nginx-keyword"
         return ""
+    if host == "docs.gitlab.com":  # its feed lists every patch release
+        text = f"{item.title} {item.summary}".lower()
+        # What the vendor says of the release counts more than a CVE of an earlier one that the post mentions.
+        if GITLAB_NO_SECURITY_FIXES in text or not (
+            item.explicit or any(keyword in text for keyword in NGINX_KEYWORDS)
+        ):
+            return "gitlab-no-security-fix"
     return ""
 
 
@@ -672,6 +692,9 @@ class Intel:
         #: Anchored at construction so dry runs, interrupted passes, and back-to-back processes stay paced.
         self._last_nvd: float = self._monotonic()
         self._nvd_left = MAX_NVD_CALLS
+        #: What NVD last said in this pass about the configured key: rejected (``True``), accepted (``False``), or
+        #: nothing (``None``). After a rejection the pass makes no further NVD request.
+        self.nvd_key_rejected: bool | None = None
         #: Enrichment pages this pass may still fetch: tracker pages (``dsa_cves``), ChangeLogs (``php_cves``) and
         #: Node.js posts (``nodejs_page``).
         self.tracker_left = MAX_TRACKER_FETCHES
@@ -692,11 +715,16 @@ class Intel:
         """Whether ``seconds`` of waiting still end inside the pass budget."""
         return self._remaining is None or self._remaining() > seconds
 
-    def _get(self, url: str, extra_headers: Mapping[str, str] | None = None) -> tuple[int, object]:
+    def _get(
+        self, url: str, extra_headers: Mapping[str, str] | None = None, response_headers: dict[str, str] | None = None
+    ) -> tuple[int, object]:
+        """Status and parsed body of a JSON GET; ``response_headers``, when given, receives the answer's headers."""
         headers = {"Accept": "application/json"}
         if extra_headers:
             headers.update(extra_headers)
-        status, _, body = self._http("GET", url, headers, None)
+        status, received, body = self._http("GET", url, headers, None)
+        if response_headers is not None:
+            response_headers.update(received)
         return status, (parse_json(body) if status == 200 else None)
 
     def _fresh(self, key: str, force: bool) -> dict | None:
@@ -731,14 +759,29 @@ class Intel:
         wait = self._nvd_wait()
         if wait > 0:
             self._sleep(wait)
+        response_headers: dict[str, str] = {}
         try:
             # Without a key this sends no header at all: NVD then applies its anonymous limit, and the pace above
             # already respects it.
             status, document = (
-                self._get(NVD_URL + cve, {"apiKey": self._nvd_key}) if self._nvd_key else self._get(NVD_URL + cve)
+                self._get(NVD_URL + cve, {"apiKey": self._nvd_key}, response_headers)
+                if self._nvd_key
+                else self._get(NVD_URL + cve)
             )
         finally:
             self._last_nvd = self._monotonic()
+        if self._nvd_key:
+            # NVD refuses an unknown, expired or inactive key with an empty 404 that only this header tells apart
+            # from "no record".
+            if status == 404 and "apikey" in header(response_headers, "message").lower():
+                self.nvd_key_rejected = True
+                LOG.warning(
+                    "nvd: the configured nvd_api_key was rejected; no further NVD request in this pass, and the "
+                    "scores it would have given stay unmeasured"
+                )
+                return False, None, False
+            if status in (200, 404):
+                self.nvd_key_rejected = False
         if status == 404:
             return True, None, False
         # A 200 must carry the NVD envelope for *this* CVE: an error body, {} or another CVE's record is a
@@ -852,7 +895,12 @@ class Intel:
                 deferred.add(cve)
                 continue
             complete, cvss, ssvc, remote = self._cve_org(cve)
-            if complete and cvss is None:
+            unscored = complete and cvss is None  # CVE.org answered, so only NVD can score it
+            if unscored and self.nvd_key_rejected:
+                # Failed, not deferred: a deferred CVE keeps its place in the re-score and drain queues, and would
+                # hold back those CVE.org can score for as long as the key stays wrong.
+                complete = False
+            elif unscored:
                 # Only the remaining pacing wait since Intel construction or the prior NVD call is spent from the
                 # budget, so a lookup whose wait would end after it is deferred like one past the NVD cap.
                 if self._nvd_left > 0 and (nvd_limit is None or nvd_calls < nvd_limit) and self._fits(self._nvd_wait()):
@@ -864,7 +912,9 @@ class Intel:
                     # avoid advancing its daily clock on a CVE it never actually checked.
                     complete = False
                     deferred.add(cve)
-            interrupted = not complete and self.out_of_time()
+            # A rejected key stays a failure when the budget also ended: the next pass gets the same answer.
+            rejected = unscored and cvss is None and self.nvd_key_rejected
+            interrupted = not complete and not rejected and self.out_of_time()
             if interrupted:
                 deferred.add(cve)  # the budget, not the provider, ended this lookup
             complete = complete and epss is not None
@@ -2075,6 +2125,9 @@ def classify_new(
     delivery would send now count towards the cap: a queue held by the window must not take the room a newly
     arrived critical advisory needs, and a message queued below is counted by the same rule, so a warning
     queued during the window still consumes none of it. ``delivery.is_held`` is the one owner of "held".
+    A message that used all its attempts and waits for a place in the full parked list (``_exhausted``) is not
+    sent again, so it takes no room either. Once MAX_PARKED of those wait, nothing more is queued and every
+    candidate is carried until the operator releases or drops parked messages.
 
     ``language`` is the language the queued messages are written in (``messages``). A message is rendered once,
     here, so it keeps the language it was queued in when the setting changes later.
@@ -2098,12 +2151,20 @@ def classify_new(
 
     def sendable(entry: dict) -> bool:
         """Whether delivery would offer this entry to a channel now, rather than hold it for the window."""
-        return not delivery.is_held(now, entry, quiet_hours)
+        return not _exhausted(entry) and not delivery.is_held(now, entry, quiet_hours)
 
     # The delivery cap bounds what this pass may send, so only sendable entries fill it; held ones stay durable
     # and keep their attempts. ``room`` is fixed for the pass: entries queued below do not widen it.
     sendable_pending = sum(1 for entry in pending if sendable(entry))
     room = min(DELIVERY_CAP, sendable_pending + share) if share else DELIVERY_CAP
+    exhausted = sum(1 for entry in pending if _exhausted(entry))
+    if exhausted >= MAX_PARKED:
+        room = 0
+        LOG.error(
+            "classification stopped: %d message(s) wait for a place in the parked list; new items are carried; "
+            "run release-parked or drop-parked",
+            exhausted,
+        )
     claimed = _claimed(state)
     # Item guid -> epoch of its first enrichment fault (``_enrichment_wait``); ``_prune_enrich_clock`` keeps it clean.
     retry: dict[str, int] = state.setdefault("enrich_retry", {})
@@ -3102,7 +3163,7 @@ def deliver(
     payload that carries a critical advisory from being tried in the same pass. A payload is what one POST
     carries: a queued message, or the digest of the advisories one destination still lacks. The rule that keeps
     it is the same on every path: a failure never ends the pass. Once anything has failed (a refused or
-    unreachable channel, a selection that names no built notifier, an entry the full parked list cannot take),
+    unreachable channel, a selection that names no built notifier),
     the pass goes on, but it posts only payloads that carry a critical advisory (:func:`_is_critical`). A payload
     that carries none waits for a later pass: it is not posted, it is not an attempt, and its entries stay
     exactly as they were found. An advisory a destination acknowledged is never sent to it again (``sent_to``),
@@ -3115,7 +3176,9 @@ def deliver(
     ``_park``). Parking is not a failure: the pass goes on with the next message, warnings included, unless the
     parked list is full. Then the message stays pending and the pass has failed. A message that already failed
     MAX_DELIVERY_ATTEMPTS times is never posted again, so a full parked list cannot turn into a duplicate post
-    on every pass. A selection that names no built notifier is a configuration fault: it logs an error, fails
+    on every pass. On later passes it only waits for a place (:func:`_park_exhausted`): the pass reports failure,
+    but the message takes no slot of the window and holds nothing back, warnings included.
+    A selection that names no built notifier is a configuration fault: it logs an error, fails
     the pass and leaves the message queued, never marked delivered and never charged an attempt.
 
     A failed pass tries every critical advisory of its window, where it used to stop at the first failed message.
@@ -3143,8 +3206,10 @@ def deliver(
     if not notifiers:  # an empty notifier list must never mark a message delivered
         return not state["pending"]
     enabled_ids = [notifier.id for notifier in notifiers]
+    # Before the window is taken, and not a failure of a channel: nothing below is held back by it.
+    parked = _park_exhausted(state, now)
     if not digest and quiet_hours is None:
-        return _deliver_each(
+        delivered = _deliver_each(
             state,
             notifiers,
             http,
@@ -3155,20 +3220,22 @@ def deliver(
             enabled_ids=enabled_ids,
             inventory_status=inventory_status,
         )
-    return _deliver_grouped(
-        state,
-        notifiers,
-        http,
-        now,
-        persist=persist,
-        routes=routes,
-        default=default,
-        enabled_ids=enabled_ids,
-        digest=digest,
-        quiet_hours=quiet_hours,
-        language=language,
-        inventory_status=inventory_status,
-    )
+    else:
+        delivered = _deliver_grouped(
+            state,
+            notifiers,
+            http,
+            now,
+            persist=persist,
+            routes=routes,
+            default=default,
+            enabled_ids=enabled_ids,
+            digest=digest,
+            quiet_hours=quiet_hours,
+            language=language,
+            inventory_status=inventory_status,
+        )
+    return delivered and parked
 
 
 def _is_critical(message: Mapping) -> bool:
@@ -3218,19 +3285,16 @@ def _deliver_each(
 ) -> bool:
     """The pre-digest delivery loop, kept whole: one message at a time, each with its own routing and attempts.
 
-    The window is the first DELIVERY_CAP entries of the queue taken critical-first (:func:`_critical_first`).
+    The window is the first DELIVERY_CAP entries of the queue that have attempts left, taken critical-first
+    (:func:`_critical_first`).
     The loop never ends at a failed message: it records the failure and goes on, and from the next message
     only a critical one is tried (the rule of :func:`deliver`). A warning it skips is left as found.
     """
     failed = False
-    for entry in _critical_first(state["pending"])[:DELIVERY_CAP]:
+    for entry in delivery_window(state, now):
         if failed and not _is_critical(entry):
             continue  # not tried after a failure: no attempt, no first-attempt time, nothing written to it
         entry.setdefault("first_attempt_at", now)
-        if entry.get("attempts", 0) >= MAX_DELIVERY_ATTEMPTS:  # only a full parked list leaves one here
-            if not _park(state, entry, entry.get("last_status", 0), now):
-                failed = True
-            continue
         already = set(entry.get("sent_to") or ())
         v = inventory_status(entry) if inventory_status else None
         e = entry if v is None else {**entry, "inventory": v}
@@ -3319,7 +3383,8 @@ def _deliver_grouped(
     The delivery window is filled from entries this pass may actually send, not from the head of the queue:
     the queue is taken critical-first (:func:`_critical_first`), and a held entry is skipped and leaves its
     slot to the next entry, so neither five held warnings nor five sendable ones can hide a critical advisory
-    queued behind them. Held entries stay in ``pending`` and are looked at again on a later pass.
+    queued behind them. Held entries stay in ``pending`` and are looked at again on a later pass. An entry with no
+    attempt left is skipped the same way.
 
     The walk is done before the first POST so a group is complete when it is planned: a later advisory that
     routes to the same channels belongs in the same digest. Groups are keyed by the set of destination ids, so
@@ -3337,24 +3402,10 @@ def _deliver_grouped(
     cannot keep another group's critical from being tried.
     """
     failed = False
-    window = []
-    for entry in _critical_first(state["pending"]):
-        if len(window) >= DELIVERY_CAP:
-            break
-        if delivery.is_held(now, entry, quiet_hours):
-            continue  # still queued: the cap counts entries this pass may send, not held ones
-        window.append(entry)
-    candidates = []
-    for entry in window:
-        if entry.get("attempts", 0) >= MAX_DELIVERY_ATTEMPTS:  # only a full parked list leaves one here
-            entry.setdefault("first_attempt_at", now)
-            if not _park(state, entry, entry.get("last_status", 0), now):
-                failed = True  # it stays pending and is never posted again; it holds nothing else back
-            continue
-        candidates.append(entry)
+    window = delivery_window(state, now, quiet_hours)
     groups: dict[frozenset[str], list[dict]] = {}
     targets_by_group: dict[frozenset[str], list] = {}
-    for entry in candidates:
+    for entry in window:
         v = inventory_status(entry) if inventory_status else None
         e = entry if v is None else {**entry, "inventory": v}
         selected, label = routing.select(e, routes, default, enabled_ids)
@@ -3518,6 +3569,35 @@ def _deliver_batch(
             len(state["pending"]),
         )
     return not remaining and not blocked
+
+
+def _exhausted(entry: Mapping) -> bool:
+    """Whether a message used all its attempts: it is never posted again and is only waiting to be parked."""
+    return entry.get("attempts", 0) >= MAX_DELIVERY_ATTEMPTS
+
+
+def delivery_window(state: dict, now: int, quiet_hours: delivery.QuietHours | None = None) -> list[dict]:
+    """The queued messages a pass may send now, critical first and at most DELIVERY_CAP of them.
+
+    The cap counts neither a held message nor one with no attempt left: both stay queued. ``dry-run`` prints this list.
+    """
+    return [
+        entry
+        for entry in _critical_first(state["pending"])
+        if not _exhausted(entry) and not delivery.is_held(now, entry, quiet_hours)
+    ][:DELIVERY_CAP]
+
+
+def _park_exhausted(state: dict, now: int) -> bool:
+    """Park the messages an earlier pass could not, because the parked list was full; False when any still waits."""
+    waiting = [entry for entry in _critical_first(state["pending"]) if _exhausted(entry)]
+    for position, entry in enumerate(waiting):
+        entry.setdefault("first_attempt_at", now)
+        if not _park(state, entry, entry.get("last_status", 0), now):
+            # The list is full for the rest as well: one line for all of them, not one each on every pass.
+            LOG.error("delivery: %d message(s) with no attempt left wait to be parked", len(waiting) - position)
+            return False
+    return True
 
 
 def _park(state: dict, entry: dict, status: int, now: int) -> bool:

@@ -15,7 +15,7 @@ deduplicated alert per new advisory to the channels you choose.
   tracker, re-evaluates it inside the window and escalates once per level.
 - Judges a level per CVE — critical, warning or suppressed — from global and
   per-source thresholds; an unmeasured severity is never suppressed.
-- Delivers to Discord, Matrix, ntfy, Gotify, Apprise, signed generic webhooks
+- Delivers to Discord, Slack, Matrix (client-server API or Hookshot), ntfy, Pushover, Gotify, Apprise, signed generic webhooks
   and SMTP, with routing groups, digests and quiet hours for non-critical mail.
 - Serves a server-rendered UI and REST API: alert history with URL filters, a
   page per advisory, the parked queue, sources, notifiers and run history.
@@ -115,6 +115,7 @@ verify `advisory-radar` step by step:
 - [Agent-assisted setup](docs/agent-setup.md) — interactive install and verification playbook for coding agents.
 - [Features](docs/features.md) — the full capability list and the problem it
   solves.
+- [Roadmap](docs/roadmap.md) - the product goal and the plan; not a list of what works today.
 - [Screenshots](docs/screenshots.md) — the UI gallery.
 - [Review and merge](docs/maintenance/review-and-merge.md) — the merge policy and its limits.
 
