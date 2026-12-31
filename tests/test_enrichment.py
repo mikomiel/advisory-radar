@@ -1383,6 +1383,21 @@ def test_a_kev_source_without_products_is_off_and_says_so(tmp_path, capsys):
     assert "off" not in stored(tmp_path)["source_health"]["cisa"]
 
 
+@pytest.mark.parametrize("interval", [0, 30 * DAY], ids=["read", "not due"])
+def test_a_waiting_row_of_a_kev_source_that_is_turned_off_is_not_reported(tmp_path, interval):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    net.rows += [kev_row(f"CVE-2099-{2000 + n}", 0) for n in range(core.DELIVERY_CAP + 3)]
+    assert run(cfg, net, clock) == 0
+    sent = len(net.posts)
+    assert stored(tmp_path)["carry"]["cisa"], "more new rows than one pass reports"
+    products(tmp_path)
+    cfg = replace(cfg, source_intervals={"cisa": interval} if interval else {})
+    for _ in range(2):
+        assert run(cfg, net, clock) == 0
+    assert len(net.posts) == sent
+    assert "carry" not in stored(tmp_path)
+
+
 @pytest.mark.parametrize("cached", [True, False])
 def test_an_unreadable_catalogue_fails_the_source_and_loses_nothing(tmp_path, cached):
     cfg, net, clock = kev_setup(tmp_path, "Widget")

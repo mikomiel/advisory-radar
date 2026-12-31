@@ -620,6 +620,8 @@ def _run_pass(
         earlier = [core.item_from_state(row) for row in carried.pop(source.id, [])]
         # The policy may have changed while these waited: scope applies at classification time, not arrival.
         earlier = [item for item in earlier if core.passes_filter(item, policy)]
+        if source.kind == "kev" and not policy.products:
+            earlier = []  # an empty list means every product elsewhere, but turns this source off
         trusted = {item.guid for item in earlier}
         if source.kind == "kev":
             trusted.update(item.guid for item in items)  # its cursor decided that they are news, not their age
