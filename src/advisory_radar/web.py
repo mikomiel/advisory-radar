@@ -5004,6 +5004,21 @@ def create_app(
                 actions=sign_out_form(request),
                 status_code=400,
             )
+        except OSError as exc:
+            # The cause names a path, so it goes to the log only.
+            LOG.error("settings not saved: %s", pipeline.redact(str(exc), values))
+            reason = "the settings file could not be written and nothing was saved; the server log has the cause"
+            if refuse is not None:
+                response = refuse(reason)
+                response.status_code = 500
+                return response
+            return page(
+                "Not saved",
+                f"<p>{reason[0].upper()}{reason[1:]}.</p>",
+                active="/config",
+                actions=sign_out_form(request),
+                status_code=500,
+            )
         if apply:
             apply_overlay(stored["revision"], values)
         if notice:
@@ -6826,10 +6841,7 @@ def create_app(
                     taken.add(entry["id"])
                     entries.append(entry)
                 overlay["sources_added"] = entries
-                try:
-                    result = commit_overlay(request, overlay, refuse=sources_failed, apply=False)
-                except OSError as exc:
-                    result = sources_failed(f"the settings file cannot be written ({exc})", 500)
+                result = commit_overlay(request, overlay, refuse=sources_failed, apply=False)
                 if result.status_code == 409:
                     result = sources_failed("the configuration changed since this page was loaded", 409)
                 if result.status_code != 303:
