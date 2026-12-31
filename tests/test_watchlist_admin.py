@@ -146,7 +146,7 @@ def test_the_page_shows_the_scope_it_would_save(tmp_path):
     assert "legacy" in text
     assert f"<code>{watch}</code>" in text, "the page names the document it edits"
     assert fingerprint == watchlist.digest(json.loads(watch.read_text()))
-    # The configuration page points at it, because the scope is not one of the overlay's ten keys.
+    # The configuration page points at it, because the scope is not one of the overlay's thirteen keys.
     assert "href='/watchlist'" in client.get("/config").text
 
 

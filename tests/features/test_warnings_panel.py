@@ -82,6 +82,8 @@ def test_the_panel_is_the_default_and_an_unknown_value_is_refused(tmp_path):
     for value in ("daily", "[panel]", "", "PANEL"):
         with pytest.raises(ConfigError, match="warnings must be one of panel, immediately"):
             load(tmp_path, f"warnings: {value}\n")
+    chosen = load_config(tmp_path / "config.yml", {}, settings={"warnings": "immediately"})
+    assert chosen.warnings == "immediately", "the panel's choice wins over the file"
 
 
 # --- the record --------------------------------------------------------------------------------
@@ -970,7 +972,7 @@ def test_the_configuration_page_and_the_preview_say_what_happens_to_a_warning(tm
         "is recorded in the panel, and no escalation"
         in panel.get("/thresholds", params={**query, "kind": "escalation"}).text
     )
-    assert "is sent as a warning" in panel.get("/thresholds", params={"preview": "1", "ids": GHSA}).text
+    assert "is sent as a warning" in panel.get("/thresholds", params={"preview": "1"}).text
     page = client(tmp_path, "level_rule: cvss\n").get("/thresholds", params={**query, "vector": ""}).text
     assert "the suppression floor, so it is recorded in the panel" in page
     now = client(tmp_path, "warnings: immediately\n")
