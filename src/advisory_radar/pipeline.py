@@ -975,11 +975,14 @@ def state_cache(stored: dict | None) -> dict:
 
 def build_plugins(cfg: Config, env: Mapping[str, str]):
     sources = [build_source(dict(entry), env) for entry in cfg.sources]
+    # An entry whose stored secret is missing is built too, with the marker in its place, and thrown away: a bad value
+    # in its other fields must be refused now, not on the day the secret is back.
+    built = [build_notifier(dict(entry), env) for entry in cfg.notifiers]
     notifiers = [
-        UnavailableNotifier(entry["id"], cfg.missing_secrets[entry["id"]])
-        if entry["id"] in cfg.missing_secrets
-        else build_notifier(dict(entry), env)
-        for entry in cfg.notifiers
+        UnavailableNotifier(notifier.id, cfg.missing_secrets[notifier.id])
+        if notifier.id in cfg.missing_secrets
+        else notifier
+        for notifier in built
     ]
     return sources, notifiers
 

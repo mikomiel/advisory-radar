@@ -252,7 +252,7 @@ def expand_notifier(
     The one resolver for the marker: the loader and the page that says whether a saved entry is running both use it.
     A stored value goes in after the expansion, so a ``${OTHER}`` inside one is sent literally; ``resolved`` receives
     the expanded references only, because the loader redacts every stored value whether it is used or not. When a
-    value is missing the entry keeps every marker and must not be built from.
+    value is missing the entry keeps every marker, and nothing may be sent with it.
     """
     keys = stored_secret_keys(entry)
     expanded = expand_entry({key: value for key, value in entry.items() if key not in keys}, env, resolved, lenient)

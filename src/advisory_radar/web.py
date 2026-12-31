@@ -3955,14 +3955,14 @@ def create_app(
         for key in SECRET_KEYS:
             if key not in entry:
                 continue
+            if entry[key] == STORED_SECRET_MARKER:
+                notes.append(f"{key}=stored secret")
+                continue
             if key in NOTIFIER_REFERENCE_KEYS:
                 # A reference is rendered in its own editable field; a literal value stays hidden, as every
                 # other credential position does.
                 if not is_reference(entry[key]):
                     notes.append(f"{key} set (not shown)")
-                continue
-            if entry[key] == STORED_SECRET_MARKER:
-                notes.append(f"{key}=stored secret")
                 continue
             notes.append(f"{key}={entry[key]}" if is_reference(entry[key]) else f"{key} set (not shown)")
         if "headers" in entry:

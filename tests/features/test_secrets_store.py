@@ -468,7 +468,7 @@ def test_a_removed_destination_key_and_a_changed_type_get_no_stored_value(radar,
     radar.save([{"id": "n", "type": "smtp", **STORED["smtp"][0]}], {"n": {"password": OLD}})
     radar.edit(lambda item: item.pop("port"))
     assert "destination changed" in radar.runtime().cfg.missing_secrets["n"]
-    radar.edit(lambda item: (item.clear(), item.update({**NTFY, "id": "n", "url": MARKER, "password": MARKER})))
+    radar.edit(lambda item: (item.clear(), item.update({**NTFY, "id": "n", "url": MARKER, "token": MARKER})))
     assert radar.runtime().cfg.missing_secrets == {"n": "no value is stored for this notifier"}
 
 
@@ -742,6 +742,29 @@ def test_saving_another_section_and_the_notifier_rows_keep_the_stored_secret(tmp
     assert page.overlay()["notifiers"][0]["token"] == MARKER
     assert (tmp_path / "secrets.json").read_bytes() == before
     assert page.runtime.cfg.missing_secrets == {} and page.runtime.notifiers[0].topic == "other"
+
+
+def test_a_bad_field_is_refused_while_the_secret_is_missing(tmp_path):
+    stored_page(tmp_path)
+    page = Page(tmp_path, body=EMPTY_YAML, extra_env={"ADVISORY_RADAR_WEB_SECRETS": "0"})
+    assert "switched off" in page.runtime.cfg.missing_secrets["phone"]
+    before = page.overlay()
+    fields = {"enabled:phone": "1", "field:phone:topic": "alerts"}
+    fields |= {"field:phone:url": MARKER, "field:phone:token": MARKER}
+    assert page.post("/config/notifiers", **fields, **{"field:phone:priority": "high"}).status_code == 400
+    assert page.overlay() == before
+    assert page.post("/config/notifiers", **fields, **{"field:phone:priority": "4"}).status_code == 303
+
+
+def test_a_stored_signing_secret_is_labelled_and_an_unchanged_save_keeps_it(tmp_path):
+    hook = {"id": "hook", "type": "webhook", "url": MARKER, "secret": MARKER}
+    values = {"url": "https://hooks.example.com/placeholder", "secret": OLD}
+    save_settings(tmp_path / "settings.json", {"notifiers": [hook]}, now=NOW, secrets={"hook": values})
+    page = Page(tmp_path, body=EMPTY_YAML)
+    assert "secret=stored secret" in notifier_rows(page.get().text)["hook"]
+    fields = {"enabled:hook": "1", "field:hook:url": MARKER, "field:hook:secret": MARKER}
+    assert page.post("/config/notifiers", **fields).status_code == 303
+    assert page.overlay()["notifiers"][0]["secret"] == MARKER and page.runtime.cfg.missing_secrets == {}
 
 
 def test_an_unchanged_smtp_row_saved_from_the_page_keeps_its_secret(tmp_path):
