@@ -2993,6 +2993,24 @@ def _score_is_new(entry: dict, thresholds: Thresholds) -> bool:
     return "cvss" in entry and (entry["cvss"] is None or entry["cvss"] < thresholds.critical_cvss)
 
 
+def _former_rule_alerts(entry: dict, facts: CveFacts, kev: bool, judged_by: Thresholds, *, first_score: bool) -> bool:
+    """True when the rule that judged a watched CVE so far would raise it on the facts of this look.
+
+    A rule changes everywhere at once, by an upgrade too, and the facts of a CVE can change in the same look. That
+    change is news, and the silent switch to the new rule must not swallow it. An unread KEV catalogue is no fact.
+    """
+    if facts.cvss is None:
+        return False
+    if first_score:
+        return True
+    level, reason = level_of(facts, kev, True, thresholds=judged_by)
+    if reason == "remote" and not _score_is_new(entry, judged_by):
+        level, _ = level_of(replace(facts, remote_unauth=False), kev, True, thresholds=judged_by)
+    if level == "warning" and facts.cvss < judged_by.suppress_below_cvss:
+        return False
+    return _rank(level) > max(_rank(entry.get("level")), _rank(entry.get("judged")))
+
+
 def _entry_thresholds(entry: dict, default: Thresholds, overrides: Mapping[str, Thresholds] | None) -> Thresholds:
     """The numbers that judge one watch entry: those of the source that queued it, or the global block.
 
@@ -3143,16 +3161,17 @@ def reevaluate(
         if judged_by.level_rule != entry_thresholds.level_rule:
             entry["rule_changed"] = True  # For the dashboard's notice; it leaves with the entry.
         evidence = reason in ("kev", "ssvc") and _rank(level) > told
-        if judged_by.level_rule != entry_thresholds.level_rule and level == "critical" and cve in unscored_before:
-            # An upgrade changes the rule everywhere, and a first score can arrive in the same look. That is news.
+        if judged_by.level_rule != entry_thresholds.level_rule and _former_rule_alerts(
+            entry, current, cve in kev, judged_by, first_score=level == "critical" and cve in unscored_before
+        ):
             evidence = _rank(level) > told
         # Compared as recorded: a setting that the rule in force does not read is no change of rules.
-        if judged_by.snapshot() != entry["thresholds"]:
+        if judged_by.snapshot() != entry["thresholds"] and not evidence:
+            # A settings edit is not a change in the world, so it must not look like one. With evidence only the
+            # delivery raises ``judged``, so that a message that is dropped on its way is queued again.
             entry["judged"] = level
-            if not evidence:
-                # A settings edit is not a change in the world, so it must not look like one.
-                LOG.info("reevaluate: %s recorded as %s under changed thresholds; nothing sent", cve, level)
-                continue
+            LOG.info("reevaluate: %s recorded as %s under changed thresholds; nothing sent", cve, level)
+            continue
         held = (
             entry_thresholds.level_rule == "cvss" and reason == "remote" and not _score_is_new(entry, entry_thresholds)
         )
@@ -3160,6 +3179,7 @@ def reevaluate(
             level, reason = level_of(
                 replace(current, remote_unauth=False), cve in kev, kev_known, thresholds=entry_thresholds
             )
+            evidence = evidence and _rank(level) > told
         if level == "warning" and not (
             current.cvss is not None and current.cvss >= entry_thresholds.suppress_below_cvss
         ):
@@ -3380,6 +3400,8 @@ def sweep_kev(
         scores = first.get("scores")
         score = scores.get(cve) if isinstance(scores, dict) else watch.get("cvss")
         entry_thresholds = rules(cve, first)
+        if before == "suppressed" and entry_thresholds.level_rule == "takeover":
+            before = "low_impact"  # This rule suppresses by impact too, whatever the score.
         _queue_escalation(
             state,
             cve,

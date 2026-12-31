@@ -526,6 +526,67 @@ def test_a_first_score_found_by_the_first_look_after_an_upgrade_is_not_lost(unsc
     assert state["pending"] == []
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "tag"),
+    [
+        ({"cna": [(9.8, CLICK)]}, {"cna": [(9.8, CLICK)], "epss": [{"cve": CVE, "epss": "0.6"}]}, "critical"),
+        ({"cna": [(7.0, CLICK)]}, {"cna": [(9.8, RCE)]}, "critical"),
+        ({"cna": [(3.0, LOCAL)]}, {"cna": [(7.0, LOCAL)]}, "warning"),
+    ],
+)
+def test_facts_that_change_in_the_look_that_changes_the_rule_are_news(before, after, tag):
+    state = core.new_state()
+    classify(state, network(**before), rule=DEFAULT_THRESHOLDS)
+    if state["pending"]:
+        deliver(state, NOW)
+    again(state, network(**after), now=NOW + DAY)
+    assert deliver(state, NOW + DAY)["tag"] == tag
+    for day in range(2, 5):
+        again(state, network(**after), now=NOW + day * DAY)
+    assert state["pending"] == []
+
+
+def test_an_upgrade_does_not_send_what_was_known_of_an_unscored_cve():
+    """CISA's points alone make it critical under the new rule. They were there before, and no score came."""
+
+    class Known:
+        def cves(self, cves, **ignored):
+            return {cve: facts(None, points={"Automatable": "yes", "Technical Impact": "total"}) for cve in cves}
+
+    state = core.new_state()
+    classify(state, network(nvd=[]), rule=DEFAULT_THRESHOLDS)
+    deliver(state, NOW)
+    for day in range(1, 4):
+        core.reevaluate(state, Known(), frozenset(), True, NOW + day * DAY, "", thresholds=TAKEOVER)
+        assert state["pending"] == []
+
+
+def test_an_escalation_of_the_upgrade_that_was_dropped_is_queued_again():
+    state, scored = core.new_state(), network(cna=[(9.8, RCE)])
+    classify(state, network(nvd=[]), rule=DEFAULT_THRESHOLDS)
+    deliver(state, NOW)
+    again(state, scored, now=NOW + DAY)
+    [entry] = state["pending"]
+    state["pending"] = []
+    core._delivered(state, entry, NOW + DAY, outcome="dropped")
+    again(state, scored, now=NOW + 2 * DAY)
+    assert deliver(state, NOW + 2 * DAY)["tag"] == "critical"
+    again(state, scored, now=NOW + 3 * DAY)
+    assert state["pending"] == []
+
+
+@pytest.mark.parametrize(
+    ("rule", "row", "low"), [(TAKEOVER, (9.8, DOS), False), (DEFAULT_THRESHOLDS, (3.0, LOCAL), True)]
+)
+def test_a_late_kev_entry_calls_only_a_low_score_low(rule, row, low):
+    state = core.new_state()
+    classify(state, network(cna=[row]), rule=rule)
+    assert state["pending"] == []
+    core.sweep_kev(state, {CVE: (NOW + DAY) // DAY}, NOW + DAY, thresholds=rule)
+    [entry] = state["pending"]
+    assert "not sent" in entry["body"] and ("recorded as LOW" in entry["body"]) is low
+
+
 def test_a_second_provider_with_a_takeover_vector_escalates_once():
     state, first = core.new_state(), network(cna=[(9.1, ACCOUNT)])
     classify(state, first)

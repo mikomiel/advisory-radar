@@ -143,7 +143,8 @@ Under `takeover` the first row that matches decides:
 - High impact is `C:H` or `I:H` in CVSS 3.x, and `VC:H`, `VI:H`, `SC:H` or `SI:H` in CVSS 4.0. Providers can disagree:
   one vector is enough for critical, and one is enough to prevent suppression.
 - 8.0 and 9.0 in the vector rows are fixed. `critical_cvss` does not move them; it moves only the EPSS row.
-- A vector without its own score (GHSA/OSV) uses the CVSS score that is in use for the CVE.
+- A vector without its own score (GHSA/OSV) uses the CVE.org or NVD score of the CVE. The severity label of an OSV
+  advisory never makes a CVE id critical.
 - A truncated, contradictory or CVSS 2.0 vector counts as unknown, so it never leads to suppression by impact.
 - An advisory without a CVE id is judged by the vector of its GHSA record and the score of its severity label (HIGH
   counts as 8.9). Without a vector the numbers under [Risk thresholds](#risk-thresholds) decide.
@@ -161,8 +162,8 @@ when their exploitation is confirmed.
 `suppress_below_cvss` is suppressed.
 
 A change of the rule, an upgrade included, sends nothing by itself. Each watched CVE is judged once under the new rule
-without a message. The exceptions are news: KEV, active exploitation, and a first score that makes the CVE critical
-still escalate. After that, new evidence under the same rule, such as a
+without a message. The exceptions are news: KEV, active exploitation, a first score that makes the CVE critical, and
+facts that changed in the same look and that the former rule would have reported too. After that, new evidence under the same rule, such as a
 first score or a new vector, raises a CVE once. After an upgrade the dashboard shows a notice while a CVE that the old
 rule judged is still watched, for 14 days as a rule. It goes away at once when `config.yml` states `level_rule`.
 
@@ -219,7 +220,7 @@ you care about more than the rest can be watched more strictly without editing t
 source with no block follows the global numbers, and a disabled source's block is not
 resolved until the source is enabled.
 
-A message's note names the bar that decided it (`CVSS >= 7.5, remote attack, ...`), so the
+Under `level_rule: cvss` a message's note names the bar that decided it (`CVSS >= 7.5, remote attack, ...`), so the
 text cannot claim a threshold the configuration no longer has. Changing a threshold is a
 change of rules, not of the world, so it does not send the backlog out: each watched CVE
 records the numbers it was judged under — its source's block when it has one — and the first
