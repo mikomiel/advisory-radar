@@ -1391,6 +1391,11 @@ def config_from_document(
         "watchlist must not contain a NUL byte",
     )
     watchlist_path = Path(watchlist) if isinstance(watchlist, str) else None
+    # The two files have different writers and locks, so sharing one path cannot be made safe at the write.
+    _require(
+        watchlist_path is None or watchlist_path.resolve() != state_path.with_name("secrets.json").resolve(),
+        "watchlist must not be secrets.json beside the state file: the stored notifier secrets are kept there",
+    )
     raw_hidden = document.get("hidden_source_hosts")
     if raw_hidden is not None:
         _require(

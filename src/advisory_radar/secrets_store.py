@@ -22,6 +22,7 @@ import contextlib
 import json
 import re
 import socket
+import stat
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -170,9 +171,11 @@ def read_records(path: Path) -> tuple[dict[str, dict], str]:
     was edited by hand, and no part of it is evidence of what was entered. A file that does not exist is empty.
     """
     try:
-        if not path.exists():
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
             return {}, ""
-        if not path.is_file():
+        if not stat.S_ISREG(mode):  # a link too: the save replaces the link and not what it leads to
             return {}, f"{SECRETS_NAME} is not a regular file"
         with path.open("rb") as stream:
             raw = stream.read(MAX_SECRETS_BYTES + 1)
