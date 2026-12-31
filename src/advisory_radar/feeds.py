@@ -464,6 +464,11 @@ _XHTML_BLOCKS = frozenset(
 _ATOM_MARKUP_TYPES = frozenset({"html", "xhtml", "text/html", "application/xhtml+xml"})
 
 
+#: What the XML parser raises for a document it cannot read. An encoding it does not know is a ``LookupError``, and
+#: one it does not support is a ``ValueError``.
+_XML_ERRORS = (ET.ParseError, LookupError, ValueError)
+
+
 def _text_of(node: ET.Element | None) -> str:
     if node is None:
         return ""
@@ -526,7 +531,7 @@ def parse_rss(body: bytes) -> FeedExport:
     """
     try:
         root = ET.fromstring(body)
-    except ET.ParseError as exc:
+    except _XML_ERRORS as exc:
         raise RssError(f"feed is not XML: {exc}") from exc
     if root.tag == "rss" or root.tag.endswith("}rss"):
         return _rss_2_export(root)
@@ -718,7 +723,7 @@ def parse_opml(body: bytes) -> tuple[tuple[str, str, str], ...]:
     """
     try:
         root = ET.fromstring(body)
-    except ET.ParseError as exc:
+    except _XML_ERRORS as exc:
         raise FeedError(f"OPML is not XML: {exc}") from exc
     if _local(root.tag) != "opml":
         raise FeedError("document is not OPML")
@@ -808,7 +813,7 @@ _HTML_HEAD_BYTES = 1024
 def _looks_like_html(body: bytes) -> bool:
     try:
         return _local(ET.fromstring(body).tag) == "html"
-    except (ET.ParseError, ValueError):
+    except _XML_ERRORS:
         head = body.lstrip(b"\xef\xbb\xbf")[:_HTML_HEAD_BYTES].lower()
         return b"<!doctype html" in head or b"<html" in head
 

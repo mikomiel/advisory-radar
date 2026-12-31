@@ -58,7 +58,8 @@ your first Debian source replaces `*` with the packages of your products, and th
 product that has no Debian package adds no Debian source, so `*` stays until then. If you run a
 product that is not in this catalogue, add its Debian packages on `/watchlist`. When a Debian source
 is already configured, a box on the page asks whether to keep only the packages of your products; it is
-ticked while no list is saved. When your list has a product of your own, `*` stays, and the picker
+ticked while no list is saved. The save is refused when the box is ticked and none of your products has a
+Debian package: clear the box to keep every Debian advisory. When your list has a product of your own, `*` stays, and the picker
 shows that it is there. All other rows, packages and exclusions of a saved list stay, and the picker
 only adds to it.
 
@@ -72,13 +73,15 @@ tick the box for the Debian packages too. Until then, the new sources use your l
 a list, every advisory they carry is in scope.
 
 The picker also names every listed product whose security feed is not among your sources, for example
-because you removed the source. Tick the feed to add it.
+because you removed the source. Tick the feed to add it. It also names every listed product whose Debian
+packages your list does not keep while you have a Debian source. Tick the Debian feed of that product to
+add the packages.
 
 ## What the catalogue does not promise
 
 Coverage is not complete. The catalogue holds a few dozen products, and the picker marks each
-product that has **no feed of its own; found only through a broad source**. Without the broad
-source, such a product brings no alerts at all. A vendor can also publish an advisory that none of
+product that has **no feed of its own; found only through a broad source**. The catalogue then has only
+the GitHub advisory feed for it. Other sources that you configured can still carry it. A vendor can also publish an advisory that none of
 these feeds carries.
 
 A GitHub workflow of this project reads every catalogue feed once a week and reports redirects,

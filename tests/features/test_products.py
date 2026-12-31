@@ -288,6 +288,52 @@ def test_a_feed_for_a_present_product_brings_its_debian_packages(panel, tmp_path
     assert added_urls(tmp_path) == [DSA]
 
 
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_missing_debian_packages_can_be_added_when_the_feed_is_already_a_source(
+    panel, tmp_path, monkeypatch, interrupted
+):
+    openssl = {"id": "openssl", "aliases": ["openssl"], "domains": []}
+    write_scope(tmp_path, products=[openssl])
+    assert "drops the Debian advisories" not in panel.get("/watchlist/products").text, "there is no Debian source"
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    if interrupted:
+        with monkeypatch.context() as patch:
+            patch.setattr(watchlist, "save_json", fail)
+            assert pick(panel, feed=f"openssl {DSA}").status_code == 500
+    else:
+        assert pick(panel, product="nginx").status_code == 303, "another product brings the shared feed"
+    assert DSA in added_urls(tmp_path) and "openssl" not in read_scope(tmp_path)["debian_source_packages"]
+    page = panel.get("/watchlist/products").text
+    assert "drops the Debian advisories about their packages: OpenSSL." in page
+    assert page.count("add its Debian packages to your list") == 1
+    before = added_urls(tmp_path)
+    assert pick(panel, feed=f"openssl {DSA}").status_code == 303
+    assert "openssl" in read_scope(tmp_path)["debian_source_packages"] and added_urls(tmp_path) == before
+    assert "drops the Debian advisories" not in panel.get("/watchlist/products").text
+
+
+def test_narrowing_without_a_debian_package_is_refused(panel, tmp_path):
+    assert pick(panel, product="openssl").status_code == 303
+    scope_path(tmp_path).unlink()
+    refused = pick(panel, product="ollama", narrow="1")
+    assert refused.status_code == 400 and "Clear the box to keep every Debian advisory" in refused.text
+    assert "value='ollama' checked" in refused.text and not scope_path(tmp_path).exists()
+    assert pick(panel, product="ollama").status_code == 303
+    assert read_scope(tmp_path)["debian_source_packages"] == ["*"]
+
+
+def test_a_watchlist_path_that_is_not_live_yet_refuses_the_save(panel, tmp_path):
+    before = write_scope(tmp_path)
+    path = tmp_path / "config.yml"
+    path.write_text(path.read_text() + f"watchlist: {tmp_path / 'data' / 'other.json'}\n")
+    refused = pick(panel, product="n8n")
+    assert refused.status_code == 400 and "not live yet" in refused.text
+    assert read_scope(tmp_path) == before and not added_urls(tmp_path)
+
+
 def test_noisy_and_broad_feeds_are_added_only_when_ticked(panel, tmp_path):
     noisy = "https://docs.gitlab.com/releases/patch-releases.xml"
     assert pick(panel, product="gitlab", feed=f"gitlab {noisy}", broad="1").status_code == 303

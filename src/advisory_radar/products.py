@@ -146,6 +146,14 @@ def load_catalogue(path: Path = CATALOGUE) -> Catalogue:
     return parse_catalogue(document)
 
 
+def missing_packages(product: CatalogueProduct, patterns: Iterable[str]) -> list[str]:
+    """The Debian packages of ``product`` that no pattern keeps, so a Debian source drops their advisories."""
+    patterns = tuple(patterns)
+    return [
+        name for name in product.debian_packages if not any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+    ]
+
+
 def extend_scope(
     document: Mapping | None,
     chosen: Iterable[CatalogueProduct],
@@ -168,9 +176,10 @@ def extend_scope(
     known = present <= {product.id for product in (*listed, *chosen)}
     replaced = narrow_packages and known and "*" in base["debian_source_packages"]
     needing = (*listed, *chosen) if replaced else chosen
-    wanted = list(dict.fromkeys(package for product in needing for package in product.debian_packages))
-    packages = [name for name in base["debian_source_packages"] if not (replaced and wanted and name == "*")]
-    packages += [name for name in wanted if not any(fnmatch.fnmatchcase(name, pattern) for pattern in packages)]
+    replaced = replaced and any(product.debian_packages for product in needing)
+    packages = [name for name in base["debian_source_packages"] if not (replaced and name == "*")]
+    for product in needing:
+        packages += missing_packages(product, packages)
     return {
         **base,
         "debian_source_packages": packages,

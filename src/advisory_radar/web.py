@@ -6311,6 +6311,13 @@ def create_app(
         every_package = document is None or "*" in document["debian_source_packages"]
         can_narrow = every_package and reads_debian(configured) and present <= {p.id for p in catalogue.products}
         narrow = "narrow" in chosen if ticked is not None else document is None
+        # A listed product whose Debian advisories the list drops: a save that stopped before the watchlist was
+        # written, or a Debian source that came with another product.
+        dropped = {
+            product.id: ", ".join(products.missing_packages(product, document["debian_source_packages"]))
+            for product in catalogue.products
+            if document is not None and product.id in present and reads_debian(configured)
+        }
 
         def box(name: str, value: str, label: str) -> str:
             checked = " checked" if value in chosen.get(name, ()) else ""
@@ -6319,12 +6326,14 @@ def create_app(
                 f"value='{esc(value)}'{checked}> {label}</label>"
             )
 
-        def feed_line(feed: products.Feed, offer: str) -> str:
+        def feed_line(feed: products.Feed, offer: str, packages: str = "") -> str:
             shown = f"<span class='mono small'>{esc(feed.url)}</span>"
             if not feed.security_only:
                 shown += " " + _badge("release news, noisy", "warning")
             if feed.url in configured:
                 state = _badge("already a source", "ok") if configured[feed.url] else _badge("source is off", "warning")
+                if packages and offer and reads_debian([feed.url]):
+                    return offer.format(f"{shown} {state} add its Debian packages to your list: {esc(packages)}")
                 return f"<p>{shown} {state}</p>"
             return offer.format(shown) if offer else f"<p>{shown}</p>"
 
@@ -6347,7 +6356,7 @@ def create_app(
                     offer = "<p>{} <span class='muted small'>added with the product</span></p>"
                 else:
                     offer = box("feed", f"{product.id} {feed.url}", "{}")
-                cells.append(feed_line(feed, offer))
+                cells.append(feed_line(feed, offer, dropped.get(product.id, "")))
             if not product.feeds:
                 cells.append("<p class='muted'>no feed of its own; found only through a broad source</p>")
             elif not any(feed.security_only for feed in product.feeds):
@@ -6414,6 +6423,13 @@ def create_app(
             narrows += _notice(
                 f"In your list, but a security feed of theirs is not among your sources: {esc(', '.join(lacking))}. "
                 "Tick the feed below to add it.",
+                "warning",
+            )
+        unread = [product.name for product in catalogue.products if dropped.get(product.id)]
+        if unread:
+            narrows += _notice(
+                "In your list, but the list drops the Debian advisories about their packages: "
+                f"{esc(', '.join(unread))}. Tick the Debian feed below to add the packages.",
                 "warning",
             )
         broad = feed_line(catalogue.broad_feed, box("broad", "1", "{}"))
@@ -6546,6 +6562,12 @@ def create_app(
                 or expected != (watchlist.digest(document) if document else "")
             ):
                 return changed()
+            # The reload after the save would follow the file: the products would go to the old list and stay unread.
+            if any(base.get(key) != runtime.document.get(key) for key in ("watchlist", "state_path")):
+                return refuse(
+                    "the configuration file names another place for the watchlist, and that change is not live yet. "
+                    "Restart the program, then open this page again."
+                )
             present = {row["id"] for row in document["products"]} if document else set()
             touched = picked | {key for key, _ in ticked}
             orphans = sorted(touched - picked - present)
@@ -6564,6 +6586,11 @@ def create_app(
                 listed=[by_id[key] for key in by_id if key in present],
                 narrow_packages="narrow" in form if reads_debian(configured) else reads_debian(new_feeds),
             )
+            if "narrow" in form and "*" in scope["debian_source_packages"]:
+                return refuse(
+                    "the box for the Debian packages has no effect, because no product in your list has a Debian "
+                    "package. Clear the box to keep every Debian advisory, or tick a product that has one."
+                )
             narrowed = (
                 document is not None
                 and "*" in document["debian_source_packages"]

@@ -46,6 +46,8 @@ def run(*answers, feed: Feed = FEED):
         ((301, {"Location": "https://feeds.example.com/new.xml"}, b""), "https://feeds.example.com (path"),
         ((404, {}, b""), "HTTP 404"),
         ((200, {}, b"<rss"), ""),
+        ((200, {}, b"<?xml version='1.0' encoding='no-such-encoding'?><rss/>"), "unknown encoding"),
+        ((200, {}, b"<?xml version='1.0' encoding='euc-jp'?><rss/>"), "not supported"),
         ((200, {}, b"<html><link rel='alternate' type='application/rss+xml' href='https://[::1'></html>"), ""),
         ((200, {}, rss()), "no entries"),
         ((200, {}, rss("Wed, 01 Oct 2098 00:00:00 +0000")), "92 days old"),
