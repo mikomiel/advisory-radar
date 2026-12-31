@@ -687,7 +687,8 @@ def _file_history(previous: object, path: Path) -> dict:
     seen, at = record.get("seen"), record.get("at")
     imported = record.get("outcome") == "imported" and isinstance(seen, str) and type(at) is int
     if imported and not seen.startswith("merge:"):
-        files, unrecorded_at = {seen: at} | (files if usable else {}), 0
+        files, unrecorded_at = dict(files) if usable else {}, 0
+        files.setdefault(seen, at)  # an older time that is already known stays
     elif not usable:
         files = {}
         if type(unrecorded_at) is not int:
