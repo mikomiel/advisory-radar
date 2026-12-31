@@ -184,7 +184,7 @@ def test_a_late_kev_addition_keeps_the_title_and_the_link_of_the_panel():
     assert "Vendor note" in message["title"] and "https://vendor.example.com/a" in message["body"]
 
 
-def test_a_message_about_another_cve_of_the_advisory_told_nothing_about_this_one():
+def test_a_message_about_another_cve_of_the_advisory_told_nothing_about_this_one(tmp_path):
     state, other = in_panel(), "CVE-2099-0999"
 
     def http(method, url, headers, body):
@@ -196,6 +196,10 @@ def test_a_message_about_another_cve_of_the_advisory_told_nothing_about_this_one
     classify(state, http, f"{CVE} {other}", now=NOW + DAY)
     sent = deliver_one(state, NOW + DAY)
     assert sent["cves"] == [other] and CVE not in sent["title"] + sent["body"]
+    # The delivery names both identifiers, and the page of this CVE still says what will send a message about it.
+    assert [event["ids"] for event in state["deliveries"].values()] == [[CVE, other]]
+    page = client(tmp_path, state=state).get("/advisories/" + core_token(CVE)).text
+    assert "What happened later is listed below." in page and "one message is sent" in page
     late = NOW + 40 * DAY
     core._prune(state, late)
     core.sweep_kev(state, {CVE: late // DAY}, late, thresholds=TAKEOVER)

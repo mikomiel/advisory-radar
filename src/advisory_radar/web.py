@@ -1662,7 +1662,7 @@ def _seen_advisory(
     evidence: tuple[str, str] | None = None,
     measured: str = "",
     unsent: Mapping | None = None,
-    is_cve: bool = False,
+    identifier: str = "",
 ) -> str:
     """The detail page for an identifier the state has seen: the snapshot, or only what the seen record holds.
 
@@ -1693,7 +1693,10 @@ def _seen_advisory(
             *([evidence] if evidence else []),
             ("Advisory", _external_link(unsent.get("link")) or "<span class='muted'>not recorded</span>"),
         ]
-        told = any(core.channel_accepted(event) for _, event in events)
+        # Only a message that names this CVE told about it: ``events`` also has those about another CVE of the advisory.
+        told = any(
+            core.channel_accepted(event) and identifier in _stored_strings(event.get("cves")) for _, event in events
+        )
         return (
             f"<p class='lead'><b>{esc(_field(unsent.get('title')))}</b></p>"
             "<p>When this advisory was first seen, it was judged and no message was delivered for it, so a tag and a "
@@ -1701,7 +1704,7 @@ def _seen_advisory(
             + (
                 "<p>It was recorded as a warning, and <code>warnings: panel</code> keeps warnings here. If it becomes "
                 "critical while it is watched, or is added to CISA KEV later, one message is sent.</p>"
-                if outcome == "panel" and is_cve and not told  # Only a CVE is watched.
+                if outcome == "panel" and identifier.startswith("CVE-") and not told  # Only a CVE is watched.
                 else ""
             )
             + _facts(facts)
@@ -3847,7 +3850,7 @@ def create_app(
                     evidence,
                     _measured_values(state, _cves_of(identifier, snapshot, unsent)),
                     unsent,
-                    is_cve=identifier.startswith("CVE-"),
+                    identifier,
                 )
             else:
                 body = _queued_advisory(
