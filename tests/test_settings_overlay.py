@@ -1263,6 +1263,9 @@ NOTIFIER_DESTINATIONS = {
     "matrix_webhook": ("url",),
     "ntfy": ("url",),
     "gotify": ("url",),
+    # Pushover posts to a fixed endpoint, so no key can move its credentials.
+    "pushover": (),
+    "slack_webhook": ("url",),
     "smtp": ("host", "port", "use_tls", "implicit_tls"),
     # The log notifier writes to the application log and sends nothing anywhere, so it has no destination.
     "log": (),
@@ -1292,6 +1295,7 @@ OWNED_NOTIFIERS = {
     "matrix_webhook": {"type": "matrix_webhook", "url": "${N_URL}"},
     "ntfy": {"type": "ntfy", "url": "${N_URL}", "topic": "alerts"},
     "gotify": {"type": "gotify", "url": "${N_URL}", "token": "${N_TOKEN}"},
+    "slack_webhook": {"type": "slack_webhook", "url": "${N_URL}"},
 }
 
 

@@ -1,5 +1,5 @@
 # Notifiers
-Eight notifier types are built in, and the table below is the whole catalogue: a **required** key has no
+Ten notifier types are built in, and the table below is the whole catalogue: a **required** key has no
 default, an **optional** one may be left out. A **reference** key holds the name of an environment variable,
 written `${NAME}` or `${NAME_FILE}`, and never the secret itself: the settings page accepts nothing else for it,
 and it only names a variable the YAML lists under `overlay_references` (see `configuration.md`, "Which variables
@@ -14,6 +14,8 @@ file; the page says so before anything is submitted. The same catalogue is on th
 | `matrix_webhook` | A Matrix Hookshot or Element webhook; the bridge renders the Markdown. | `url` | `enabled` | `url` | - |
 | `ntfy` | An ntfy topic, published through the server's JSON API. | `url`, `topic` | `priority`, `token`, `username`, `password`, `enabled` | `url`, `token`, `password` | - |
 | `gotify` | A Gotify server, posted to `/message` with the application token. | `url`, `token` | `priority`, `enabled` | `url`, `token` | - |
+| `pushover` | Pushover's message API, with an application token and a user or group key. | `token`, `key` | `priority`, `enabled` | `token`, `key` | - |
+| `slack_webhook` | A Slack incoming webhook; the advisory text is sent as plain text. | `url` | `enabled` | `url` | - |
 | `smtp` | Email through an SMTP server, over STARTTLS (587) or implicit TLS (465). | `host`, `from`, `to` | `port`, `username`, `password`, `use_tls`, `implicit_tls`, `enabled` | `password` | - |
 | `log` | Writes each message to the application log and delivers nothing, for a shadow run. | - | `enabled` | - | - |
 
@@ -21,6 +23,12 @@ Every type can be added from the web UI, and only `headers` has to be written in
 unique across sources and notifiers, and a notifier is built when it is enabled. The config validator accepts
 any notifier key on any type and the builder ignores the keys it does not read, so the page shows only the keys
 of the type you chose.
+
+`ntfy`, `pushover`, `slack_webhook`, `smtp` and `log` show text as it arrives, so they get the message with the
+Markdown removed, and so does the `gotify` title. A URL that came from feed text gets a zero-width space after its `:`, so a client does not
+make it a link; the advisory link stays a normal URL. An address that the ntfy `click` rule below refuses, such as
+an internal name or an IP address, is replaced by `…`, and so is one too long for the message.
+The other channels get the Markdown.
 
 ## Adding a notifier from the web UI
 Open `/config#notifiers`. The table there lists every type with what it needs; **Add** opens a form for that
@@ -83,9 +91,14 @@ notifiers:
     key: ${APPRISE_KEY}
 ```
 
+A persistent configuration (the saved URLs behind the key) must tag its URLs with both `critical` and `warning`.
+The request is tagged with the message's severity, and Apprise delivers a tagged request only to URLs that carry
+that tag. An untagged URL receives nothing.
+
 ## discord_webhook
-Posts the bold title and the body to the channel webhook, cut to 1900 characters. The webhook URL is itself the
-credential, so it is a reference.
+Posts the bold title and the body to the channel webhook, cut to 1900 characters, with
+`allowed_mentions: {parse: []}` so that no text pings anyone. The webhook URL is itself the credential, so it is a
+reference.
 
 ```yaml
 notifiers:
@@ -112,7 +125,10 @@ notifiers:
 ```
 
 ## matrix_webhook
-Posts `{msgtype: m.text, text}` with the bold title and the body, cut to 4000 characters.
+Posts `{msgtype: m.text, text}` with the bold title and the body, cut to 4000 characters. A Matrix Hookshot
+generic webhook does not take the type from that `msgtype`: it posts `m.notice` unless a transformation function
+sets another type. Many clients do not announce notices, so set `m.text` in a transformation function if an alert
+has to notify.
 
 ```yaml
 notifiers:
@@ -124,7 +140,8 @@ notifiers:
 ## ntfy
 Publishes UTF-8 JSON to the server root with the `topic` in the document. `url` is the server, `priority` runs
 from 1 to 5 and defaults to 3. `message` sends the body without repeating `title` (falling back to `title` when
-the body is empty). `click` is included only for a public `https://` link that passes the notification URL guard
+the body is empty). Both are sent as plain text. `message` is cut to 3500 characters and 4096 UTF-8 bytes without
+splitting a character, and a cut keeps the advisory link whole. `click` is included only for a public `https://` link that passes the notification URL guard
 (ASCII host, no userinfo or percent-encoded authority, no control/whitespace/markup characters, not a
 single-label host, an IP literal including shorthand/hex/octal IPv4, or `internal`/`local`/`localhost`/`home.arpa`
 and their subdomains, and not listed in `hidden_source_hosts`).
@@ -161,7 +178,7 @@ notifiers:
 
 ## gotify
 Posts to `<url>/message` with the application `token` sent in the `X-Gotify-Key` header (never in the URL query
-string). `priority` defaults to 5.
+string). `priority` defaults to 5. `title` is sent as plain text and `message` as Markdown.
 
 ```yaml
 notifiers:
@@ -172,12 +189,47 @@ notifiers:
     priority: 5
 ```
 
+## pushover
+Posts JSON to `https://api.pushover.net/1/messages.json`. `token` is the application token and `key` is your user
+key or a group key; both are reference keys. `priority` is an integer from -2 to 1 and defaults to 0. Priority 2
+(emergency) is refused, because it needs receipt handling. `title` is cut to 250 characters and `message` to 1024,
+both as plain text, so a long message or digest loses its end and closes with `…`; a cut keeps the advisory link whole, or leaves it out when it is too long. A guarded advisory
+link (the same rule as ntfy's `click`) of at most 512 characters is also sent as `url`. An HTTP 200 whose JSON
+says another `status` than 1 does not count as delivered. The limits are those of the
+[Pushover API](https://pushover.net/api).
+
+A Pushover message that was parked after HTTP 429 means that the application's monthly limit is used up. Release
+it after the limit resets.
+
+```yaml
+notifiers:
+  - id: pushover
+    type: pushover
+    token: ${PUSHOVER_TOKEN}
+    key: ${PUSHOVER_USER_KEY}
+    priority: 0
+```
+
+## slack_webhook
+Posts to a Slack [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/).
+The webhook URL is itself the credential, so it is a reference, and it has to be `https`. The message is a header
+(title, cut to 150 characters), one `plain_text` section with the body (cut to 3000 characters) and, for a guarded
+advisory link only, a final section that holds nothing but that link. `plain_text` shows markup and mentions as
+typed; the notification fallback `text` carries the title with `&`, `<` and `>` escaped.
+
+```yaml
+notifiers:
+  - id: slack
+    type: slack_webhook
+    url: ${SLACK_WEBHOOK_URL}
+```
+
 ## smtp
 Sends one mail through `smtplib`, setting `Date` and `Message-ID` headers and logging a redacted warning on
 delivery errors. `to` takes one address, a comma-separated string, or a YAML list of addresses; empty values and
 CR/LF characters in `from` or `to` are refused. `use_tls: true`, the default,
 upgrades the connection with STARTTLS (port 587 is the default); `implicit_tls: true` is TLS from the first byte,
-for port 465. The server certificate is always validated. `username` and `password` are optional, and a login is
+for port 465. Subject and body are sent as plain text. The server certificate is always validated. `username` and `password` are optional, and a login is
 attempted only when `username` is set. Only `password` is a reference key: `host`, `port` and the TLS flags are
 plain keys, which is why the overlay pins them to the YAML when the YAML owns the password.
 
@@ -195,8 +247,8 @@ notifiers:
 ```
 
 ## log
-Writes each message to the application log at INFO level and delivers nothing, so a shadow run can record what
-would have been sent.
+Writes each message as plain text to the application log at INFO level and delivers nothing, so a shadow run can
+record what would have been sent.
 
 ```yaml
 notifiers:
