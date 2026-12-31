@@ -1361,6 +1361,89 @@ def test_an_upload_between_merges_and_a_lost_state_do_not_refresh_a_file(tmp_pat
     assert merge(201).data_at == NOW
 
 
+def _one_file_without_times(tmp_path, *, lost_by: str):
+    """One drop file imported on day 0 with no per-file times on record, and a ``look(day)`` that runs one pass."""
+    directory, state_path, state = tmp_path / "drop", tmp_path / "state.json", {}
+    path = inventory.inventory_path(state_path)
+    directory.mkdir()
+    drop(directory, "host-a.json", cyclonedx(sbom_component(PACKAGE, "2.3.1")))
+
+    def look(day: int, mode: str = "merge") -> Inventory:
+        loaded = inventory.refresh(state_path, directory, state, NOW + day * DAY, mode=mode)
+        assert loaded is not None
+        return loaded
+
+    look(0, "latest" if lost_by == "latest" else "merge")
+    if lost_by == "upgrade":
+        _as_written_before_file_times(path, state)
+    assert "files" not in state["inventory_drop"]
+    return directory, path, state, look
+
+
+@pytest.mark.parametrize("uploaded", [False, True])
+@pytest.mark.parametrize("refused_by", ["half-written", "symlink", "half-written-latest"])
+@pytest.mark.parametrize("lost_by", ["upgrade", "latest"])
+def test_a_refusal_without_file_times_does_not_make_restored_content_new(tmp_path, lost_by, refused_by, uploaded):
+    directory, path, state, look = _one_file_without_times(tmp_path, lost_by=lost_by)
+    whole = (directory / "host-a.json").read_bytes()
+    if uploaded:
+        upload = cyclonedx(sbom_component("up-lib", "1.0.0"))
+        inventory.save(path, inventory.parse(upload, name="up.json", now=NOW + 150 * DAY, origin="upload"))
+    for day in (197, 198):
+        drop(directory, "host-a.json", whole[: len(whole) // 2 - day % 2])
+        if refused_by == "symlink":
+            (directory / "host-a.json").unlink()
+            (directory / "host-a.json").symlink_to(tmp_path / f"elsewhere-{day}")
+        look(day, "latest" if refused_by == "half-written-latest" else "merge")
+        assert state["inventory_drop"]["outcome"] == "refused"
+    (directory / "host-a.json").unlink()
+    drop(directory, "host-a.json", whole)
+    stored = look(200)
+    assert state["inventory_drop"]["outcome"] == "imported"
+    assert stored.data_at == NOW and _verdict(stored, 200) == ("unknown", "stale")
+    drop(directory, "host-a.json", cyclonedx(sbom_component(PACKAGE, "2.3.1"), sbom_component("new", "1.0.0")))
+    assert look(201).data_at == NOW + 201 * DAY, "once a merge has recorded the times, a change is new again"
+
+
+@pytest.mark.parametrize("retry", ["re-read-fails", "changed-content", "new-file"])
+@pytest.mark.parametrize("times_recorded", [False, True])
+def test_a_retry_mid_merge_leaves_the_recorded_outcome_unchanged(tmp_path, monkeypatch, times_recorded, retry):
+    directory, path, state, look = _one_file_without_times(tmp_path, lost_by="upgrade")
+    if times_recorded:
+        look(1)
+        assert state["inventory_drop"]["files"]
+    before, kept = json.dumps(state), path.read_bytes()
+    drop(directory, "host-a.json", _rebuilt("2.0.0"))
+    real_read, reads = inventory._read, []
+
+    def racing_read(target: Path) -> bytes:
+        reads.append(target.name)
+        if len(reads) == 2:
+            if retry == "re-read-fails":
+                raise FileNotFoundError("gone")
+            drop(directory, "host-a.json" if retry == "changed-content" else "host-c.json", _rebuilt("3.0.0"))
+        return real_read(target)
+
+    monkeypatch.setattr(inventory, "_read", racing_read)
+    look(100)
+    assert len(reads) == 2 and path.read_bytes() == kept
+    assert json.dumps(state) == before
+
+
+def test_a_merge_that_cannot_be_stored_keeps_the_time_its_content_was_first_read(tmp_path, monkeypatch):
+    directory, _, _, look = _one_file_without_times(tmp_path, lost_by="upgrade")
+    look(1)
+    drop(directory, "host-a.json", _rebuilt("2.0.0"))
+
+    def full_disk(target, document):
+        raise OSError("no space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(inventory, "save", full_disk)
+        look(10)
+    assert look(200).data_at == NOW + 10 * DAY
+
+
 def test_latest_mode_counts_from_the_import_and_records_no_file_times(tmp_path):
     directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
     directory.mkdir()

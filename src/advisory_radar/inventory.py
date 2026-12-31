@@ -643,44 +643,52 @@ def _merge_digest(file_digests: list[tuple[str, str]]) -> str:
     return digest.hexdigest()
 
 
-def _record_refusal(
-    state: dict, seen: str, shown: str, now: int, error: str, files: dict[str, int] | None = None
-) -> None:
+def _record_refusal(state: dict, seen: str, shown: str, now: int, error: str, history: dict) -> None:
     LOG.warning("inventory file %s was refused (%s); the previous inventory stays", shown, error)
     state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "refused", "error": error}
-    if files is not None:
-        state["inventory_drop"]["files"] = files
+    state["inventory_drop"] |= history
 
 
-def _time_before_history(previous: object, path: Path, now: int) -> int:
+def _time_before_history(previous: object, path: Path) -> int | None:
     """The time to give a drop file's content when no per-file times are recorded (the first merge after an
-    upgrade, a lost state): the last import from the drop directory, so that unrecorded data does not look new."""
+    upgrade, a lost state): the last import from the drop directory, so that unrecorded data does not look new.
+    ``None`` when no such import is known."""
     if isinstance(previous, dict) and previous.get("outcome") == "imported" and type(previous.get("at")) is int:
         return previous["at"]
     try:
         stored = load(path)
     except InventoryError:
         stored = None
-    return stored.data_at if stored is not None and stored.origin == "drop" else now
+    return stored.data_at if stored is not None and stored.origin == "drop" else None
 
 
-def _recorded_times(previous: object) -> dict[str, int] | None:
-    """The per-file times of the last look in merge mode. An older release and ``latest`` mode replace the whole
-    ``state["inventory_drop"]`` when they import, so times that miss their import are gone and not out of date."""
-    files = previous.get("files") if isinstance(previous, dict) else None
-    usable = isinstance(files, dict) and all(type(value) is int and value >= 0 for value in files.values())
-    return files if usable else None
+def _file_history(previous: object, path: Path) -> dict:
+    """What is known of when drop files got their content, as the fields every refusal must carry on.
+
+    ``files`` has the per-file times of the last look in merge mode. An older release and ``latest`` mode replace the
+    whole ``state["inventory_drop"]`` when they import, so times that miss their import are gone and not out of date.
+    ``unrecorded_at`` is there while the times are incomplete: content that ``files`` does not list may be as old as
+    that. It stays until a merge succeeds, because a refused pass cannot tell what a half-written file held before.
+    """
+    record = previous if isinstance(previous, dict) else {}
+    files, unrecorded_at = record.get("files"), record.get("unrecorded_at")
+    history: dict = {}
+    if isinstance(files, dict) and all(type(value) is int and value >= 0 for value in files.values()):
+        history["files"] = files
+    elif type(unrecorded_at) is not int:
+        unrecorded_at = _time_before_history(previous, path)
+    if type(unrecorded_at) is int:
+        history["unrecorded_at"] = unrecorded_at
+    return history
 
 
-def _content_times(previous: object, path: Path, digests: list[str], now: int) -> dict[str, int]:
+def _content_times(history: dict, digests: list[str], now: int) -> dict[str, int]:
     """When the content of each drop file was first seen, together with the times already on record.
 
     Keyed by content digest, so an identical rewrite or a rename keeps its time. A digest that is not present now
     stays until the next successful merge: a file caught half-written must not look new once it is whole again.
     """
-    known, unrecorded = _recorded_times(previous), now
-    if known is None:
-        known, unrecorded = {}, _time_before_history(previous, path, now)
+    known, unrecorded = history.get("files", {}), history.get("unrecorded_at", now)
     times = {digest: known.get(digest, unrecorded) for digest in digests}
     # Bounded for a directory that is refused for months. The oldest are kept, because they are the ones that count.
     absent = sorted((at, digest) for digest, at in known.items() if digest not in times)
@@ -699,7 +707,7 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
     except InventoryError as exc:
         seen = "merge-overflow"
         if seen != last:
-            _record_refusal(state, seen, "drop directory", now, str(exc), _recorded_times(previous))
+            _record_refusal(state, seen, "drop directory", now, str(exc), _file_history(previous, path))
         return
     if not entries:
         return
@@ -717,7 +725,7 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
         if error:
             seen = _entries_fingerprint(entries, error)
             if seen != last:
-                _record_refusal(state, seen, display_name(name), now, error, _recorded_times(previous))
+                _record_refusal(state, seen, display_name(name), now, error, _file_history(previous, path))
             return
     file_digests: list[tuple[str, str]] = []
     for name, _ in entries:
@@ -727,16 +735,18 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
             error = str(exc) if isinstance(exc, InventoryError) else "the file could not be read"
             seen = _entries_fingerprint(entries, error)
             if seen != last:
-                _record_refusal(state, seen, display_name(name), now, error, _recorded_times(previous))
+                _record_refusal(state, seen, display_name(name), now, error, _file_history(previous, path))
             return
         file_digests.append((name, hashlib.sha256(data).hexdigest()))
-    # Recorded before the merge can be refused: a bad file must not delay the time of a good one.
-    times = _content_times(previous, path, [digest for _, digest in file_digests], now)
-    if isinstance(previous, dict):
-        previous["files"] = times
+    history = _file_history(previous, path)
+    times = _content_times(history, [digest for _, digest in file_digests], now)
+    history["files"] = times
     combined = _merge_digest(file_digests)
     seen = f"merge:{combined}"
     if seen == last:
+        previous |= history
+        if previous.get("outcome") == "imported":
+            previous.pop("unrecorded_at", None)  # every merged file is present, so the times are complete
         return
     totals = {"components": 0, "findings": 0, "call-analysis groups": 0}
     components: dict[tuple[str, str, str], dict] = {}
@@ -807,7 +817,8 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
             "findings": list(findings.values()),
         }
     except InventoryError as exc:
-        _record_refusal(state, seen, shown, now, str(exc), times)
+        # With the times: a bad file must not delay the time of a good one.
+        _record_refusal(state, seen, shown, now, str(exc), history)
         return
     initial = _entries_snapshot(entries)
     try:
@@ -822,6 +833,8 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
         save(path, document)
     except OSError:
         LOG.warning("inventory file %s could not be stored; the next pass tries again", shown)
+        if isinstance(previous, dict):
+            previous |= history  # the content was read in full, so a full disk must not make it look newer later
         return
     LOG.info("inventory: imported %s from the drop directory", shown)
     state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "imported", "error": ""}
@@ -871,7 +884,7 @@ def pick_up(directory: Path, state: dict, path: Path, now: int, *, mode: str = "
     if seen == last:
         return
     if document is None:
-        _record_refusal(state, seen, shown, now, error)
+        _record_refusal(state, seen, shown, now, error, _file_history(previous, path))
         return
     try:
         save(path, document)

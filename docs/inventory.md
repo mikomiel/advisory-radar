@@ -146,7 +146,8 @@ if the host is gone.
   last import from the directory. After an upgrade with unchanged files that is the time of the last
   merge, so a file that had stopped changing before it is noticed `inventory.max_age_days` after that
   merge at the latest. If files changed between the upgrade and that pass, they cannot be told apart
-  and all get the older time until each changes again.
+  and all get the older time until each changes again. If a pass is refused before a merge succeeds,
+  `inventory_drop.unrecorded_at` keeps that older time for all content without a recorded time.
 - An older release reads the newer `inventory.json` but ignores these times and counts from the
   import.
 
