@@ -2999,11 +2999,6 @@ def _queue_escalation(
     )
 
 
-def _unheard(event: Mapping) -> bool:
-    """Whether the operator dropped the message before any channel accepted it, so that it told nobody."""
-    return event.get("outcome") == "dropped" and not event.get("delivered_to")
-
-
 def _dropped_cves(state: Mapping, now: int) -> set[str]:
     """The CVEs of a message dropped less than a day ago: it comes back on the daily clock, not on a shorter one.
 
@@ -3019,26 +3014,12 @@ def _dropped_cves(state: Mapping, now: int) -> set[str]:
     }
 
 
-def _tells_kev(event: Mapping, cve: str, day: int, thresholds: Thresholds) -> bool:
-    """Whether a delivery event told its reader that ``cve``, added to KEV on ``day``, is listed there.
-
-    An event an earlier release wrote does not say so and is judged by what it holds. KEV is the first reason a CVE is
-    critical for, so a critical message queued after ``day`` named it, and so did a critical escalation on that day. A
-    first message of that day may have been critical for its vector or EPSS instead: it counts only when the score was
-    too low for either, because a second message costs less than a KEV addition nobody hears about.
-    """
-    told = _kev_cves(event)
-    if told is not None:
-        return cve in told
-    escalation = event.get("kind") == "escalation"
-    levels = event.get("levels")
-    level = event.get("tag") if escalation else levels.get(cve) if isinstance(levels, dict) else None
-    queued = (_queue_time(event) or _event_at(event)) // DAY
-    if level != "critical" or queued < day:
-        return False
-    scores = event.get("scores")
-    score = _number(scores.get(cve)) if isinstance(scores, dict) else None
-    return escalation or queued > day or score is None or score < thresholds.critical_cvss
+def _kev_reported(state: Mapping) -> set[str]:
+    """Every CVE that a queued, parked or delivered message already names as listed in KEV."""
+    deliveries = state.get("deliveries")
+    events = deliveries.values() if isinstance(deliveries, dict) else ()
+    messages = (*state["pending"], *state.get("parked", ()), *events)
+    return {cve for message in messages if isinstance(message, dict) for cve in _kev_cves(message) or ()}
 
 
 def sweep_kev(
@@ -3059,9 +3040,10 @@ def sweep_kev(
     however long ago the CVE was seen, whether or not anything was sent for it then, and also when it was already sent
     as critical for another reason. It costs no request, and an empty ``added`` queues nothing.
 
-    Nothing is marked when a message is queued. The delivery events are the record of what was told (``_tells_kev``),
-    and a message in the queue or the parked list still owes its own. A dropped message counts too: the operator who
-    dropped it has seen it.
+    Nothing is marked when a message is queued. The delivery events are the record of what was told
+    (``_kev_reported``), and a message in the queue or the parked list still owes its own. A dropped message counts
+    too: the operator who dropped it has seen it. An event that an earlier release wrote does not say which CVEs it
+    named as listed, so it does not count: a second message costs less than a KEV addition nobody hears about.
 
     ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
     when its CVE went on record after ``dateAdded``, or as already listed (``_unsent``).
@@ -3077,14 +3059,16 @@ def sweep_kev(
     unsent = {identifier for entry in waiting_entries for identifier in entry["ids"]} if fresh else set()
     owed: dict[str, int] = {}
     for cve, day in added.items():
+        if not fresh and now // DAY - day > KEV_SWEEP_DAYS:
+            continue
         record = state["seen"].get(cve)
-        if record is None and cve in unsent and now // DAY - day <= KEV_SWEEP_DAYS:
+        if record is None and cve in unsent:
             owed[cve] = day
         if not isinstance(record, dict) or record.get("outcome") == "filtered":
             continue
         # The first sight is when the first message was queued: quiet hours may have held it past the addition.
         late = record.get("kev") is not True and day >= seen_claim_time(record, deliveries) // DAY
-        if now // DAY - day <= KEV_SWEEP_DAYS and (fresh or late):
+        if fresh or late:
             owed[cve] = day
     if not owed:
         return []
@@ -3092,15 +3076,8 @@ def sweep_kev(
     def rules(cve: str, event: dict) -> Thresholds:
         return _entry_thresholds(state["watch"].get(cve) or event, thresholds, source_thresholds)
 
-    for entry in waiting_entries:
-        for cve in _kev_cves(entry) or ():
-            owed.pop(cve, None)
-    for event in deliveries.values():
-        if not isinstance(event, dict):
-            continue
-        for cve in owed.keys() & set(_stored_list(event.get("cves"))):
-            if _tells_kev(event, cve, owed[cve], rules(cve, event)):
-                del owed[cve]
+    for cve in owed.keys() & _kev_reported(state):
+        del owed[cve]
     # Oldest addition first: it is the next one to leave the window.
     ordered = sorted(owed, key=lambda cve: (owed[cve], cve))
     room = max(0, MAX_PARKED - sum(entry.get("tag") == "critical" for entry in state["pending"]))
@@ -3373,14 +3350,6 @@ def _adobe_list(http: Http, stored: object) -> tuple[adobe.Bulletin, ...] | str:
     return bulletins
 
 
-def _kev_reported(state: Mapping) -> set[str]:
-    """Every CVE that a queued, parked or delivered message already names as listed in KEV."""
-    deliveries = state.get("deliveries")
-    events = deliveries.values() if isinstance(deliveries, dict) else ()
-    messages = (*state["pending"], *state.get("parked", ()), *events)
-    return {cve for message in messages if isinstance(message, dict) for cve in _kev_cves(message) or ()}
-
-
 def adobe_pass(
     state: dict,
     http: Http,
@@ -3489,12 +3458,11 @@ def adobe_pass(
             continue
         # The ``kev`` source reports a CVE itself when this pass was off or failed for too long.
         reported = {*_stored_list(record.get("kev_told")), *_kev_reported(state)}
-        if reported.issuperset(listed):
-            record["kev_told"] = listed  # kept here, because the delivery events are pruned
-        else:
-            state["pending"].append(_queued(_adobe_kev_message(bulletin, listed, language), now))
-            record["exploited"] = True
-            record["kev_told"] = listed  # what the follow-up names; the ``kev`` source reports the others
+        news = [cve for cve in listed if cve not in reported]
+        record["kev_told"] = listed  # kept here, because the delivery events are pruned
+        if news:
+            state["pending"].append(_queued(_adobe_kev_message(bulletin, news, language), now))
+            record["exploited"] = True  # the ``kev`` source reports the CVEs that are added after this
             followed += 1
     for bulletin in fresh:
         detail = _adobe_detail(http, bulletin.apsb)

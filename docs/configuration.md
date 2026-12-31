@@ -643,13 +643,13 @@ takes `${NAME}` or `${NAME_FILE}`, and a key only the YAML can set, a `webhook` 
 `headers`, is named as such. Every other key a configured entry carries stays as written when its
 row is saved.
 
-A refused save of the Sources or the Notifiers form gives the page back with that form as it was
+A refused save of the Sources, the Notifiers or the Routes form gives the page back with that form as it was
 typed, the reason, fresh form state and nothing written. So does a test of an unsaved source that
 fails or cannot start, except that it gives back only the new-source block: the rows are drawn
 from what is saved, because the test was not about them and the page may be older than a save.
 Plain fields come back as typed. A credential field comes back only when it holds a whole
 `${NAME}` reference: a literal secret is refused and never shown again, and a reference is never
-replaced by the value it names. The Settings, Risk thresholds and Routes forms and the OPML
+replaced by the value it names. The Settings and Risk thresholds forms and the OPML
 import are not catalogue-driven and still answer a refusal with a short page that keeps nothing of
 what was typed. A form that went stale is still refused with `409`, on the page it always had.
 
@@ -1020,15 +1020,16 @@ suppressed). The message quotes the first one when the state still has it.
   message is its own decision: dropping the follow-up of a bulletin does not drop an escalation for one of its CVEs.
   The one exception is a CVE that is still watched: the daily re-evaluation queues its dropped escalation again.
 - If the CVE's first message is still queued or parked, that message goes first and the escalation follows it. A first
-  message that stays parked for more than 30 days after the addition gets no escalation.
+  message that stays parked for more than 30 days after the addition gets no escalation, unless a `kev` source found
+  the row.
 - One pass queues at most 3 of these messages, the oldest addition first. The next passes queue the others. The
   escalations for rows that a `kev` source found count towards the same 3. Those that the daily re-evaluation of a
   watched CVE queues are not counted. While 50 critical messages wait, because no channel accepts them, none is added.
 - The day comes from the catalogue's `dateAdded`, which `kev.json` keeps. A cached copy that an earlier release wrote
   has no days: it sends nothing, and the pass downloads the whole catalogue once to learn them. When the catalogue
   cannot be read, the days in the cached copy still count, and nothing is removed.
-- After an upgrade, a critical first message that the earlier release sent on the day of the addition does not say
-  whether KEV was the reason. When its CVSS alone could have been, the addition is reported once more.
+- A message that an earlier release sent does not say which CVEs it named as in KEV. After an upgrade, an addition of
+  the last 30 days that such a message reported is therefore reported once more.
 
 **What this does not do.** The state keeps one measurement per CVE, not one per provider: a lookup reads CVE.org, NVD and
 EPSS together and is complete only when all of them answered in full, so a partial answer is asked again as a

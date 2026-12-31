@@ -1036,14 +1036,13 @@ def test_a_refused_or_parked_escalation_for_another_reason_does_not_silence_the_
 @pytest.mark.parametrize(
     ("record", "expected"),
     [
-        # An earlier release wrote no ``kev_cves``. A first message of the day of the addition is ambiguous when its
-        # score alone could make it critical, and is then reported; otherwise only KEV or SSVC can have decided it.
+        (on_record(0, "delivered", "critical", kev_cves=[LATE]), []),
+        # An earlier release wrote no ``kev_cves``, so nothing proves that its message named the addition.
         (on_record(0, "delivered", "critical", kev_cves=None), [LATE]),
-        (on_record(0, "delivered", "critical", kev_cves=None, scores={LATE: 5.0}), []),
-        (on_record(0, "delivered", "warning", kev_cves=None, scores={LATE: 5.0}), [LATE]),
+        (on_record(0, "delivered", "critical", kev_cves=None, scores={LATE: 5.0}), [LATE]),
     ],
 )
-def test_a_first_message_of_an_earlier_release_is_judged_by_what_it_holds(tmp_path, record, expected):
+def test_a_first_message_counts_only_when_it_says_that_it_named_the_addition(tmp_path, record, expected):
     prepare(tmp_path, **record)
     clock = Clock()
     net = Listed(clock, **{LATE: 0})
@@ -1052,7 +1051,7 @@ def test_a_first_message_of_an_earlier_release_is_judged_by_what_it_holds(tmp_pa
 
 
 @pytest.mark.parametrize("delivered", [True, False])
-def test_a_kev_escalation_of_an_earlier_release_is_not_sent_again(tmp_path, delivered):
+def test_a_kev_escalation_of_an_earlier_release_is_reported_once_more_after_it_was_delivered(tmp_path, delivered):
     record = on_record(10)
     escalation = {"kind": "escalation", "tag": "critical", "ids": [LATE], "cves": [LATE], "levels": {}, "source": "s"}
     escalation |= {"title": "t", "link": "", "queued_at": NOW - 2 * DAY}
@@ -1065,7 +1064,7 @@ def test_a_kev_escalation_of_an_earlier_release_is_not_sent_again(tmp_path, deli
     net = Listed(clock, **{LATE: 2})
     cfg = config(tmp_path, ids=("a",))
     assert run(cfg, net, clock) == run(cfg, net, clock) == 0
-    assert net.told() == ([] if delivered else [LATE])
+    assert net.told() == [LATE]
 
 
 def test_a_catalogue_without_days_sends_nothing_and_an_unreadable_one_uses_the_days_it_cached(tmp_path):
@@ -1802,8 +1801,11 @@ def test_a_kev_row_held_when_the_adobe_pass_is_switched_off_is_reported(tmp_path
         assert len(net.posts) == 1, "the pass is on again and does not repeat what the source reported"
     assert stored(tmp_path)["adobe"]["seen"]["APSB99-01"]["kev_told"] == [LATE], "outlives the delivery event"
     net.rows.append(kev_row("CVE-2099-1002", 0))
-    assert run(cfg, http, clock) == 0
-    assert len(net.posts) == 2, "the bulletin still gets its follow-up for another CVE"
+    for _ in range(2):
+        assert run(cfg, http, clock) == 0
+    [_, follow_up] = net.posts
+    assert "CVE-2099-1002" in follow_up["body"], "the bulletin still gets its follow-up for another CVE"
+    assert LATE not in follow_up["body"], "and that names only what is new"
 
 
 def test_no_late_addition_is_queued_while_nothing_is_delivered(tmp_path):
@@ -1819,16 +1821,20 @@ def test_no_late_addition_is_queued_while_nothing_is_delivered(tmp_path):
     assert len(core.sweep_kev(state, added, NOW, thresholds=cfg.thresholds)) == 5, "two of the seven owed fit"
 
 
-def test_a_kev_row_that_waited_long_for_room_is_still_reported(tmp_path):
+@pytest.mark.parametrize("on_record", [False, True])
+def test_a_kev_row_that_waited_long_for_room_is_still_reported(tmp_path, on_record):
     cfg, net, clock = kev_setup(tmp_path, "Widget")
     state = stored(tmp_path)
+    if on_record:
+        state["seen"][LATE] = {"at": NOW + DAY, "outcome": "backlog"}
     net.rows.append(kev_row(LATE, 0))
     source = core.item_to_state(KevSource._item(LATE, NOW // DAY, net.rows[-1]))
     state["carry"] = {"cisa": [source]}
     save_state(cfg.state_path, state)
     clock.advance(40 * DAY)
-    run(cfg, net, clock)
-    assert net.kinds() == [("new", "critical", [LATE])]
+    for _ in range(2):
+        run(cfg, net, clock)
+    assert net.kinds() == [("escalation" if on_record else "new", "critical", [LATE])]
 
 
 @pytest.mark.parametrize("days", [0, 1, 12])
