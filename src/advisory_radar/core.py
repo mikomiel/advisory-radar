@@ -2156,12 +2156,13 @@ def seen_claim_time(record: object, deliveries: object) -> int:
 def _first_sight_is_exact(record: Mapping, deliveries: Mapping) -> bool:
     """Whether :func:`seen_claim_time` is when the CVE was first seen, and not only a later moment.
 
-    A message queued by a release without ``queued_at`` left its first attempt, release or delivery time.
+    A message queued by a release without ``queued_at`` left its first attempt, release or delivery time. Later releases
+    copied that without a mark, so only a snapshot that says what it told about KEV, as this version writes it, counts.
     """
     if record.get("outcome") not in ("delivered", "dropped"):
         return True  # recorded when it was judged, without a message
     snapshot = deliveries.get(record.get("delivery"))
-    return isinstance(snapshot, dict) and "queued_at" in snapshot and not snapshot.get("queued_late")
+    return isinstance(snapshot, dict) and {"queued_at", "kev_cves"} <= set(snapshot) and "queued_late" not in snapshot
 
 
 def _left_scope(event: Mapping, policy: Policy | None) -> bool:
@@ -3131,9 +3132,10 @@ def sweep_kev(
         watch = state["watch"].get(cve) or {}
         outcome = record.get("outcome")
         if outcome == "delivered" and first:
-            # The message's own tag is its worst level, which may be another CVE's.
+            # The message's own tag is its worst level, which may be another CVE's: it counts for a single CVE only.
             levels = first.get("levels")
-            level = levels.get(cve) if isinstance(levels, dict) and levels else first.get("tag")
+            alone = first.get("tag") if _stored_list(first.get("cves")) == [cve] else None
+            level = levels.get(cve) if isinstance(levels, dict) and levels else alone
             before = {"critical": "sent_critical", "warning": "sent", "suppressed": "suppressed"}.get(level, "recorded")
         else:
             before = outcome if outcome in ("suppressed", "backlog") else "recorded"
