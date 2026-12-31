@@ -793,9 +793,28 @@ class Intel:
 
     def nvd(self, query: str) -> tuple[int, Mapping[str, str], bytes]:
         """One paced search of the NVD CVE API, for a source. It does not count towards ``MAX_NVD_CALLS``."""
+        if self.nvd_key_rejected:
+            raise SourceError("the NVD API was not asked: it rejected the configured nvd_api_key in this pass")
         headers = {"Accept": "application/json", **({"apiKey": self._nvd_key} if self._nvd_key else {})}
         with self._nvd_turn():
-            return self._http("GET", NVD_API_URL + query, headers, None)
+            answer = self._http("GET", NVD_API_URL + query, headers, None)
+        self._judge_nvd_key(answer[0], answer[1])
+        return answer
+
+    def _judge_nvd_key(self, status: int, headers: Mapping[str, str]) -> None:
+        """Record what an answer says about the configured key; a failure without one says nothing.
+
+        NVD refuses an unknown, expired or inactive key with an empty 404 that only this header tells apart from
+        "no record".
+        """
+        if not self._nvd_key or status not in (200, 404):
+            return
+        self.nvd_key_rejected = status == 404 and "apikey" in header(headers, "message").lower()
+        if self.nvd_key_rejected:
+            LOG.warning(
+                "nvd: the configured nvd_api_key was rejected; no further NVD request in this pass, and the "
+                "scores it would have given stay unmeasured"
+            )
 
     def _nvd(self, cve: str) -> tuple[bool, float | None, bool]:
         response_headers: dict[str, str] = {}
@@ -807,18 +826,9 @@ class Intel:
                 if self._nvd_key
                 else self._get(NVD_URL + cve)
             )
-        if self._nvd_key:
-            # NVD refuses an unknown, expired or inactive key with an empty 404 that only this header tells apart
-            # from "no record".
-            if status == 404 and "apikey" in header(response_headers, "message").lower():
-                self.nvd_key_rejected = True
-                LOG.warning(
-                    "nvd: the configured nvd_api_key was rejected; no further NVD request in this pass, and the "
-                    "scores it would have given stay unmeasured"
-                )
-                return False, None, False
-            if status in (200, 404):
-                self.nvd_key_rejected = False
+        self._judge_nvd_key(status, response_headers)
+        if self.nvd_key_rejected:
+            return False, None, False
         if status == 404:
             return True, None, False
         # A 200 must carry the NVD envelope for *this* CVE: an error body, {} or another CVE's record is a
@@ -1664,6 +1674,7 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
         "cves": _stored_list(entry.get("cves")),
         "kev_only": _stored_list(entry.get("kev_only")),
         "products": _stored_list(entry.get("products")),
+        **({"by_name": True} if entry.get("by_name") is True else {}),
         "levels": dict(entry.get("levels") or {}),
         "scores": dict(entry.get("scores") or {}),
         "delivered_to": list(delivered_to),
@@ -1953,7 +1964,7 @@ def _left_scope(event: Mapping, policy: Policy | None) -> bool:
         return False
     matched = _stored_list(event.get("products"))
     heading, host = str(event.get("source") or ""), _host(event.get("link") or "")
-    if by_name := host == "nvd.nist.gov":
+    if by_name := event.get("by_name") is True:
         heading = heading.partition(": ")[0]  # an NVD record is matched on its product names, not its description
     if _names_excluded(f"{' '.join(matched)} {heading}", host, policy, loose=by_name):
         return True
@@ -2522,6 +2533,8 @@ def classify_new(
                 "link": item.link,
                 "source_id": source_id,
                 "products": list(matched_products(item, policy)),
+                # The heading then starts with the product names the item was matched on: see ``_left_scope``.
+                **({"by_name": True} if item.names else {}),
             }
             pending.append(queued)
             # Counted by the same rule as the entries already there: a warning queued inside the window is

@@ -208,7 +208,8 @@ def _fetch_due(record: object, now: int, interval: int) -> bool:
 
     The last *attempt* decides, not only the last success: a source whose fetch failed is due again on the very
     next pass, because waiting out its interval would turn one transient error into an outage for the whole
-    window. A successful attempt becomes due once its age reaches the interval.
+    window. A successful attempt becomes due once its age reaches the interval. One in the future was recorded while
+    the clock was wrong, so it says nothing.
     """
     health = record if isinstance(record, dict) else {}
     if health.get("ok") is not True or health.get("off"):
@@ -216,7 +217,7 @@ def _fetch_due(record: object, now: int, interval: int) -> bool:
     at = health.get("at")
     if not isinstance(at, int) or isinstance(at, bool):
         return True
-    return now - at >= interval
+    return at > now or now - at >= interval
 
 
 def _epoch(value: object) -> int:
@@ -545,16 +546,18 @@ def _run_pass(
         health = state.get("source_health")
         record = health.get(source.id) if isinstance(health, dict) else None
         # The catalogue of a ``kev`` source was read above whatever its interval says, so a failure is known now and
-        # must not wait to be recorded. The same holds for a watchlist without products, which turns it off.
-        overdue = source.kind == "kev" and not (kev_known and policy.products)
+        # must not wait to be recorded. The same holds for a watchlist without products, which turns both kinds off.
+        off = source.kind in _CATALOGUE_KINDS and not policy.products
+        overdue = off or (source.kind == "kev" and not kev_known)
         if interval and not overdue and not _fetch_due(record, now, interval):
             # Polling is throttled; re-evaluation, escalation and delivery still run for this source below, and
             # a source with carried candidates still joins the fairness rotation.
             LOG.debug("source %s: not due until %ds after its last fetch", source.id, interval)
             continue
-        if source.kind not in ("webhook", "kev") and upstream.expired():
-            # The fetch stage is over. These two kinds read no network here, so the budget cannot help them; this one
-            # is deferred whole, with no health recorded, and the next pass reads it first.
+        if source.kind not in ("webhook", "kev") and not off and upstream.expired():
+            # The fetch stage is over. These two kinds read no network here, and neither does a source that is off, so
+            # the budget cannot help them; this one is deferred whole, with no health recorded, and the next pass
+            # reads it first.
             deferred_ids.append(source.id)
             continue
         refused = upstream.refused

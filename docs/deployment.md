@@ -847,7 +847,8 @@ Two upstreams reward configuration rather than credentials:
   hop, because a page's `ETag` says nothing about the feed it advertises.
 - **Per-source pace.** `interval: 30m` on a source entry (the same `<n><s|m|h>` spelling as
   `poll_interval`, and the same `168h` ceiling: a longer value is refused at start and on a reload) thins
-  only that source's fetching; an absent key follows the global interval. The pass
+  only that source's fetching; an absent key follows the global interval, except on an `nvd_recent`
+  source, which is then read every two hours. The pass
   still re-evaluates, escalates and delivers for every source, and a failed fetch is retried on the next
   pass rather than waiting out the interval. The key is accepted by every kind and is editable on `/config`.
 

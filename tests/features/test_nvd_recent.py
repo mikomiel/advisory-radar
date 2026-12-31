@@ -336,6 +336,21 @@ def test_a_rejected_key_is_a_failed_read_and_is_not_written_anywhere(tmp_path, c
     assert "HTTP 404 (Invalid apiKey.)" in health(tmp_path)["error"]
     assert "synthetic-example" not in caplog.text + (tmp_path / "state.json").read_text()
     assert all("synthetic-example" not in url for url in net.calls)
+    assert stored(tmp_path)["nvd_key_rejected"] is True, "the dashboard says it"
+    clock.advance(2 * HOUR)
+    assert run(cfg, net, clock) == 0
+    assert "nvd_key_rejected" not in stored(tmp_path), "NVD took the key again"
+
+
+def test_after_a_rejected_key_no_other_request_is_sent_in_the_pass(tmp_path):
+    clock = Clock()
+    net = Nvd(clock)
+    net.answers = [(404, {"Message": "Invalid apiKey."}, b"")]
+    intel = core.Intel(net, {}, clock, clock.advance, nvd_key="synthetic-example")
+    assert intel.nvd("pubStartDate=x&pubEndDate=y&startIndex=0")[0] == 404
+    with pytest.raises(SourceError, match="rejected the configured nvd_api_key"):
+        intel.nvd("pubStartDate=x&pubEndDate=y&startIndex=0")
+    assert len(net.queries) == 1
 
 
 @pytest.mark.parametrize("days", [5, 30, 200])
@@ -452,6 +467,36 @@ def test_a_late_kev_addition_is_held_back_by_an_excluded_product_and_not_by_a_wo
     net.listed.append(kev_row(cve(1001), -20))
     run(cfg, net, clock)  # it exits non-zero: the source has 20 days to catch up on
     assert [post["kind"] for post in net.posts] == kinds
+
+
+def test_an_excluded_product_in_the_heading_counts_when_a_feed_only_links_to_nvd():
+    """The heading of a feed item is text, so a word after the CVE id counts there; that of an NVD record is a name."""
+    event = {"source": "CVE-2099-1001: Gadget flaw", "link": "https://nvd.nist.gov/vuln/detail/CVE-2099-1001"}
+    policy = Policy(products=(), excluded_products=("gadget",), debian_source_packages=("*",))
+    assert core._left_scope(event, policy)
+    assert not core._left_scope({**event, "source": "Acme Widget: gadget flaw", "by_name": True}, policy)
+
+
+def test_an_emptied_product_list_turns_it_off_at_once(tmp_path):
+    cfg, net, clock = setup(tmp_path, "Widget")
+    assert run(cfg, net, clock) == 0
+    asked = len(net.queries)
+    products(tmp_path)
+    clock.advance(HOUR // 4)
+    assert run(cfg, net, clock) == 0
+    assert health(tmp_path)["off"] is True and "nvd" not in stored(tmp_path).get("nvd_recent", {})
+    assert len(net.queries) == asked
+
+
+def test_a_clock_that_was_ahead_leaves_no_hole(tmp_path):
+    cfg, net, clock = setup(tmp_path, "Widget")
+    clock.advance(3 * DAY)
+    run(cfg, net, clock)
+    run(cfg, net, clock)
+    clock.advance(-2 * DAY)  # corrected, one real day later
+    net.rows = [row(1001, NOW + 3 * HOUR), row(1002, NOW + 23 * HOUR)]
+    assert run(cfg, net, clock) == 0
+    assert sorted(net.sent()) == [[cve(1001)], [cve(1002)]]
 
 
 def test_carried_records_go_when_the_product_list_is_emptied(tmp_path):

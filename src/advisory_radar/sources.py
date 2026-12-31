@@ -801,8 +801,11 @@ class NvdRecentSource:
             return SourceWindow(self.id, (), False, _host(NVD_DETAIL), off=NVD_OFF)
         now = reading.now
         stored = _known_cursor(state, "nvd_recent", self.id, "until")
-        # A clock that stepped back must not leave a hole, hence the smaller of the two.
-        last, known = (min(stored[0], now), stored[1]) if stored else (now, frozenset())
+        last, known = (stored[0], stored[1]) if stored else (now, frozenset())
+        if last > now:
+            # The clock was ahead at the last read and has been set back. What was published since the clock went wrong
+            # was read too early, so go back as far as one read can.
+            last = now - NVD_WINDOW + NVD_OVERLAP
         start = last - (NVD_WINDOW if reading.probe else NVD_OVERLAP)
         end = min(now, start + NVD_WINDOW)
         records, unusable = nvd.read_published(reading.ask, start, end)
@@ -824,7 +827,8 @@ class NvdRecentSource:
         if end < now:
             problems.append(f"behind: read up to {time.strftime('%Y-%m-%d %H:%M', time.gmtime(end))} UTC only")
         # Such a row stays in the overlap for a day and has no id to remember it by, so only more of them is news: a
-        # source with a problem ignores its interval, and would ask for the same megabytes on every pass.
+        # source with a problem ignores its interval, and would ask for the same megabytes on every pass. A record
+        # that never gets a product name costs one such early read: it leaves the overlap once.
         if unusable > _number_of_unusable(state, self.id):
             problems.append(f"{unusable} record(s) without a usable CVE id or date were not read")
         if unnamed:
