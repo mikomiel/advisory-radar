@@ -51,6 +51,8 @@ def run(*answers, feed: Feed = FEED):
         ((200, {}, rss("Wed, 01 Oct 2098 00:00:00 +0000")), "92 days old"),
         ((200, {}, rss("")), "no entry has a usable date"),
         ((200, {}, rss("Thu, 01 Jan 2105 00:00:00 +0000")), "no entry has a usable date"),
+        ((200, {}, rss("Thu, 01 Jan 2099 12:00:00 +0000")), "no entry has a usable date"),
+        ((200, {}, rss("Thu, 01 Jan 2099 12:00:00 +0000", "Wed, 01 Oct 2098 00:00:00 +0000")), "92 days old"),
     ],
 )
 def test_a_broken_feed_is_reported_at_once(answer, text):

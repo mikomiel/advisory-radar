@@ -69,13 +69,13 @@ def check_feed(feed: Feed, http: Http, *, now: float, sleep: Callable[[float], N
     if feed.max_age_days is None:
         return Result("ok", f"{len(export.items)} entries, age not checked")
     # An entry dated in the future says nothing about when the publisher last wrote.
-    dates = [entry.published for entry in export.items if entry.published and entry.published <= now + DAY]
+    dates = [entry.published for entry in export.items if entry.published and entry.published <= now]
     if not dates:
         return Result("broken", "no entry has a usable date")
     age = int((now - max(dates)) // DAY)
     if age > feed.max_age_days:
         return Result("broken", f"the newest entry is {age} days old; the limit is {feed.max_age_days}")
-    return Result("ok", f"{len(export.items)} entries, newest {max(age, 0)} days old")
+    return Result("ok", f"{len(export.items)} entries, newest {age} days old")
 
 
 def code(text: str, limit: int = 400) -> str:
