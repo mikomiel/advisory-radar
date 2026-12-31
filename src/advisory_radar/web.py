@@ -292,8 +292,9 @@ _RULE_CHOICES = (
             ),
             (
                 "cvss",
-                "Critical is known exploitation, or a CVSS at or above the first number with a remote vector that "
-                "needs no login and no user action, or a high EPSS; only a score below the third number is suppressed.",
+                "Critical is known exploitation, or a CVSS at or above the first number together with an EPSS at or "
+                "above the second or a remote vector that needs no login and no user action; only a score below the "
+                "third number is suppressed.",
             ),
         ),
     ),
@@ -7153,32 +7154,45 @@ def create_app(
         thresholds = cfg.thresholds_for(source)
         takeover = thresholds.level_rule == "takeover"
         if "preview" in request.query_params:
-            facts = core.CveFacts(cvss, ssvc or None, epss, None, not lookup_failed, remote_unauth=remote)
+            named = {identifier.upper() for identifier in identifiers if core.GHSA_RE.fullmatch(identifier)}
+            # An advisory whose ids name no CVE is judged by its own score, as ``core.judge`` does.
+            no_cve = bool(identifiers) and not any(core.CVE_RE.fullmatch(identifier) for identifier in identifiers)
+            no_cve = no_cve and not escalation
+            # Only a CVE has KEV, SSVC and EPSS, and without one only a GHSA record that was read has a score.
+            unscored = no_cve and (not named or (lookup_failed and len(named) == 1))
+            score, stated_vector = (None, "") if unscored else (cvss, vector)
+            in_kev = kev_choice == "yes" and not no_cve
+            points = {} if no_cve else {"Automatable": automatable, "Technical Impact": impact}
+            facts = core.CveFacts(
+                score,
+                None if no_cve else ssvc or None,
+                None if no_cve else epss,
+                None,
+                not lookup_failed,
+                remote_unauth=remote,
+            )
             if takeover:
                 # The typed score and vector are the one provider statement; without a vector it is an unreadable one.
-                stated = cvss is not None or vector
-                points = {"Automatable": automatable, "Technical Impact": impact}
+                stated = score is not None or stated_vector
                 evidence = {
-                    "cvss": [["preview", "", cvss, vector]] if stated else [],
+                    "cvss": [["preview", "", score, stated_vector]] if stated else [],
                     "ssvc": {point: value for point, value in points.items() if value},
                 }
                 facts = replace(facts, evidence=evidence)
             # An escalation never comes from an unread catalogue alone (``core.reevaluate``).
             kev_known = kev_choice != "unknown" or (takeover and escalation)
-            level, reason = core.level_of(facts, kev_choice == "yes", kev_known, thresholds=thresholds)
+            level, reason = core.level_of(facts, in_kev, kev_known, thresholds=thresholds)
             detail = core.level_detail(facts, kev_known, thresholds=thresholds)
-            # An advisory whose ids name no CVE is judged by its own score, as ``core.judge`` does.
-            no_cve = bool(identifiers) and not any(core.CVE_RE.fullmatch(identifier) for identifier in identifiers)
-            no_cve = no_cve and not escalation
-            if no_cve and cvss is not None and reason not in ("kev", "ssvc"):
-                level, reason, detail = core._ghsa_level(cvss, facts.evidence, not lookup_failed, kev_known, thresholds)
+            if no_cve and score is not None:
+                level, reason, detail = core._ghsa_level(
+                    score, facts.evidence, not lookup_failed, kev_known, thresholds
+                )
             # A pass asks for a limited number of GHSAs. An advisory that names more is never measured completely, so it
             # is not suppressed, and the panel does not keep it.
-            named = {identifier.upper() for identifier in identifiers if core.GHSA_RE.fullmatch(identifier)}
             too_many = not escalation and len(named) > core.MAX_ITEM_GHSA_LOOKUPS
             if too_many and level == "suppressed":
                 level, detail = "warning", f"it names more than {core.MAX_ITEM_GHSA_LOOKUPS} GHSA ids"
-            line = core.metrics_line(cvss, epss, None, ssvc or None, kev_choice == "yes")
+            line = core.metrics_line(score, facts.epss, None, facts.ssvc, in_kev)
             if lookup_failed and not no_cve:  # as the pass marks a CVE it could not measure completely
                 line = core.messages.text(core.DEFAULT_LANGUAGE, "judge.unscored", line=line, count=1)
             # ``core.reevaluate`` queues an escalation for a CVE that now judges critical, or warning with a measured
@@ -7193,7 +7207,7 @@ def create_app(
             escalated = sorted({identifier.upper() for identifier in identifiers if core.CVE_RE.fullmatch(identifier)})
             # Without a CVE id and without a score nothing can raise the advisory later, so the panel does not keep it.
             # Nor does it keep one with a failed lookup, which is not repeated for an advisory without a CVE.
-            measurable = bool(escalated) or (cvss is not None and not (no_cve and lookup_failed))
+            measurable = bool(escalated) or (score is not None and not (no_cve and lookup_failed))
             measurable = measurable and not too_many
             kept = panel and level == "warning" and not escalation and measurable
             fate = "recorded in the panel and no message is sent" if kept else "sent as a warning"
@@ -7218,8 +7232,10 @@ def create_app(
                 "login": "the vector says that anyone with a login can attack it over the network, with a high impact "
                 f"on confidentiality or integrity, and the score is at or above {core.LOGIN_CVSS}.",
             }
-            if reason == "takeover" and automatable == "yes" and impact == "total":
+            if reason == "takeover" and points == {"Automatable": "yes", "Technical Impact": "total"}:
                 decisions["takeover"] = "CISA rates it automatable with total impact (SSVC)."
+            # Only a CVE is watched. The record of an advisory without one is not read again.
+            recorded = "recorded" if no_cve else "recorded and watched"
             if reason in decisions:
                 why = decisions[reason]
             elif level == "critical":
@@ -7235,7 +7251,7 @@ def create_app(
                         else "so no escalation is queued"
                     )
                 elif level == "suppressed":
-                    outcome = "so it is recorded and watched and no message is sent"
+                    outcome = f"so it is {recorded} and no message is sent"
                 else:
                     outcome = f"so it is {fate}"
                 why = f"no critical rule matches ({detail}), {outcome}."
@@ -7264,7 +7280,7 @@ def create_app(
             elif level == "suppressed":
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and the item is below the "
-                    "suppression floor, so it is recorded and watched and no message is sent."
+                    f"suppression floor, so it is {recorded} and no message is sent."
                 )
             elif lookup_failed:
                 why = (
@@ -7276,7 +7292,7 @@ def create_app(
                     "no CVE, score or exploitation signal reaches the critical rules, and the item names more than "
                     f"{core.MAX_ITEM_GHSA_LOOKUPS} GHSA ids, so a pass cannot measure all of them and it is {fate}."
                 )
-            elif cvss is None:
+            elif score is None:
                 # Suppression needs a measured score: without one the item is unknown, not low.
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and no score is known, so "
@@ -7449,7 +7465,8 @@ def create_app(
                     "The ids above name no CVE, and this page looks nothing up. The result and its route are right "
                     "only if the OSV record and the advisory name no CVE either. If they name one, a pass judges that "
                     "CVE by its own score and vector, and the level can be different: add the CVE id and its numbers "
-                    "above.",
+                    "above. KEV, SSVC and EPSS are about a CVE, so they are not used here, and without a CVE only a "
+                    "GHSA record gives a score.",
                     "warning",
                 )
             result = (

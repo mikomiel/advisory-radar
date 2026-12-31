@@ -404,6 +404,49 @@ def test_the_preview_of_an_advisory_without_a_cve_answers_as_a_real_pass_does(tm
         assert ("no message is sent" in result) is (tag is None) and "CVEs unscored" not in result
 
 
+@pytest.mark.parametrize("rule", ["takeover", "cvss"])
+@pytest.mark.parametrize(
+    ("ids", "score", "severity", "extra", "sent"),
+    [
+        ("GHSA-aaaa-bbbb-cccc", "3.9", "LOW", {"kev": "yes"}, False),
+        ("GHSA-aaaa-bbbb-cccc", "3.9", "LOW", {"ssvc": "active", "epss": "0.95"}, False),
+        ("GHSA-aaaa-bbbb-cccc", "3.9", "LOW", {"automatable": "yes", "impact": "total", "vector": DOS}, False),
+        ("GHSA-aaaa-bbbb-cccc", "9.0", "", {"lookup_failed": "1"}, True),
+        ("PSA-2099-00001-1", "3.0", "", {}, True),
+        ("PSA-2099-00001-1", "8.9", "", {}, True),
+        ("PSA-2099-00001-1", "9.8", "", {"kev": "yes"}, True),
+    ],
+)
+def test_the_preview_of_ids_without_a_cve_uses_only_what_a_pass_can_know(
+    tmp_path, ids, score, severity, extra, sent, rule
+):
+    record = {"database_specific": {"severity": severity}}
+    if "vector" in extra:
+        record["severity"] = [{"type": "CVSS_V3", "score": extra["vector"]}]
+    base = network(ghsa=record)
+
+    def http(method, url, headers, body):
+        return (503, {}, b"") if "lookup_failed" in extra else base(method, url, headers, body)
+
+    numbers = TAKEOVER if rule == "takeover" else DEFAULT_THRESHOLDS
+    state = core.new_state()
+    intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
+    item = core.Item("g1", "Note", "https://vendor.example.com/a", ids, NOW, (ids,))
+    core.classify_new(
+        state, [item], intel, frozenset({CVE}), True, NOW, "", Policy((), (), ()), thresholds=numbers, panel=True
+    )
+    assert [entry["tag"] for entry in state["pending"]] == (["warning"] if sent else [])
+    assert state["watch"] == {}
+
+    query = {"preview": "1", "ids": ids, "cvss": score} | extra
+    browser = client(tmp_path, f"level_rule: {rule}\n")
+    result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
+    assert f">{'Warning' if sent else 'Suppressed'}, if it names no CVE<" in result
+    assert ("sent as a warning" in result) is sent
+    assert ("so it is recorded and no message is sent" in result) is not sent
+    assert not any(word in result for word in ("KEV catalog", "KEV: yes", "active", "95"))
+
+
 @pytest.mark.parametrize("failed", [False, True])
 def test_the_preview_of_a_ghsa_says_that_the_cve_in_its_record_decides(tmp_path, failed):
     ghsa = "GHSA-aaaa-bbbb-cccc"
