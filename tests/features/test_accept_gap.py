@@ -194,15 +194,15 @@ class CutSource(WindowSource):
         return http("GET", "https://feeds.example.com/a", {}, None)
 
 
-def _outage(cfg, how: str, now: int) -> None:
-    """One pass whose fetch of ``s1`` fails for a reason that is not a gap."""
+def _outage(cfg, how: str, now: int) -> int:
+    """The exit code of one pass whose fetch of ``s1`` fails for a reason that is not a gap."""
     ticks = [0.0]
 
     def spend():
         ticks[0] += 10_000
 
     source = OutageSource() if how == "failed" else CutSource(spend)
-    pipeline.run_pass(
+    code = pipeline.run_pass(
         replace(cfg, pass_budget_seconds=60) if how == "cut" else cfg,
         [source],
         [Notifier()],
@@ -213,6 +213,20 @@ def _outage(cfg, how: str, now: int) -> None:
     )
     error = _state(cfg)["source_health"]["s1"]["error"]
     assert (pipeline.BUDGET_CUT_ERROR if how == "cut" else "HTTP 503") in error
+    return code
+
+
+def test_every_pass_fails_until_the_gap_ends_even_when_it_does_not_read_the_source(tmp_path):
+    cfg = config(tmp_path)
+    _pass(cfg, [_window("1001")], Notifier(), NOW)
+    assert _outage(cfg, "cut", NOW + 30) == 0, "a pass that the budget cut is incomplete and not failed"
+    assert _pass(cfg, [_window("1002")], Notifier(), NOW + 60) == 1
+    assert _outage(cfg, "cut", NOW + 120) == 1
+    throttled = replace(cfg, source_intervals={"s1": 86400})
+    assert _pass(throttled, [_window("1002")], Notifier(), NOW + 180) == 1
+    assert _pass(cfg, [], Notifier(), NOW + 240) == 0, "a disabled source fails nothing"
+    assert _cli(tmp_path, "s1", NOW + 300) == 0
+    assert _outage(cfg, "cut", NOW + 360) == 0
 
 
 @pytest.mark.parametrize("previous_release", [False, True])

@@ -399,7 +399,6 @@ def _run_pass(
             window_gaps.setdefault(source_id, now)
     cache = state.setdefault("cache", {})
     live_guids: set[str] = set()
-    gap = False
     source_ok = True
     # One request at the head of the refresh stage: left alone, one that trickles in would take the whole stage on
     # every pass and leave nothing for the re-scores and the drain behind it. It gets a share of what the stage has
@@ -512,7 +511,6 @@ def _run_pass(
             )
             # Fail closed: do not adopt a window we cannot trust. The next pass compares against the same
             # trusted window, so a genuinely recovered export clears the gap and a damaged one keeps failing.
-            gap = True
             window_gaps.setdefault(source.id, now)
             _record_health(
                 state,
@@ -755,6 +753,8 @@ def _run_pass(
         cut_short += 1
     _set_deferred(state, deferred_ids)
 
+    # Also a gap that an earlier pass found: the source is broken until it ends, even when this pass did not read it.
+    gap = any(source.id in window_gaps for source in sources)
     if dry_run:
         for entry in core.delivery_window(state, now, cfg.quiet_hours):
             print(f"[dry-run] tag={entry['tag']}\n{entry['title']}\n{entry['body']}")
