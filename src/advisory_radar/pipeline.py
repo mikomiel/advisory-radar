@@ -140,6 +140,11 @@ def in_window_gap(state: Mapping, source_id: str) -> bool:
     return isinstance(record, dict) and str(record.get("error", "")).startswith(GAP_ERROR_PREFIX)
 
 
+def _kev_messages(state: Mapping) -> int:
+    """The queued messages about a KEV listing. The queue length is no count: one can replace a queued warning."""
+    return sum(entry.get("kev") is True for entry in state["pending"])
+
+
 def _open_gaps(state: dict) -> dict:
     """The attached ``window_gaps`` map (source id -> epoch the gap was recorded); a damaged one is replaced."""
     gaps = state.get("window_gaps")
@@ -530,7 +535,7 @@ def _run_pass(
     )
     enrichment.served(state, work, outcomes)
     # After the re-evaluation, so that what it queued for a listed CVE is in the queue and not queued twice.
-    queued_before = len(state["pending"])
+    queued_before = _kev_messages(state)
     core.sweep_kev(
         state,
         kev_added,
@@ -540,7 +545,7 @@ def _run_pass(
         policy=policy,
         **language_kwargs,
     )
-    swept = len(state["pending"]) - queued_before
+    swept = _kev_messages(state) - queued_before
     if swept and not dry_run:
         store.save(state)  # an addition leaves the window: a crash later in the pass must not lose its message
     kev_room = core.KEV_SWEEP_PER_PASS - swept  # one bound for the whole pass
@@ -774,7 +779,7 @@ def _run_pass(
             # No ``policy`` here: the row itself was matched against the scope in force, which outweighs the products
             # an older message about the CVE named.
             rows = {item.explicit[0]: item for item in items if item.title_only}
-            queued_before = len(state["pending"])
+            queued_before = _kev_messages(state)
             waiting = core.sweep_kev(
                 state,
                 {cve: item.published // core.DAY for cve, item in rows.items()},
@@ -785,7 +790,7 @@ def _run_pass(
                 limit=kev_room,
                 **language_kwargs,
             )
-            kev_room -= len(state["pending"]) - queued_before
+            kev_room -= _kev_messages(state) - queued_before
             # The cursor moves past these rows, so the carry is what offers the ones over the bound again.
             left += [rows[cve] for cve in waiting if rows[cve] not in left]
         if left:

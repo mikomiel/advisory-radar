@@ -106,7 +106,7 @@ def test_the_reason_names_the_cves_that_are_warnings_and_falls_back_to_the_note(
     state = core.new_state()
     other = "CVE-2099-0002"  # Its lookup fails, so it is the warning beside a CVE that can only stop a service.
     classify(state, network(cna=[(7.5, DOS)]), f"{CVE} {other}")
-    assert core.unsent_note(state, CVE)["reason"].startswith("not fully measured: ")
+    assert core.unsent_note(state, other)["reason"].startswith("not fully measured: ")
     assert (state["watch"][CVE]["judged"], state["watch"][other]["judged"]) == ("suppressed", "warning")
     state = core.new_state()
     classify(state, network(cna=[(7.8, LOCAL)]), rule=DEFAULT_THRESHOLDS)
@@ -378,6 +378,73 @@ def test_no_last_warning_follows_a_critical_message_that_was_not_delivered(fate)
     assert [entry["tag"] for entry in state["pending"]] == ["critical"] * (fate == "pending")
 
 
+def last_warning(*cves):
+    """The state after the watch of an advisory ended and queued its last warning, and the time."""
+    state, end = core.new_state(), NOW + core.REEVAL_WINDOW + 1
+    classify(state, unscored(), " ".join(cves))
+    core._prune(state, end, core.send_unmeasured(state, end, thresholds=TAKEOVER))
+    assert [(entry["tag"], entry["cves"]) for entry in state["pending"]] == [("warning", list(cves))]
+    return state, end
+
+
+def test_a_kev_addition_replaces_the_last_warning_that_still_waits():
+    state, end = last_warning(CVE)
+    core.sweep_kev(state, {CVE: end // DAY}, end, thresholds=TAKEOVER)
+    assert [entry["tag"] for entry in state["pending"]] == ["critical"]
+    assert SENT_NOTHING in deliver_one(state, end)["body"]
+
+
+def test_the_other_cves_keep_their_last_warning_and_its_time():
+    others = ["CVE-2099-0002", "CVE-2099-0003"]
+    state, end = last_warning(CVE, *others)
+    late = end + 3600
+    core.sweep_kev(state, {CVE: late // DAY}, late, thresholds=TAKEOVER)
+    warning, critical = state["pending"]
+    assert (warning["tag"], warning["cves"], warning["queued_at"]) == ("warning", others, end)
+    assert CVE not in warning["body"] and f"{others[0]} (+1 more)" in warning["body"]
+    assert warning["title"] == "WARNING: Vendor note - still without a confirmed score"
+    assert (critical["tag"], critical["cves"]) == ("critical", [CVE])
+
+
+def test_a_last_warning_that_one_channel_already_has_is_not_taken_back():
+    state, end = last_warning(CVE)
+    state["pending"][0]["sent_to"] = ["chat"]
+    core.sweep_kev(state, {CVE: end // DAY}, end, thresholds=TAKEOVER)
+    assert [entry["tag"] for entry in state["pending"]] == ["warning", "critical"]
+    body = state["pending"][1]["body"]
+    assert "Previously sent as a warning" in body and SENT_NOTHING not in body
+
+
+def test_a_kev_message_that_replaced_a_warning_is_saved_before_the_rest_of_the_pass(tmp_path, monkeypatch):
+    passes(tmp_path, [CVE], {CVE: None}, Channel())
+
+    def crash(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pipeline, "_fetch_order", crash)
+    end = NOW + 31 * DAY
+    with pytest.raises(KeyboardInterrupt):
+        passes(tmp_path, [CVE], {CVE: None}, Channel(), now=end, kev={CVE: end})
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert [entry["tag"] for entry in state["pending"]] == ["critical"]
+
+
+def test_a_pass_that_ends_the_watch_and_finds_the_cve_in_kev_sends_one_message(tmp_path, monkeypatch):
+    passes(tmp_path, [CVE], {CVE: None}, Channel())
+    end, queued = NOW + 31 * DAY, []
+    sweep_kev = core.sweep_kev
+
+    def sweep(state, added, *args, **kwargs):
+        left = sweep_kev(state, added, *args, **kwargs)
+        queued.append([entry["tag"] for entry in state["pending"]])
+        return left
+
+    monkeypatch.setattr(core, "sweep_kev", sweep)
+    channel = Channel()
+    code, _ = passes(tmp_path, [CVE], {CVE: None}, channel, now=end, kev={CVE: end})
+    assert (code, queued[0], [entry["tag"] for entry in channel.sent]) == (0, ["critical"], ["critical"])
+
+
 @pytest.mark.parametrize("label", ["HIGH", "MODERATE"])
 def test_a_label_without_a_vector_is_not_called_a_low_score(label):
     state = core.new_state()
@@ -462,6 +529,17 @@ def test_the_bound_counts_cves_and_the_record_of_a_ghsa_stays_with_its_cve(monke
     core.sweep_kev(state, {pairs[1][0]: late // DAY}, late, thresholds=TAKEOVER)
     message = deliver_one(state, late)
     assert "CVSS 8.9 (approximate)" in message["body"] and "remote takeover risk" in message["title"]
+
+
+def test_the_records_of_the_ghsas_that_name_one_cve_are_bounded_and_the_newest_stay(monkeypatch):
+    monkeypatch.setattr(core, "MAX_HELD_GHSAS", 2)
+    state, late = in_panel(), NOW + 60 * DAY
+    for number in range(5):
+        state["cache"][f"GHSA-aaaa-bbbb-{number:04}"] = {"at": NOW + number, "cves": [CVE], "cvss": 7.0}
+    core._prune(state, NOW + 2 * DAY)
+    assert len(state["cache"]) == 6, "all of them while the CVE is watched"
+    core._prune(state, late)
+    assert set(state["cache"]) == {CVE, "GHSA-aaaa-bbbb-0003", "GHSA-aaaa-bbbb-0004"}
 
 
 @pytest.mark.parametrize("change", ["lower", "withdrawn"])
@@ -676,6 +754,19 @@ def test_the_reason_and_the_score_of_a_note_are_about_the_same_cve():
     assert core.unsent_note(state, other)["reason"].startswith(f"local access only: {other}: CVSS 5.0")
 
 
+def test_a_cve_below_the_warning_level_is_not_recorded_as_a_warning_of_its_advisory():
+    state, other, late = core.new_state(), "CVE-2099-0002", NOW + 60 * DAY  # The lookup of the other one fails.
+    advisory = {"aliases": [CVE], "database_specific": {"severity": "LOW"}}
+    classify(state, network(cna=[(7.5, DOS)], ghsa=advisory), f"{CVE} {other} {GHSA}")
+    assert (outcome(state), outcome(state, GHSA), outcome(state, other)) == ("suppressed", "suppressed", "panel")
+    reason = core.unsent_note(state, CVE)["reason"]
+    assert reason.startswith("denial of service only: CVSS 7.5") and other not in reason
+    assert core.unsent_note(state, other)["reason"].startswith("not fully measured")
+    core.sweep_kev(state, {CVE: late // DAY}, late, thresholds=TAKEOVER)
+    body = deliver_one(state, late)["body"]
+    assert "Previously recorded" in body and SENT_NOTHING not in body
+
+
 def test_a_rise_in_the_panel_keeps_the_score_of_the_ghsa():
     state = core.new_state()
     classify(state, labelled("LOW"), f"{CVE} {GHSA}")
@@ -715,7 +806,7 @@ def test_a_rise_inside_a_larger_advisory_writes_one_note():
     state, other = core.new_state(), "CVE-2099-0002"  # The lookup of the other one fails.
     classify(state, network(cna=[(7.5, DOS)]), f"{CVE} {other}")
     again(state, network(cna=[(7.8, LOCAL)]), NOW + DAY)
-    assert [note["ids"] for note in state["unsent"]] == [[CVE, other], [CVE]]
+    assert [note["ids"] for note in state["unsent"]] == [[other], [CVE], [CVE]]
 
 
 def test_a_capped_cve_in_the_panel_is_still_owed_its_measurement():
@@ -785,7 +876,7 @@ def test_a_change_of_the_numbers_alone_still_sends_nothing():
     assert state["pending"] == [] and state["watch"][CVE]["judged"] == "critical"
 
 
-def passes(tmp_path, texts, rows, channel, *, now=NOW, extra=""):
+def passes(tmp_path, texts, rows, channel, *, now=NOW, extra="", kev=None):
     path = tmp_path / "config.yml"
     path.write_text(
         "sources:\n  - id: vendor\n    type: rss\n    url: https://feeds.example.com/a\n"
@@ -798,7 +889,10 @@ def passes(tmp_path, texts, rows, channel, *, now=NOW, extra=""):
 
     def http(method, url, headers, body):
         if url == core.KEV_URL:
-            return 200, {}, b'{"vulnerabilities": [{"cveID": "CVE-2098-0001", "dateAdded": "2098-01-01"}]}'
+            listed = {"CVE-2098-0001": "2098-01-01"}
+            listed |= {cve: core._day(added) for cve, added in (kev or {}).items()}
+            catalogue = [{"cveID": cve, "dateAdded": day} for cve, day in listed.items()]
+            return 200, {}, json.dumps({"vulnerabilities": catalogue}).encode()
         if url.startswith("https://feeds.example.com/"):
             page = f"<rss version='2.0'><channel><title>Vendor</title>{entries}</channel></rss>"
             return 200, {}, page.encode()
@@ -935,6 +1029,14 @@ def test_the_upgrade_notice_names_both_settings_and_ends_for_each(tmp_path):
     assert notices(old, "level_rule: cvss\n") == (False, False), "a warning that the panel mode itself sent is no sign"
     core._prune(old, NOW + 15 * DAY)
     assert notices(old) == (False, False)
+
+
+def test_a_warning_that_waited_during_the_upgrade_still_brings_the_notice(tmp_path):
+    state = core.new_state()
+    classify(state, network(cna=[(7.8, LOCAL)]), panel=False)
+    state["panel_since"] = NOW + 3600
+    deliver_one(state, NOW + 7200)
+    assert "A warning no longer sends a message" in client(tmp_path, state=state).get("/").text
 
 
 def test_the_configuration_page_and_the_preview_say_what_happens_to_a_warning(tmp_path):

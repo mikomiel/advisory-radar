@@ -195,7 +195,8 @@ of the last 7 days. The advisory page shows the title, the link, the reason (for
 only` or `not scored yet`), the CVSS vector and the time. The CVE is watched as before. When it becomes critical, it
 sends one message, which says that the CVE was recorded in the panel and not sent.
 [After the window](#after-the-window-late-kev-additions) an addition to KEV still sends one. A CVE that rises from
-suppressed to warning is recorded in the panel too.
+suppressed to warning is recorded in the panel too. In an advisory with several CVEs, one that is suppressed itself is
+recorded as suppressed, with its own reason.
 
 **What is still sent.**
 
@@ -207,7 +208,8 @@ suppressed to warning is recorded in the panel too.
 - one warning for an advisory whose CVEs still have no confirmed score when they leave the watch, after 14 days, or
   after 30 days while a lookup is outstanding. A score from a lookup that failed in part is not confirmed. It names the
   CVEs that leave together. A CVE of the same advisory that leaves later gets its own warning. A pass queues at most two
-  of these, and none while five messages wait in the queue. The others stay watched until their turn.
+  of these, and none while five messages wait in the queue. The others stay watched until their turn. When KEV gains a
+  CVE while this warning still waits in the queue, the critical message takes its place.
 
 **The trade-off.** About half of the CVEs that the KEV catalogue gained in 2026 do not match the level rule from their
 score alone. Under `panel` you see those only in the panel until their exploitation is confirmed. Read the panel
@@ -1161,9 +1163,9 @@ the vectors and the SSVC values.
 
 The values come from the last lookup that every provider answered in full. A later lookup that fails keeps them and
 their time. They are kept while the CVE is watched or its message is queued, and after that for the 500 newest CVEs
-that a message or a panel note names, so that a late KEV message can use them. State from an earlier release has no such
-details: they read `not measured` until the next ordinary lookup of the CVE. The text kept per CVE is bounded: 16
-vectors, 16 CWE ids and 300 characters per text.
+that a message or a panel note names, with the 5 newest GHSA records of each, so that a late KEV message can use them.
+State from an earlier release has no such details: they read `not measured` until the next ordinary lookup of the CVE.
+The text kept per CVE is bounded: 16 vectors, 16 CWE ids and 300 characters per text.
 
 In the state document, and so in `/api/state`, these are additive keys: `evidence` in an entry of `cache`,
 `rule_changed` in an entry of `watch` that another level rule judged before, `vectors` in an entry of `unsent`,

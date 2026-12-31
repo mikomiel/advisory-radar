@@ -174,6 +174,8 @@ MAX_UNSENT = 5000
 #: The CVEs of the newest notes and messages whose measured evidence stays in the cache after their watch ended, so
 #: that a late KEV message can say what was measured. Evidence is much larger than a note, hence the lower number.
 MAX_HELD_EVIDENCE = 500
+#: The newest GHSA records that stay with each of those CVEs: any number of advisories can name one CVE.
+MAX_HELD_GHSAS = 5
 
 #: The bars of the ``takeover`` rule (``critical_reason``). Constants, not settings: ``critical_cvss`` moves only the
 #: EPSS rule and the ``cvss`` rule.
@@ -2299,17 +2301,22 @@ def _prune(state: dict, now: int, owed: Container[str] = ()) -> None:
     records = [*_dicts(state.get("unsent", ())), *(event for _, event in delivery_events(state))]
     records.sort(key=_event_at, reverse=True)
     noted = dict.fromkeys(cve for record in records for key in ("ids", "cves") for cve in _stored_list(record.get(key)))
-    # The bound counts CVEs: the record of a GHSA stays with the CVE that it names.
+    # The bound counts CVEs: the newest records of the GHSAs that name one stay with it.
     measured = {cve for key, entry in state["cache"].items() for cve in (key, *_stored_list(entry.get("cves")))}
     held = (cve for cve in noted if cve in measured and cve not in state["watch"] and CVE_RE.fullmatch(cve))
-    kept = {*state["watch"], *itertools.islice(held, MAX_HELD_EVIDENCE)}
+    room = dict.fromkeys(itertools.islice(held, MAX_HELD_EVIDENCE), MAX_HELD_GHSAS)
+    live = set(state["watch"])
     for entry in (*state["pending"], *state.get("parked", ())):
-        kept.update(_stored_list(entry.get("ids")))
-    state["cache"] = {
-        key: entry
-        for key, entry in state["cache"].items()
-        if now - entry["at"] < CACHE_TTL or key in kept or not kept.isdisjoint(_stored_list(entry.get("cves")))
-    }
+        live.update(_stored_list(entry.get("ids")))
+    kept = set()
+    for key, entry in sorted(state["cache"].items(), key=lambda item: item[1]["at"], reverse=True):
+        named = _stored_list(entry.get("cves"))
+        if now - entry["at"] < CACHE_TTL or key in room or not live.isdisjoint((key, *named)):
+            kept.add(key)
+        elif free := [cve for cve in named if room.get(cve)]:
+            room[free[0]] -= 1
+            kept.add(key)
+    state["cache"] = {key: entry for key, entry in state["cache"].items() if key in kept}
 
 
 def _stored_list(value: object) -> list[str]:
@@ -2756,8 +2763,13 @@ def _suppressed(
     *,
     language: str = DEFAULT_LANGUAGE,
     vectors: Sequence[str] = (),
+    low_ids: Container[str] = (),
+    low: Verdict | None = None,
 ) -> None:
     """Record an item that sends no message: a suppressed one, or a warning under ``warnings: panel``.
+
+    ``low`` is the verdict on the CVEs of a warning that are suppressed themselves, and ``low_ids`` has their
+    identifiers: each is recorded with its own outcome and reason, not with those of the CVE beside it.
 
     ``level`` of a watch entry is what the reader was told, so it is the lowest one whatever ``judged`` says: a rise
     to critical is news, and the level the item already has is not.
@@ -2768,10 +2780,14 @@ def _suppressed(
     own = [identifier for identifier in ids if identifier not in claimed]
     if verdict.tag == "warning":
         why = verdict.why or verdict.note or "a warning under the cvss rule"
-        _unsent(state, own, item, "panel", f"{why}: {verdict.line}", now, vectors=vectors)
+        warned = [identifier for identifier in own if identifier not in low_ids]
+        _unsent(state, warned, item, "panel", f"{why}: {verdict.line}", now, vectors=vectors)
+        own = [identifier for identifier in own if identifier in low_ids]
     else:
-        why = verdict.why or f"below CVSS {thresholds.suppress_below_cvss:g}"
-        _unsent(state, own, item, "suppressed", f"{why}: {verdict.line}", now)
+        low = verdict
+    if low is not None:
+        why = low.why or f"below CVSS {thresholds.suppress_below_cvss:g}"
+        _unsent(state, own, item, "suppressed", f"{why}: {low.line}", now)
     for cve, level in verdict.levels:
         watch = {
             "since": now,
@@ -3280,7 +3296,7 @@ def classify_new(
         osv_fallbacks: dict[str, float] = {}
         independent_ghsas: list[tuple[float, dict | None]] = []
         ghsa_ids: list[str] = []
-        aliases: set[str] = set()
+        aliases: dict[str, Sequence[str]] = {}
         aliased_scored = False
         if len(ghsas) > MAX_ITEM_GHSA_LOOKUPS:
             osv_complete = False  # the rest were not looked up, so nothing here is a complete measurement
@@ -3289,7 +3305,7 @@ def classify_new(
             osv_complete = osv_complete and osv.complete
             cves += [cve for cve in osv.cves if cve not in cves]
             if osv.cves:
-                aliases.add(ghsa)
+                aliases[ghsa] = osv.cves
             claimed_advisory = not osv.cves and ghsa in claimed
             if osv.cvss is not None and not claimed_advisory:
                 # An advisory already delivered is not evidence about the new finding this item carries.
@@ -3360,8 +3376,21 @@ def classify_new(
             and _stays_measurable(state, cves, new_cves, ghsas, osv_complete, bool(independent_ghsas))
         )
         if in_panel or verdict.tag == "suppressed":
-            vectors = ()
+            vectors, low, low_ids = (), None, set()
             if in_panel:
+                low_ids = {cve for cve, level in verdict.levels if level == "suppressed"}
+                if low_ids:
+                    low = judge(
+                        [cve for cve in new_cves if cve in low_ids],
+                        facts,
+                        kev,
+                        kev_known,
+                        None,
+                        osv_fallbacks=osv_fallbacks,
+                        thresholds=thresholds,
+                        language=language,
+                    )
+                    low_ids |= {ghsa for ghsa, named in aliases.items() if low_ids.issuperset(named)}
                 warned = [facts[cve] for cve, level in verdict.levels if level == "warning"]
                 vectors = _vector_texts(warned, [held for _, held in independent_ghsas])
             _suppressed(
@@ -3376,6 +3405,8 @@ def classify_new(
                 source_id=source_id,
                 language=language,
                 vectors=vectors,
+                low_ids=low_ids,
+                low=low,
             )
         else:
             # The identifiers this message introduces: the ones it owns, as opposed to the ids its text
@@ -3946,28 +3977,59 @@ def send_unmeasured(
     ordered = sorted(ending.items(), key=lambda group: group[0][0])
     room = max(0, min(limit, DELIVERY_CAP - len(state["pending"])))
     for (_, title, link), cves in ordered[:room]:
-        # A lookup can be complete and hold no score: the affected versions are known then.
-        facts = {cve: _held_facts(state, cve) for cve in cves}
-        _queue_escalation(
-            state,
-            cves[0],
-            "warning",
-            facts[cves[0]],
-            None,
-            now,
-            before="panel",
-            since=_event_at(state["seen"][cves[0]]),
-            title=title,
-            link=link,
-            kev=None,
-            thresholds=thresholds,
-            language=language,
-            unmeasured=facts,
-        )
+        _queue_unmeasured(state, cves, title, link, now, thresholds, language)
     waiting = ordered[room:]
     if waiting:
         LOG.info("%d advisories without a score wait for a later pass to be sent", len(waiting))
     return {cve for _, cves in waiting for cve in cves}
+
+
+def _queue_unmeasured(
+    state: dict, cves: Sequence[str], title: str, link: str, now: int, thresholds: Thresholds, language: str
+) -> None:
+    # A lookup can be complete and hold no score: the affected versions are known then.
+    facts = {cve: _held_facts(state, cve) for cve in cves}
+    _queue_escalation(
+        state,
+        cves[0],
+        "warning",
+        facts[cves[0]],
+        None,
+        now,
+        before="panel",
+        since=_event_at(state["seen"][cves[0]]),
+        title=title,
+        link=link,
+        kev=None,
+        thresholds=thresholds,
+        language=language,
+        unmeasured=facts,
+    )
+
+
+def _withdraw_last_warning(state: dict, cve: str, language: str) -> None:
+    """Take a CVE of the panel out of the queued warning about it, because a critical message replaces that.
+
+    Critical goes first and ignores quiet hours, so the warning would arrive after it and be wrong by then. The other
+    CVEs of the advisory keep their warning, its place and its time. One that a channel already accepted stays, and so
+    does a parked one, which leaves only when the operator releases it.
+    """
+    pending = state["pending"]
+    for index, entry in enumerate(pending):
+        cves = _stored_list(entry.get("cves"))
+        if (
+            (entry.get("kind"), entry.get("tag")) != ("escalation", "warning")
+            or cve not in cves
+            or entry.get("sent_to")
+        ):
+            continue
+        del pending[index]
+        others = [other for other in cves if other != cve]
+        if others:
+            rules = Thresholds.from_snapshot(entry.get("thresholds"))
+            _queue_unmeasured(state, others, entry["source"], entry["link"], entry["queued_at"], rules, language)
+            pending.insert(index, pending.pop())
+        return
 
 
 def adobe_kev_told(state: Mapping) -> set[str]:
@@ -4094,6 +4156,9 @@ def sweep_kev(
             ]
             if sent:
                 before, since = "sent_critical" if _is_critical(sent[0]) else "sent", _event_at(sent[0])
+            # One channel has the last warning already, and another one still owes it.
+            elif partly := [e for e in waiting_entries if e.get("sent_to") and cve in _stored_list(e.get("cves"))]:
+                before, since = "sent_critical" if _is_critical(partly[0]) else "sent", _queue_time(partly[0])
         scores = first.get("scores")
         score = scores.get(cve) if isinstance(scores, dict) else watch.get("cvss")
         entry_thresholds = rules(cve, first)
@@ -4107,6 +4172,7 @@ def sweep_kev(
         if facts.cvss is None:
             facts = replace(facts, cvss=_number(score))
         note = unsent_note(state, cve) or {}
+        _withdraw_last_warning(state, cve, language)
         _queue_escalation(
             state,
             cve,

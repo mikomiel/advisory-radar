@@ -289,8 +289,18 @@ def _rule_notice(cfg: Config, state: Mapping) -> str:
         for entry in entries
     )
     since = _number(state.get("panel_since"), 0)
+    # A warning that was in the queue at the upgrade was delivered after it, so the time it was queued counts too.
+    seen, deliveries = state.get("seen") or {}, state.get("deliveries")
     was_sent = any(
-        entry.get("level") == "warning" and (not since or _number(entry.get("since"), 0) < since) for entry in entries
+        not since
+        or _number(entry.get("since"), 0) < since
+        or (
+            isinstance(record := seen.get(cve), dict)
+            and record.get("outcome") == "delivered"
+            and core.seen_claim_time(record, deliveries) < since
+        )
+        for cve, entry in (watch.items() if isinstance(watch, dict) else ())
+        if isinstance(entry, dict) and entry.get("level") == "warning"
     )
     parts = []
     if old_rule:
