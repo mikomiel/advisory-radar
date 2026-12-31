@@ -1638,6 +1638,17 @@ def _outcome_tone(outcome: str) -> str:
     return {"delivered": "ok", "dropped": "critical"}.get(outcome, "neutral")
 
 
+def _statement_facts(record: Mapping, events: Sequence[tuple[str, Mapping]] = ()) -> list[tuple[str, str]]:
+    """What a text states, one fact per distinct row of the messages: the words, whose text it is and of which CVE."""
+    facts: dict[tuple[str, str], None] = {}
+    for rows in (record.get("stated"), *(event.get("stated") for _, event in events)):
+        for row in rows if isinstance(rows, list) else ():
+            if found := core._statement(row):
+                source = "CVE record" if found["source"] == "record" else "vendor's item"
+                facts[f"Exploitation stated in the {source}", esc(f"{_field(row.get('cve'))}: {found['text']}")] = None
+    return list(facts)
+
+
 #: Measured values are shown for this many CVEs of an advisory that is not itself a CVE; each CVE has its own page.
 _MEASURED_CVES = 5
 
@@ -1764,6 +1775,7 @@ def _seen_advisory(
             ),
             *([("CVSS vector", vectors)] if vectors else []),
             ("Identifiers", _identifier_list(unsent.get("ids"))),
+            *_statement_facts(record, events),
             *([evidence] if evidence else []),
             ("Advisory", _external_link(unsent.get("link")) or "<span class='muted'>not recorded</span>"),
         ]
@@ -1826,6 +1838,7 @@ def _seen_advisory(
         ("CVEs in this message", _identifier_list(record.get("cves"))),
         ("KEV-only (not scored here)", _identifier_list(record.get("kev_only"))),
         ("Matched products", _identifier_list(record.get("products"))),
+        *_statement_facts(record, events),
         # Confirmed applicability sits under the text relevance it is kept apart from.
         *([evidence] if evidence else []),
         ("Accepted by", delivered),
@@ -1879,6 +1892,7 @@ def _queued_advisory(
         ("CVEs in this message", _identifier_list(entry.get("cves"))),
         ("KEV-only (not scored here)", _identifier_list(entry.get("kev_only"))),
         ("Matched products", _identifier_list(entry.get("products"))),
+        *_statement_facts(entry),
         *([evidence] if evidence else []),
         ("Accepted by", _identifier_list(accepted)),
         ("Delivery attempts", attempts_text),
@@ -6530,7 +6544,8 @@ def create_app(
         )
         if rule.level_rule == "takeover":
             rule_text = (
-                "A CVE is <b>critical</b> when it is in KEV, when CISA records active exploitation or rates it "
+                "A CVE is <b>critical</b> when it is in KEV, when the vendor or the CVE record clearly says that it is "
+                "exploited, when CISA records active exploitation or rates it "
                 "automatable with total impact, or when a CVSS vector with a score of "
                 f"{core.TAKEOVER_CVSS} or more says that it can be attacked over the network with no login and no user "
                 "action, with a high impact on confidentiality or integrity. That bar is fixed. The first two numbers "

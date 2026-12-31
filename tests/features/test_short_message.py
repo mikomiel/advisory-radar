@@ -564,9 +564,16 @@ def test_a_warning_says_why_it_is_no_more(found, rule, english, polish):
         assert ("CVSS" in entry["lines"][1]) == (found.cvss is not None), "a score is printed only when it was measured"
 
 
-@pytest.mark.parametrize("said", ["This flaw is actively exploited.", "No attack is known.", "Fixes a heap overflow."])
-def test_the_status_is_what_cisa_says_and_never_a_claim_that_there_are_no_attacks(said):
-    for language, status in (("en", "not in CISA KEV"), ("pl", "brak w CISA KEV")):
+@pytest.mark.parametrize(
+    ("said", "english", "polish"),
+    [
+        ("This flaw is actively exploited.", "reported exploited (vendor)", "wykorzystywane (wg dostawcy)"),
+        ("No attack is known.", "not in CISA KEV", "brak w CISA KEV"),
+        ("Fixes a heap overflow.", "not in CISA KEV", "brak w CISA KEV"),
+    ],
+)
+def test_the_status_is_what_cisa_or_the_vendor_says_and_never_a_claim_that_there_are_no_attacks(said, english, polish):
+    for language, status in (("en", english), ("pl", polish)):
         entry = new_message({CVE: facts()}, text=said, language=language)
         assert entry["lines"][1] == f"{CVE} - CVSS 9.8 - {status}"
 

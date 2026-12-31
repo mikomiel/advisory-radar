@@ -62,6 +62,9 @@ _EN = {
     "impact.no_vector": "no readable CVSS vector",
     "exploitation.kev": "exploited (CISA KEV)",
     "exploitation.ssvc": "exploited (CISA SSVC)",
+    # A statement of the vendor or of the CVE record, which CISA has not confirmed.
+    "exploitation.vendor": "reported exploited (vendor)",
+    "exploitation.record": "reported exploited (CVE record)",
     "exploitation.none": "not in CISA KEV",
     "exploitation.unknown": "exploitation status unknown",
     "versions.affected": "Affected: {versions}.",
@@ -162,6 +165,8 @@ _PL = {
     "impact.no_vector": "brak czytelnego wektora CVSS",
     "exploitation.kev": "wykorzystywane (CISA KEV)",
     "exploitation.ssvc": "wykorzystywane (CISA SSVC)",
+    "exploitation.vendor": "wykorzystywane (wg dostawcy)",
+    "exploitation.record": "wykorzystywane (wg wpisu CVE)",
     "exploitation.none": "brak w CISA KEV",
     "exploitation.unknown": "nie wiadomo, czy są ataki",
     "versions.affected": "Podatne: {versions}.",
