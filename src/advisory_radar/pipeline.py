@@ -472,8 +472,9 @@ def _run_pass(
     core._ensure_ownership(state)
     _reset_validators_on_policy_change(state, policy)
     state.setdefault("parked", [])
-    # ``warnings: panel``: a new warning is recorded and not queued. What is already queued is delivered as before.
-    panel = cfg.warnings == "panel"
+    # ``warnings: panel`` and ``daily``: a new warning is recorded and not queued. What is already queued is delivered
+    # as before.
+    panel = cfg.warnings != "immediately"
     if panel:
         state.setdefault("panel_since", now)  # For the dashboard's upgrade notice.
     else:
@@ -944,6 +945,19 @@ def _run_pass(
             **language_kwargs,
         )
     core.record_kev(state, kev, kev_known, kev_added, now)
+    if cfg.warnings == "daily":
+        # Last, so that a CVE that became critical in this pass is told by its own message and not listed.
+        core.queue_summary(
+            state,
+            kev,
+            now,
+            at=cfg.warnings_at,
+            thresholds=cfg.thresholds,
+            source_thresholds=cfg.source_thresholds,
+            **language_kwargs,
+        )
+    else:
+        state.pop("daily_summary", None)
 
     # Also a gap that an earlier pass found: the source is broken until it ends, even when this pass did not read it.
     gap = any(source.id in window_gaps for source in sources)
@@ -986,6 +1000,8 @@ def _run_pass(
                         applicability.evidence_for(
                             state, watching, e.get("ids") or (), now, cfg.inventory_max_age_days
                         ).status
+                        if e.get("kind") != "summary"  # It is about no advisory, so it has no evidence to match.
+                        else None
                     )
                 )
                 if watching is not None
