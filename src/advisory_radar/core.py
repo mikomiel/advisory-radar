@@ -1641,11 +1641,14 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
         "outcome": outcome,
     }
     # The message's claim clock travels with the snapshot. A queue entry queued before ``queued_at`` existed
-    # still has its first attempt, and dropping that would hand its identifiers to a message queued later.
+    # still has its first attempt, and dropping that would hand its identifiers to a message queued later. Such a clock
+    # is later than the true one, and ``queued_late`` says so.
     for key in ("queued_at", "first_attempt_at"):
         stamp = entry.get(key)
         if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
             snapshot["queued_at"] = stamp
+            if key != "queued_at" or entry.get("queued_late"):
+                snapshot["queued_late"] = True
             break
     told = _kev_cves(entry)
     if told is not None:
@@ -1896,6 +1899,25 @@ def seen_claim_time(record: object, deliveries: object) -> int:
             return stamp
     at = source.get("at")
     return at if isinstance(at, int) and not isinstance(at, bool) else 0
+
+
+def _first_sight_is_exact(record: Mapping, deliveries: Mapping) -> bool:
+    """Whether :func:`seen_claim_time` is when the CVE was first seen, and not only a later moment.
+
+    A message queued by a release without ``queued_at`` left its first attempt, release or delivery time.
+    """
+    if record.get("outcome") not in ("delivered", "dropped"):
+        return True  # recorded when it was judged, without a message
+    snapshot = deliveries.get(record.get("delivery"))
+    return isinstance(snapshot, dict) and "queued_at" in snapshot and not snapshot.get("queued_late")
+
+
+def _left_scope(event: Mapping, policy: Policy | None) -> bool:
+    """Whether the products a delivered message was matched by are now excluded or no longer in the watchlist."""
+    matched = set(_stored_list(event.get("products")))
+    if policy is None or not policy.products or not matched:
+        return False
+    return bool(matched & set(policy.excluded_products)) or not matched & {product.id for product in policy.products}
 
 
 def _queue_time(entry: object) -> int:
@@ -2767,6 +2789,7 @@ def sweep_kev(
     thresholds: Thresholds,
     source_thresholds: Mapping[str, Thresholds] | None = None,
     language: str = DEFAULT_LANGUAGE,
+    policy: Policy | None = None,
     fresh: bool = False,
     limit: int = KEV_SWEEP_PER_PASS,
 ) -> list[str]:
@@ -2780,7 +2803,11 @@ def sweep_kev(
     Nothing is marked when a message is queued. The delivery events are the record of what was told
     (``_kev_reported``), and a message in the queue or the parked list still owes its own. A dropped message counts
     too: the operator who dropped it has seen it. An event that an earlier release wrote does not say which CVEs it
-    named as listed, so it does not count: a second message costs less than a KEV addition nobody hears about.
+    named as listed, so it does not count: a second message costs less than a KEV addition nobody hears about. For the
+    same reason a CVE whose first sight is not known exactly (``_first_sight_is_exact``) is taken as seen before it.
+
+    ``policy`` is the scope in force: a CVE is left out when the products its message was matched by have left it. A CVE
+    on record without such a match is kept, because nothing says which product it is about.
 
     ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
     when its CVE went on record after ``dateAdded``, or as already listed (``_backlog_record``).
@@ -2803,10 +2830,11 @@ def sweep_kev(
             owed[cve] = day
         if not isinstance(record, dict) or record.get("outcome") == "filtered":
             continue
-        # The first sight is when the first message was queued: quiet hours may have held it past the addition. Every
-        # release since 0.3.0 records that time.
-        late = record.get("kev") is not True and day >= seen_claim_time(record, deliveries) // DAY
-        if fresh or late:
+        # The first sight is when the first message was queued: quiet hours may have held it past the addition.
+        late = record.get("kev") is not True and (
+            day >= seen_claim_time(record, deliveries) // DAY or not _first_sight_is_exact(record, deliveries)
+        )
+        if (fresh or late) and not _left_scope(deliveries.get(record.get("delivery")) or {}, policy):
             owed[cve] = day
     if not owed:
         return []
@@ -3862,7 +3890,7 @@ def _released(entry: dict) -> dict:
         for key in ("first_attempt_at", "parked_at"):
             stamp = entry.get(key)
             if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
-                released["queued_at"] = stamp
+                released |= {"queued_at": stamp, "queued_late": True}
                 break
     return released
 

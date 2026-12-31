@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from advisory_radar import adobe, cli, core, enrichment
+from advisory_radar import adobe, cli, core, enrichment, pipeline, watchlist
 from advisory_radar.config import DEFAULT_THRESHOLDS, load_config
 from advisory_radar.sources import KevSource
 from advisory_radar.state import save_state
@@ -968,6 +968,61 @@ def test_a_dropped_escalation_is_final_whether_or_not_a_channel_accepted_it(tmp_
         assert run(config(tmp_path, ids=("a",)), net, clock) == 0
         clock.advance(DAY)
     assert net.told() == []
+
+
+def delivered_before(**entry):
+    """A state in which one warning about ``LATE`` was delivered a day ago."""
+    state = core.new_state()
+    message = {
+        "kind": "new",
+        "tag": "warning",
+        "title": "t",
+        "body": "b",
+        "ids": [LATE],
+        "cves": [LATE],
+        "levels": {},
+        **entry,
+    }
+    core._delivered(state, message, NOW - DAY, delivered_to=("ops",))
+    return state
+
+
+def swept(state, policy=None):
+    core.sweep_kev(state, {LATE: NOW // DAY - 5}, NOW, thresholds=DEFAULT_THRESHOLDS, policy=policy)
+    return [entry["cves"] for entry in state["pending"]]
+
+
+def test_a_clock_that_is_later_than_the_first_sight_does_not_hide_an_addition():
+    """The addition is five days old, and each message was delivered yesterday."""
+    assert swept(delivered_before(queued_at=NOW - 2 * DAY)) == [], "seen after the addition"
+    assert swept(delivered_before(queued_at=NOW - 9 * DAY)) == [[LATE]]
+    assert swept(delivered_before(first_attempt_at=NOW - 2 * DAY)) == [[LATE]], "queued at an unknown earlier time"
+    released = core._released({"parked_at": NOW - 2 * DAY})
+    assert swept(delivered_before(**released)) == [[LATE]]
+    assert swept(delivered_before()) == [[LATE]]
+
+
+@pytest.mark.parametrize(
+    ("products", "excluded", "told"),
+    [(("nginx",), (), True), (("redis",), (), False), (("nginx", "redis"), ("redis",), False), ((), (), True)],
+)
+def test_an_addition_for_a_product_that_left_the_scope_is_not_reported(products, excluded, told):
+    policy = watchlist.Policy(("*",), excluded, (watchlist.Product("nginx", ("nginx",), (), False),))
+    state = delivered_before(queued_at=NOW - 9 * DAY, products=list(products))
+    assert swept(state, policy) == ([[LATE]] if told else [])
+
+
+def test_a_swept_message_is_stored_before_the_rest_of_the_pass(tmp_path, monkeypatch):
+    prepare(tmp_path, **on_record(200))
+    clock = Clock()
+
+    def crash(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pipeline, "_fetch_order", crash)
+    with pytest.raises(KeyboardInterrupt):
+        run(config(tmp_path, ids=("a",)), Listed(clock, **{LATE: 2}), clock)
+    assert [entry["cves"] for entry in stored(tmp_path)["pending"]] == [[LATE]]
 
 
 def test_a_burst_of_late_additions_is_spread_over_passes_without_losing_one(tmp_path):

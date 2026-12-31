@@ -511,9 +511,13 @@ def _run_pass(
         now,
         thresholds=cfg.thresholds,
         source_thresholds=cfg.source_thresholds,
+        policy=policy,
         **language_kwargs,
     )
-    kev_room = core.KEV_SWEEP_PER_PASS - (len(state["pending"]) - queued_before)  # one bound for the whole pass
+    swept = len(state["pending"]) - queued_before
+    if swept and not dry_run:
+        store.save(state)  # an addition leaves the window: a crash later in the pass must not lose its message
+    kev_room = core.KEV_SWEEP_PER_PASS - swept  # one bound for the whole pass
 
     fetched_ids: set[str] = set()
     answered: list[tuple[object, object]] = []
@@ -886,7 +890,7 @@ def _run_pass(
             if not (entry.get("queued_at") or entry.get("first_attempt_at")):
                 # From a release without ``queued_at``. The ``matrix`` notifier derives its transaction id from the
                 # clock, so a retry after a crash needs the clock of the first try.
-                entry["queued_at"] = now
+                entry |= {"queued_at": now, "queued_late": True}
         store.save(state)  # pending is durable before the first POST
     queued, parked_before = len(state["pending"]), len(state["parked"])
     if not notifiers and state["pending"]:

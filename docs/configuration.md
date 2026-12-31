@@ -968,7 +968,8 @@ suppressed). The message quotes the first one when the state still has it.
 
 - To hear about an addition whose CVE is not on record, add a [`kev` source](sources.md#cisa-kev-catalogue).
 - An entry outside the watchlist's scope, a CVE that was already listed when its first message was written, and an
-  addition older than 30 days send nothing. A new installation therefore does not report its backlog.
+  addition older than 30 days send nothing. A new installation therefore does not report its backlog. The same goes
+  for a CVE whose first message matched a product that you have since removed or excluded.
 - Older news is recorded without a message, and the record notes when the CVE was in KEV already. Such a CVE sends
   nothing. When the catalogue could not be read at that moment, or an earlier release wrote the record, there is no
   such note. An addition dated the same day then counts as a later one and is reported once.
@@ -987,7 +988,8 @@ suppressed). The message quotes the first one when the state still has it.
   has no days: it sends nothing, and the pass downloads the whole catalogue once to learn them. When the catalogue
   cannot be read, the days in the cached copy still count, and nothing is removed.
 - A message that an earlier release sent does not say which CVEs it named as in KEV. After an upgrade, an addition of
-  the last 30 days that such a message reported is therefore reported once more.
+  the last 30 days that such a message reported is therefore reported once more. The same can happen for a message
+  that waited in the queue of a release before 0.3.0, which did not record when it was queued.
 
 **What this does not do.** The state keeps one record per CVE, not one per provider: a lookup reads CVE.org, NVD and
 EPSS together and is complete only when all of them answered in full, so a partial answer is asked again as a
