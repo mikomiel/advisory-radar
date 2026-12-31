@@ -8,14 +8,6 @@ import re
 from dataclasses import replace
 
 import pytest
-
-from advisory_radar import cli, core, pipeline
-from advisory_radar.config import DEFAULT_THRESHOLDS, ConfigError, load_config
-from advisory_radar.runtime import Runtime
-from advisory_radar.settings import load_settings, save_settings, settings_path
-from advisory_radar.sources import RssSource
-from advisory_radar.state import save_state
-from advisory_radar.watchlist import Policy
 from test_level_rule import (
     ACCOUNT,
     CLICK,
@@ -33,6 +25,14 @@ from test_level_rule import (
     deliver,
     network,
 )
+
+from advisory_radar import cli, core, pipeline
+from advisory_radar.config import DEFAULT_THRESHOLDS, ConfigError, load_config
+from advisory_radar.runtime import Runtime
+from advisory_radar.settings import load_settings, save_settings, settings_path
+from advisory_radar.sources import RssSource
+from advisory_radar.state import save_state
+from advisory_radar.watchlist import Policy
 
 RULE_KEYS = ("level_rule", "include_login_required", "warnings")
 
