@@ -405,7 +405,8 @@ duplicate. An advisory that also names an identifier not on record, such as a GH
 for every source. With `adobe_commerce: true`, a CVE
 of a bulletin that is not yet reported as exploited is left to the KEV follow-up of that bulletin.
 When that follow-up can no longer come, because the bulletin left Adobe's list first or `adobe_commerce`
-was switched off, the source reports the row itself, until the row is 30 days old. This also holds for
+was switched off, the source reports the row itself, until the row is 30 days old. It also does so when no
+follow-up came within 23 days, for example because Adobe's list could not be read. This also holds for
 a row that the first pass of the source found waiting for its follow-up.
 
 **What fails.** When the catalogue cannot be read, the source is down in `/sources`, in

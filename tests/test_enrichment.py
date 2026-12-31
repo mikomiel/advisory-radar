@@ -1576,6 +1576,21 @@ def test_a_kev_row_whose_adobe_follow_up_never_came_is_reported_by_the_source(tm
     assert "covered" not in stored(tmp_path)["kev"]["cisa"]
 
 
+@pytest.mark.parametrize("answer", [None, {}, {"APSB99-07": ["CVE-2099-1007"]}], ids=["down", "empty", "foreign"])
+def test_a_kev_row_held_for_a_bulletin_list_that_stays_refused_is_reported_in_time(tmp_path, answer):
+    cfg, net, http, clock = adobe_setup(tmp_path)
+    http.listed = answer
+    net.rows.append(kev_row(LATE, 0))
+    for _ in range(5):
+        assert run(cfg, http, clock) == 1
+        assert net.posts == []
+        clock.advance(5 * DAY)
+    for _ in range(3):
+        run(cfg, http, clock)
+        clock.advance(DAY)
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
 def test_a_kev_row_held_when_the_adobe_pass_is_switched_off_is_reported(tmp_path):
     cfg, net, http, clock = adobe_setup(tmp_path)
     http.listed = None

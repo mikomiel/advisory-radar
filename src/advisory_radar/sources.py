@@ -654,9 +654,10 @@ class KevSource:
     not in ``known``, so a gap between two reads loses nothing. A row out of scope becomes known like any other, so a
     product added later does not bring it back. ``covered``, absent when empty, holds the new rows left to an Adobe
     Commerce follow-up. Being owed is not being told: such a row is an item, whatever its age, once no follow-up is owed
-    for it and none has named it. The first read only records the cursor: its rows are never items, and
-    their ids stay free for a vendor advisory. The rows an Adobe follow-up owes at that read are the exception: they
-    are held in ``covered`` like later ones. No row older than ``KEV_SWEEP_DAYS`` is reported.
+    for it and none has named it. It does not wait for one longer than ``KEV_LATE_DAYS`` before it gets too old, so a
+    bulletin list that stays unreadable or refused does not lose it. The first read only records the cursor: its rows
+    are never items, and their ids stay free for a vendor advisory. The rows an Adobe follow-up owes at that read are
+    the exception: they are held in ``covered`` like later ones. No row older than ``KEV_SWEEP_DAYS`` is reported.
 
     A row without its names cannot be judged. It is a problem in each read, until it has them or is no longer recent.
     One that the first read listed is known all the same: with its names it would have been no item either.
@@ -727,7 +728,7 @@ class KevSource:
             if not new:
                 if not measured:
                     problems.append(f"{cve}: {KEV_UNNAMED}")
-            elif cve in reading.covered:
+            elif cve in reading.covered and day > oldest + KEV_LATE_DAYS:
                 if in_scope or not measured:
                     left.add(cve)
             elif in_scope:
