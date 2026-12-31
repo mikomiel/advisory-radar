@@ -366,7 +366,8 @@ you move the file away. After that, enter the credentials of every channel again
   for a notifier that `config.yml` defines a reference is the only way.
 - **The switch.** Stored secrets are on by default. `ADVISORY_RADAR_WEB_SECRETS=0` turns them off after
   a restart: no value is used, and a channel that needs one reports *secret missing*. Saving the
-  configuration still removes the values of a notifier that is no longer in it.
+  configuration still removes the values of a notifier that is no longer in it, and so does the next start
+  when a save was cut short.
 
 A stored value is bound to the destination it was entered for, and a channel whose value is missing keeps
 its messages instead of losing them: see

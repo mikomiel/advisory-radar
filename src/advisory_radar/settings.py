@@ -34,7 +34,7 @@ from pathlib import Path
 from .catalogue import SOURCE_SPECS
 from .config import NOTIFIER_SECRET_KEYS, ConfigError, unlisted_overlay_references
 from .secrets_store import read_records, secrets_path, updated_records, write_records
-from .state import describe_schema, save_json, serialize_json, state_lock
+from .state import LockBusy, describe_schema, save_json, serialize_json, state_lock
 
 LOG = logging.getLogger("advisory_radar")
 
@@ -323,10 +323,10 @@ def save_settings(
     revision than the overlay, so it counts as missing. The other order would leave an overlay pointing at a new
     destination beside the old values. When the overlay cannot be written, the earlier records are put back. Every save
     also removes the records no notifier uses, after the overlay is written, so a failed write loses no credential that
-    is still in use. The overlay is the commit: a failure of that removal is logged, and the next save repeats it. The
-    first write drops the records of an unfinished save, because the revision of this one would make them count. A
-    ``secrets.json`` that cannot be read as this program's own file is never replaced: a save that enters a credential
-    is refused then.
+    is still in use. The overlay is the commit: a failure of that removal is logged, and the next save or start repeats
+    it (:func:`remove_unused_secrets`). The first write drops the records of an unfinished save, because the revision of
+    this one would make them count. A ``secrets.json`` that cannot be read as this program's own file is never
+    replaced: a save that enters a credential is refused then.
     """
     validate_settings(settings)
     with state_lock(path):
@@ -370,8 +370,40 @@ def save_settings(
             try:
                 write_records(secrets_file, updated)
             except OSError as exc:
-                LOG.warning("settings saved, but a secret that is no longer used is still in %s: %s", secrets_file, exc)
+                LOG.warning("settings saved, but a removed credential is still on the data volume: %s", exc)
         return document
+
+
+def remove_unused_secrets(path: Path) -> None:
+    """At a start, remove the credentials that no notifier of the overlay at ``path`` uses.
+
+    A save that was cut short after the overlay was written leaves them, and nobody may ever save again. One that was
+    cut short while it wrote ``secrets.json`` leaves its temporary file, which is never the live one: every writer
+    holds this lock. Without an overlay file no record is removed: the file may be missing by mistake. A start does
+    not wait for a save of another process.
+    """
+    secrets_file = secrets_path(path)
+    try:
+        temporary = f".{secrets_file.stem}-????????"  # the names that save_json gives
+        if not secrets_file.exists() and not any(path.parent.glob(temporary)):
+            return
+        with state_lock(path, blocking=False):
+            for left in path.parent.glob(temporary):
+                left.unlink()
+            if not path.exists():
+                return
+            records, damage = read_records(secrets_file)
+            if damage:
+                raise ConfigError(damage)
+            newest = max((record["revision"] for record in records.values()), default=0)
+            used = updated_records(records, load_settings(path), {}, now=0, revision=newest + 1)
+            if used != records:
+                write_records(secrets_file, used)
+                LOG.info("removed the stored credentials that no notifier uses")
+    except LockBusy:
+        LOG.warning("a removed credential may still be on the data volume: another process is saving the settings")
+    except (OSError, ConfigError) as exc:
+        LOG.warning("a removed credential may still be on the data volume: %s", exc)
 
 
 def settings_path(state_path: Path) -> Path:

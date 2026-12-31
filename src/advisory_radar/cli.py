@@ -37,6 +37,7 @@ from .config import (
 from .delivery import QuietHours
 from .http import Http, log_safe, urllib_http
 from .runtime import Runtime, read_config
+from .settings import remove_unused_secrets
 from .state import LockBusy, SourceError
 from .storage import JsonStore, PostgreSqlStore, SqliteStore, StoreUnavailable, store_for
 
@@ -618,6 +619,9 @@ def main(
             return 0 if runtime.notifiers and all(200 <= s < 300 for s in statuses) else 1
         if args.command == "run":
             from .web import create_app
+
+            if runtime.overlay_path is not None:
+                remove_unused_secrets(runtime.overlay_path)
 
             def one_pass(lock_blocking: bool = True) -> int:
                 """The web UI's "run now", from the same live snapshot the schedule uses."""

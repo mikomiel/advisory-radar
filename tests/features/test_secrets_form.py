@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
 from test_secrets_store import EMPTY_YAML, NEW, OLD, STORED, spellings
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
+from advisory_radar import web
 from advisory_radar.catalogue import NOTIFIER_SPECS
 from advisory_radar.config import STORED_SECRET_MARKER as MARKER
 from advisory_radar.config import forwarded_allow_ips
@@ -575,6 +577,54 @@ def test_only_the_url_fields_of_the_page_are_looked_up(tmp_path):
     values = {"field:n:url": "https://new.example.com/placeholder", "field:n:secret": NEW}
     assert save(page, **{"enabled:n": "1", **values, **unknown}).status_code == 303
     assert set(asked) == {"new.example.com"}
+
+
+def test_a_lookup_that_does_not_end_holds_no_request(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, "TYPED_URL_LOOKUP_SECONDS", 0.05)
+    release, asked = threading.Event(), []
+
+    def resolve(host):
+        asked.append(host)
+        release.wait(30)
+        return ("93.184.216.34",)
+
+    page = browser(tmp_path)
+    app = create_app(page.runtime, page.env, clock=lambda: float(NOW), http=page.http, resolve=resolve)
+    page.client = TestClient(app, base_url=SECURE, cookies=session(page))
+    try:
+        for _ in range(web.TYPED_URL_LOOKUPS + 3):
+            refused = save(page, **new_fields("gotify"))
+            assert refused.status_code == 400 and "did not finish" in refused.text
+        assert len(asked) == web.TYPED_URL_LOOKUPS and files(page) == (None, None)
+    finally:
+        release.set()
+
+
+def test_a_lookup_that_could_not_start_keeps_no_place(secure, monkeypatch):
+    def refuse(thread):
+        raise RuntimeError("can't start new thread")
+
+    real = threading.Thread.start
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", lambda t: refuse(t) if t.name.endswith("(look_up)") else real(t))
+        for _ in range(web.TYPED_URL_LOOKUPS):
+            assert save(secure, **new_fields("gotify")).status_code == 500
+    assert save(secure, **new_fields("gotify")).status_code == 303
+
+
+def test_a_url_field_that_the_page_does_not_draw_is_not_looked_up(tmp_path):
+    asked = []
+
+    def resolve(host):
+        asked.append(host)
+        return ("93.184.216.34",)
+
+    page = added(browser(tmp_path), "smtp")
+    app = create_app(page.runtime, page.env, clock=lambda: float(NOW), http=page.http, resolve=resolve)
+    page.client = TestClient(app, base_url=SECURE, cookies=session(page))
+    save(page, **{"enabled:n": "1", "field:n:url": "https://new.example.com/placeholder"})
+    assert save(page, **{**new_fields("gotify"), "new:id": "a${TOKEN}"}).status_code == 400
+    assert asked == []
 
 
 def test_refused_values_do_not_pile_up_in_the_log_filter(secure):

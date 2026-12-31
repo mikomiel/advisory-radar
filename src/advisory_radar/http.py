@@ -485,7 +485,7 @@ def header(headers: Mapping[str, str], name: str) -> str:
     return ""
 
 
-#: How many saves of typed values the log filter remembers. One save is at most one form body.
+#: How many saves of typed values, and how many reloaded configurations, the log filter remembers.
 RECENT_SAVES = 16
 
 
@@ -497,22 +497,33 @@ class RedactFilter(logging.Filter):
         self._lock = threading.Lock()  # Two saves at once: the later list must hold the values of both.
         self._raw: set[str] = set()
         self._recent: deque[tuple[str, ...]] = deque(maxlen=RECENT_SAVES)
+        self._reloaded: deque[tuple[str, ...]] = deque(maxlen=RECENT_SAVES)
         self.secrets: list[str] = []
         self.add(secrets)
 
     @property
     def raw(self) -> list[str]:
         """The secret values themselves, without the encoded variants."""
-        return list(self._raw.union(*self._recent))
+        return list(self._raw.union(*self._recent, *self._reloaded))
 
     def add_recent(self, secrets) -> None:
         """Know the values of one save for as long as it can still be logged.
 
         A save may be refused, and then nothing uses its values: only the newest saves are kept, so refused ones
-        cannot fill the memory. What a save stored comes back through ``add`` when the configuration is reloaded.
+        cannot fill the memory. What a save stored comes back through ``add_reloaded``.
         """
         with self._lock:
             self._recent.append(tuple(secret for secret in secrets if secret))
+            self._rebuild()
+
+    def add_reloaded(self, secrets) -> None:
+        """Know the values of a configuration that is now live, and those of the ones before it.
+
+        A pass may still be using an older configuration. It would have to outlast ``RECENT_SAVES`` reloads before its
+        values are forgotten; without a bound, every rotation of a credential would stay in memory.
+        """
+        with self._lock:
+            self._reloaded.append(tuple(secret for secret in secrets if secret))
             self._rebuild()
 
     def add(self, secrets) -> None:

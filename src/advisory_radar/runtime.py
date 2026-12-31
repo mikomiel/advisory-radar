@@ -279,7 +279,7 @@ class Runtime:
                     self._redactor = candidate._redactor
                 else:
                     if candidate._redactor is not None:
-                        self._redactor.add(candidate._redactor.raw)
+                        self._redactor.add_reloaded(candidate._redactor.raw)
                         LOG.removeFilter(candidate._redactor)
                 candidate._redactor = None
                 self.wake.set()  # the scheduler waits on this, so a changed interval applies now

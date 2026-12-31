@@ -2381,6 +2381,10 @@ LOGIN_MAX_PEERS = 1024
 #: button is not a free probe. The sign-in throttle's mechanics serve, counting sends instead of failures.
 TEST_SEND_WINDOW_SECONDS = 60
 TEST_SEND_MAX = 3
+#: How long a save waits for the addresses of the typed urls, and how many saves may have a lookup running. The system
+#: resolver takes no deadline, so a lookup nobody waits for any more still holds its place until it ends.
+TYPED_URL_LOOKUP_SECONDS = 10.0
+TYPED_URL_LOOKUPS = 4
 #: How long /readyz and /metrics reuse one read of the state document. Both are unauthenticated and each request
 #: used to read and parse the whole document; readiness is judged in minutes (``READY_MIN_AGE_SECONDS``), so a view a
 #: few seconds old cannot change an answer, and a scrape interval shorter than this costs nothing.
@@ -5734,6 +5738,8 @@ def create_app(
             return RedirectResponse("/login", status_code=303)
         return probe_result(request, form_body(request), active="/sources")
 
+    lookup_places = threading.BoundedSemaphore(TYPED_URL_LOOKUPS)
+
     def typed_url_problem(url: str) -> str:
         """Why a typed url may not be stored, or "" when its host has only public addresses now.
 
@@ -5766,15 +5772,39 @@ def create_app(
             # Outside the lock: a lookup answers at the resolver's pace. A url that is refused anyway is not looked up.
             local = {}
             spec = NOTIFIER_SPECS.get(first(form, "new:type"))
-            added = {notifier_reference_field(spec, "url")} if spec and "url" in spec.secret_keys else set()
-            # Only the fields that the page draws: any other name would buy a lookup for nothing.
-            saved = saved_overlay()[0].get("notifiers")
-            rows = {f"field:{entry.get('id')}:url" for entry in saved or () if isinstance(entry, dict)}
-            for name in form if not no_typing else ():
-                if name in added | rows:
-                    with contextlib.suppress(ConfigError):
-                        url = secrets_store.clean_value("url", "url", first(form, name))
-                        local[url] = typed_url_problem(url)
+            # Only the fields where the page takes a typed url: any other name would buy a lookup for nothing.
+            typing = spec and "url" in spec.secret_keys and "$" not in first(form, "new:id")
+            fields = {notifier_reference_field(spec, "url")} if typing else set()
+            saved = form_document(saved_overlay()[0])[0].get("notifiers") or []
+            panel = panel_notifier_ids(saved)
+            for entry in saved:
+                identifier = entry.get("id") if isinstance(entry, dict) else None
+                if isinstance(identifier, str) and identifier in panel and "$" not in identifier:
+                    spec = notifier_spec(entry)
+                    if spec is not None and "url" in spec.secret_keys:
+                        fields.add(f"field:{identifier}:url")
+            urls = set()
+            for name in fields.intersection(form) if not no_typing else ():
+                with contextlib.suppress(ConfigError):
+                    urls.add(secrets_store.clean_value("url", "url", first(form, name)))
+
+            def look_up() -> None:
+                try:
+                    for url in urls:
+                        # A url without an answer is refused below; the text of an exception could hold it.
+                        with contextlib.suppress(Exception):
+                            local[url] = typed_url_problem(url)
+                finally:
+                    lookup_places.release()
+
+            if urls and lookup_places.acquire(blocking=False):
+                lookups = threading.Thread(target=look_up, daemon=True)
+                try:
+                    lookups.start()
+                except BaseException:
+                    lookup_places.release()
+                    raise
+                lookups.join(TYPED_URL_LOOKUP_SECONDS)
             with SETTINGS_LOCK:
                 overlay, revision = saved_overlay()
                 base, _ = form_document(overlay)
@@ -6105,7 +6135,9 @@ def create_app(
                     clean = secrets_store.clean_value(kind, key, value)
                 except ConfigError as exc:
                     return refuse_notifier(request, form, f"{identifier}: {exc}")
-                if key == "url" and (problem := local.get(clean, "the url was not checked. Save it again.")):
+                if key == "url" and (
+                    problem := local.get(clean, "the lookup of its host did not finish. Try again later.")
+                ):
                     return refuse_notifier(request, form, f"{identifier}: {problem}")
         overlay["notifiers"] = entries
         return commit_overlay(

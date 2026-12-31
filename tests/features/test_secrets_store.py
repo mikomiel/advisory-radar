@@ -11,6 +11,8 @@ import errno
 import json
 import logging
 import stat
+import subprocess
+import sys
 import threading
 import urllib.parse
 
@@ -699,9 +701,84 @@ def test_a_saved_removal_counts_when_the_old_value_cannot_be_deleted_yet(radar, 
     with monkeypatch.context() as patch:
         refuse_write(patch, "secrets.json")
         radar.save([])
-    assert not radar.runtime().cfg.notifiers and "no longer used is still in" in caplog.text
+    assert not radar.runtime().cfg.notifiers and "is still on the data volume" in caplog.text
     radar.save([])
     assert read_records(radar.secrets) == ({}, "")
+
+
+@pytest.mark.parametrize("change", ["removed", "reference", "type"])
+def test_a_start_removes_what_a_save_cut_short_left_behind(radar, monkeypatch, change):
+    fields, values = STORED["gotify"]
+    kept = {"id": "kept", "type": "gotify", **fields}
+    radar.save([kept, {"id": "n", "type": "gotify", **fields}], {"kept": values, "n": values})
+    after = {
+        "removed": [],
+        "reference": [{"id": "n", "type": "gotify", "url": "${ELSEWHERE}", "token": "${TOKEN}"}],
+        "type": [{"id": "n", "type": "ntfy", "url": "${ELSEWHERE}", "topic": "ops"}],
+    }[change]
+    real = state.save_json
+
+    def write(path, document, **options):
+        real(path, document, **options)
+        if path.name == "settings.json":
+            raise Crash
+
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "save_json", write)
+        with pytest.raises(Crash):
+            radar.save([kept, *after])
+    assert set(read_records(radar.secrets)[0]) == {"kept", "n"}
+    settings.remove_unused_secrets(radar.settings)
+    left, damage = read_records(radar.secrets)
+    assert not damage and {key: record["values"] for key, record in left.items()} == {"kept": values}
+
+
+def test_a_start_removes_the_temporary_file_of_a_write_that_was_killed(radar):
+    fields, values = STORED["gotify"]
+    radar.save([{"id": "n", "type": "gotify", **fields}], {"n": values})
+    child = """
+import os, signal, sys
+from pathlib import Path
+from advisory_radar import secrets_store
+path = Path(sys.argv[1])
+os.replace = lambda *_: os.kill(os.getpid(), signal.SIGKILL)
+secrets_store.write_records(path, secrets_store.read_records(path)[0])
+"""
+    subprocess.run([sys.executable, "-c", child, str(radar.secrets)], check=False, timeout=30)
+    left = [path for path in radar.secrets.parent.iterdir() if path.name.startswith(".secrets-")]
+    assert len(left) == 1 and values["token"] in left[0].read_text()
+    settings.remove_unused_secrets(radar.settings)
+    assert not left[0].exists() and read_records(radar.secrets)[0]["n"]["values"] == values
+
+
+@pytest.mark.parametrize("obstacle", ["lock", "damage"])
+def test_a_start_that_cannot_clean_up_says_so_and_goes_on(radar, caplog, obstacle):
+    fields, values = STORED["gotify"]
+    radar.save([{"id": "n", "type": "gotify", **fields}], {"n": values})
+    if obstacle == "damage":
+        radar.secrets.write_text("{}")
+        settings.remove_unused_secrets(radar.settings)
+    else:
+        with state.state_lock(radar.settings):
+            settings.remove_unused_secrets(radar.settings)
+    assert "may still be on the data volume" in caplog.text
+
+
+def test_a_start_without_a_settings_file_removes_nothing(radar):
+    fields, values = STORED["gotify"]
+    radar.save([{"id": "n", "type": "gotify", **fields}], {"n": values})
+    radar.settings.unlink()
+    before = radar.secrets.read_bytes()
+    settings.remove_unused_secrets(radar.settings)
+    assert radar.secrets.read_bytes() == before
+
+
+def test_rotated_credentials_do_not_fill_the_log_redaction():
+    redactor = RedactFilter(["from-the-start"])
+    for number in range(100):
+        redactor.add_reloaded([f"rotated-{number}"])
+    assert {"from-the-start", "rotated-99", "rotated-98"} <= set(redactor.secrets)
+    assert len(redactor.raw) == 1 + http.RECENT_SAVES
 
 
 def test_two_saves_at_once_leave_no_value_out_of_the_log_redaction(monkeypatch):
