@@ -115,6 +115,14 @@ notifiers:
   #   # token: ${NTFY_TOKEN}
   #   # username: radar
   #   # password: ${NTFY_PASSWORD}
+  # - id: pushover
+  #   type: pushover
+  #   token: ${PUSHOVER_TOKEN}
+  #   key: ${PUSHOVER_USER_KEY}
+  #   priority: 0          # -2 to 1
+  # - id: slack
+  #   type: slack_webhook
+  #   url: ${SLACK_WEBHOOK_URL}
   # - id: mail
   #   type: smtp
   #   host: smtp.example.com

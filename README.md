@@ -15,7 +15,7 @@ deduplicated alert per new advisory to the channels you choose.
   tracker, re-evaluates it inside the window and escalates once per level.
 - Judges a level per CVE — critical, warning or suppressed — from global and
   per-source thresholds; an unmeasured severity is never suppressed.
-- Delivers to Discord, Matrix, ntfy, Gotify, Apprise, signed generic webhooks
+- Delivers to Discord, Slack, Matrix, ntfy, Pushover, Gotify, Apprise, signed generic webhooks
   and SMTP, with routing groups, digests and quiet hours for non-critical mail.
 - Serves a server-rendered UI and REST API: alert history with URL filters, a
   page per advisory, the parked queue, sources, notifiers and run history.
