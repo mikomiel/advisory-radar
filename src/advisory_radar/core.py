@@ -4204,15 +4204,26 @@ def sweep_kev(
 _SUMMARY_ROOMS = (60, 40, 24, 12)
 
 
-def start_summary(state: dict) -> None:
+def _due_day(now: int, at: int) -> str:
+    """The last local day whose summary is due: today from ``at`` (minutes since midnight) on, before it yesterday."""
+    local = datetime.datetime.fromtimestamp(now)
+    day = local.date()
+    if local.hour * 60 + local.minute < at:
+        day -= datetime.timedelta(days=1)  # The calendar day: a day with a change of the clock has 23 or 25 hours.
+    return day.isoformat()
+
+
+def start_summary(state: dict, now: int, at: int) -> None:
     """Note that ``warnings: daily`` is on. What the panel holds at that moment is never listed: it is no news.
+
+    The day that is due at that moment counts as done, so the switch itself sends nothing.
 
     ``summary`` in a ``seen`` record is ``done`` once no later summary may name the identifier, and ``low`` for a CVE
     that fell to suppressed, which may still rise while it is watched.
     """
     if isinstance(state.get("daily_summary"), dict):
         return
-    state["daily_summary"] = {}
+    state["daily_summary"] = {"day": _due_day(now, at)}
     for record in state["seen"].values():
         if isinstance(record, dict) and record.get("outcome") == "panel":
             record["summary"] = "done"
@@ -4230,15 +4241,18 @@ def queue_summary(
     panel_url: str = "",
     language: str = DEFAULT_LANGUAGE,
 ) -> None:
-    """Queue the summary of a local day in its first pass at or after ``at`` (minutes since midnight).
+    """Queue the summary of the last day that is due (``_due_day``), once, in the first pass that finds it due.
+
+    That pass can come after midnight. Days that no pass saw are not made up for: one summary covers them. A stored day
+    after the due one is done too: the clock went back, or ``at`` was moved to a later time.
 
     The day is taken whether or not there is anything to list, so a warning recorded later that day waits for the next
     one. The message names no identifier in its fields: it is about the panel, and it neither claims a CVE nor counts
     as its delivery. The marks and the message are saved together, so a pass that dies before the save repeats both.
     """
-    local = datetime.datetime.fromtimestamp(now)
-    day = local.strftime("%Y-%m-%d")
-    if state["daily_summary"].get("day") == day or local.hour * 60 + local.minute < at:
+    day = _due_day(now, at)
+    done = state["daily_summary"].get("day")
+    if isinstance(done, str) and done >= day:
         return
     state["daily_summary"]["day"] = day
     rows = _summary_rows(state, kev, kev_known, thresholds, source_thresholds, language)
@@ -4363,8 +4377,8 @@ def _summary_rows(
 def _render_summary(rows: Sequence[tuple[str, str, str]], panel_url: str, language: str) -> tuple[str, str]:
     """(title, body) of the summary: one line per advisory, how many are not listed, and where the panel is.
 
-    It has the limits of a digest (``delivery``), which every channel accepts whole. The titles get shorter before a
-    line is left out.
+    It has the limits of a digest (``delivery``), which Discord shows whole. ``PushoverNotifier`` cuts earlier, so the
+    count is in the title too. The titles get shorter before a line is left out.
     """
     title = messages.level_title(
         language, "warning", messages.text(language, f"summary.title.{messages.plural(len(rows))}", count=len(rows))

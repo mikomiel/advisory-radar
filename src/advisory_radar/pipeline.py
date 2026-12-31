@@ -465,7 +465,7 @@ def _run_pass(
     else:
         state.pop("panel_since", None)
     if cfg.warnings == "daily":
-        core.start_summary(state)
+        core.start_summary(state, now, cfg.warnings_at)
     else:
         state.pop("daily_summary", None)
     owed = core.send_unmeasured(state, now, thresholds=cfg.thresholds, **language_kwargs)

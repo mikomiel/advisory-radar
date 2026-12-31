@@ -250,11 +250,14 @@ panel_url: https://radar.example.com      # optional: the address of this web UI
 of at most 200 characters, without a user name, a query or a fragment. A private address is allowed: it is shown in this
 message only and never fetched. Without it the last line names `/inbox?state=panel` and has no link.
 
-**When.** The first pass at or after `warnings_at` on a local day builds the summary. A pass that comes late still
-builds it once for that day, and a change to or from summer time neither skips nor repeats one. A warning recorded after
-that pass waits for the next day. If there is nothing to list, no message is sent. The time is read in the process's
-local timezone, like `quiet_hours`, so set `TZ` on the container. After you choose `daily`, only the warnings recorded
-since then are listed, never the ones that were already in the panel. That is also true when you turn it off and on.
+**When.** The summary of a local day is due from `warnings_at` on, and the first pass from then on builds it. If no pass
+runs before midnight, the first pass of a later day builds it, also when that pass is earlier than `warnings_at`. After
+several days without a pass there is one summary, not one for each day. While `daily` stays on, a day never gets a
+second one, also after a change of `warnings_at` or to or from summer time. A warning recorded after that pass waits for
+the next summary. If there is nothing to list, no message is sent. The time is read in the process's local timezone,
+like `quiet_hours`, so set `TZ` on the container. After you choose `daily`, the first summary comes the next time that
+the clock passes `warnings_at`. Only the warnings recorded since the choice are listed, never the ones that were already
+in the panel. That is also true when you turn it off and on.
 
 **What it says.** The title has the number of advisories, for example `WARNING: 40 advisories in the panel`. Then there
 is one line for each advisory, the newest first: the CVE with the highest score, how many more CVEs it names, a short
@@ -262,16 +265,18 @@ title and the reason. An advisory that names only a GHSA id has a line of its ow
 CVE on another line. The reason is `no longer watched` when the watch ended before the summary and the state no longer
 holds the measurement, for example after a long downtime: the panel has what was recorded. At most 20 are listed, and
 the last lines say how many more there are and where the panel is. The limit of the whole message, the title included,
-is that of a digest: 1896 characters, so that Discord, the strictest channel, shows all of it. If it does not fit, the
-titles get shorter first, and then fewer advisories are listed. An advisory that is only counted is not listed on the
-next day.
+is that of a digest: 1896 characters, so that Discord shows all of it. If it does not fit, the titles get shorter first,
+and then fewer advisories are listed. An advisory that is only counted is not listed on the next day.
+[Pushover](notifiers.md#pushover) cuts a message at 1024 characters, so the last lines, the count of the rest and the
+place of the panel can be missing there. The title still has the total.
 
 **What it leaves out.** A CVE leaves the summary when a message about it was queued or sent, when CISA KEV lists it, and
 when its last measurement suppresses it, also while the KEV catalogue cannot be read. An advisory leaves with the last of
-its CVEs. A CVE that fell to suppressed before it was listed is listed if it rises again while it is watched, or if you
-change a setting that suppressed it. A CVE that is critical only because you changed a setting stays in the
-list, because [such a change](#level-rule) sends no message about it. What leaves the list after the summary was built,
-for example while quiet hours hold it, is still named in it.
+its CVEs. A CVE that fell to suppressed before it was listed is listed if, while it is watched, it rises again or you
+change a setting that suppressed it. A CVE that an earlier message already named, for example as a suppressed one beside
+a critical one, is not listed when it rises to a warning. Its advisory page shows the rise. A CVE that is critical only
+because you changed a setting stays in the list, because [such a change](#level-rule) sends no message about it. What
+leaves the list after the summary was built, for example while quiet hours hold it, is still named in it.
 
 **How it is delivered.** The summary is one queued message with the tag `warning`. Quiet hours hold it, a failed attempt
 is retried, and it is parked like every other message that is not critical. It is never part of a `digest`. If it fails,
