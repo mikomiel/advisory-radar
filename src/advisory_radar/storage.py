@@ -194,7 +194,7 @@ def _read_document(text: object, *, schema: str, owner: str, location: str) -> d
     """
     try:
         document = json.loads(text)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         raise SourceError(f"{owner} {location} is not JSON: {exc}") from exc
     return expect_schema(document, schema, f"{owner} {location}")
 
