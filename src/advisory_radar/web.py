@@ -2304,6 +2304,8 @@ class _InventoryView:
         if found.stale and found.reason != "stale":
             extra += f" The inventory is {found.age_days} days old (limit {self.max_age_days})."
         source = f"{self.stored.format} {self.stored.name}, imported {_when(self.stored.imported_at)} UTC"
+        if self.stored.oldest_file and (found.stale or self.stored.data_at < self.stored.imported_at):
+            source += f", oldest data in {self.stored.oldest_file} (unchanged since {_when(self.stored.data_at)} UTC)"
         return label, (
             f"{_badge(name, tone)} {esc(text)}.{esc(extra)}"
             f"<br><span class='muted small'>From {esc(source)}. Text relevance is shown separately above.</span>"
@@ -2331,7 +2333,7 @@ def _inventory_body(
     """The Inventory page: what is stored, how to replace it, and where the drop directory stands."""
     if view.stored is not None:
         stored = view.stored
-        age = max(0, view.now - stored.imported_at)
+        age = max(0, view.now - stored.data_at)
         stale = age > view.max_age_days * 86400
         facts = [
             ("Format", _badge(stored.format)),
@@ -2355,6 +2357,9 @@ def _inventory_body(
                 else "only the packages the scan found something in; an absent package says nothing",
             )
         )
+        if stored.oldest_file:
+            oldest = f"{esc(stored.oldest_file)}, unchanged since {esc(_when(stored.data_at))} UTC"
+            facts.append(("Oldest data", oldest))
         facts.append(
             (
                 "Age",
