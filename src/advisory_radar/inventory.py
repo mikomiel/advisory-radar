@@ -96,11 +96,15 @@ def normalise_name(ecosystem: str, name: str) -> str:
     return name
 
 
+_GO_MAJOR_RE = re.compile(r"v(?:[2-9]|[1-9][0-9]+)")
+
+
 def parse_purl(purl: str) -> tuple[str, str, str] | None:
     """``(ecosystem, name, version)`` of a package URL, or ``None`` when its type is not read or it is malformed."""
     if len(purl) > MAX_PURL_CHARS or purl[:4].lower() != "pkg:":
         return None
-    rest = purl[4:].lstrip("/").split("#", 1)[0].split("?", 1)[0]
+    rest, _, subpath = purl[4:].lstrip("/").partition("#")
+    rest = rest.split("?", 1)[0]
     kind, _, path = rest.partition("/")
     ecosystem = _PURL_ECOSYSTEMS.get(kind.lower())
     if ecosystem is None or not path:
@@ -118,6 +122,10 @@ def parse_purl(purl: str) -> tuple[str, str, str] | None:
         name = f"{'.'.join(segments[:-1])}:{segments[-1]}"
     else:
         name = "/".join(segments)
+    # A Go major version directory (v2 and higher) is part of the module path. Other subpaths are not.
+    major = urllib.parse.unquote(subpath).strip("/")
+    if ecosystem == "Go" and _GO_MAJOR_RE.fullmatch(major) and segments[-1] != major:
+        name = f"{name}/{major}"
     version = urllib.parse.unquote(version)
     if not name or len(name) > MAX_NAME_CHARS:
         return None
