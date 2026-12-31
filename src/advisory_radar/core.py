@@ -3673,7 +3673,7 @@ def reevaluate(
             (
                 cve
                 for cve, entry in watch.items()
-                if now - entry["last_eval"] >= REEVAL_INTERVAL and not entry.get("kev_only")
+                if not 0 <= now - entry["last_eval"] < REEVAL_INTERVAL and not entry.get("kev_only")
             ),
             key=lambda cve: (watch[cve]["last_eval"], cve),
         )[:MAX_REEVAL]
@@ -3681,7 +3681,7 @@ def reevaluate(
         kev_only_due = [
             cve
             for cve, entry in watch.items()
-            if entry.get("kev_only") and (cve in kev or now - entry["last_eval"] >= REEVAL_INTERVAL)
+            if entry.get("kev_only") and (cve in kev or not 0 <= now - entry["last_eval"] < REEVAL_INTERVAL)
         ]
     if not (due or drain or quick or kev_only_due):
         return
