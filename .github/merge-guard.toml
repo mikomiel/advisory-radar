@@ -30,6 +30,8 @@ human_approval_below = "write"
 
 [paths]
 # An allowlist. A person merges everything else.
+# New product tests go to `tests/features/`. A new file directly in `tests/` waits for a person,
+# because the tests of the CI, the merge policy, the containers and the scripts are there.
 ordinary = [
   "README.md",
   "CHANGELOG.md",
@@ -38,6 +40,9 @@ ordinary = [
   "docs/*.md",
   "docs/screenshots/*.png",
   "examples/config.yml",
+  "examples/*/README.md",
+  "examples/*/config.yml",
+  "examples/*/watchlist.json",
   "src/advisory_radar/*.py",
   "src/advisory_radar/*.json",
   "src/advisory_radar/csaf_schema/*.json",
@@ -71,10 +76,13 @@ ordinary = [
   "tests/test_source_admin.py",
   "tests/test_source_caching.py",
   "tests/test_thresholds.py",
+  "tests/test_ui.py",
+  "tests/test_updates.py",
   "tests/test_versions.py",
   "tests/test_watchlist.py",
   "tests/test_watchlist_admin.py",
   "tests/test_web.py",
   "tests/test_window_problems.py",
+  "tests/features/test_*.py",
 ]
 dependency_update_exemption = false
