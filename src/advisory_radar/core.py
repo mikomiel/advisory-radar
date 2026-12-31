@@ -2109,11 +2109,12 @@ def _impact(
             not _BYPASS_CWES.isdisjoint(cwes) or _BYPASS_NAME.search(kev_name)
         ):
             kind = "bypass"
-    if reason == "epss":
-        return say(kind, "epss") if kind else say("epss")
     if network:
         how = "account" if reason == "login" else "no_login" if obstacle == "remote" else obstacle
-        return say(kind) if (kind, how) == ("bypass", "no_login") else say(kind or "takeover", how)
+        what = kind or ("epss" if reason == "epss" else "takeover")
+        return say(what) if (what, how) == ("bypass", "no_login") else say(what, how)
+    if reason == "epss":
+        return say("epss", obstacle) if obstacle else say("epss")
     ssvc = evidence.get("ssvc")
     automatable = isinstance(ssvc, dict) and ssvc.get("Automatable") == "yes"
     if _total_impact(facts) and automatable:
@@ -2127,7 +2128,7 @@ def _impact(
         return say("total")
     if mild := _mild(vectors) if facts.complete else None:
         return say(mild)
-    if any(v.readable for v in vectors):
+    if any(v.tokens - {""} for v in vectors):  # A CVSS 2.0 vector is not judged, but it can contradict the name.
         return say("unknown")
     # Nothing measured says what the flaw does, or that it is remote. The catalogue may, in the name of the row.
     return say(

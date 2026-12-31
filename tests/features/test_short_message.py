@@ -396,13 +396,19 @@ def test_the_name_of_a_kev_row_counts_when_the_vector_agrees(name, vector, said)
 def test_a_read_vector_outranks_the_name_of_a_kev_row():
     found = facts(4.0, MINOR.replace("AV:N", "AV:L"), complete=False)
     title = "nginx: nginx Remote Code Execution Vulnerability"
-    assert impact(new_message({CVE: found}, title=title, title_only=True, kev=(CVE,))) == "impact not known yet"
+    for read in (found, facts(vector="AV:L/AC:L/Au:N/C:C/I:C/A:C")):
+        assert impact(new_message({CVE: read}, title=title, title_only=True, kev=(CVE,))) == "impact not known yet"
+    unread = {CVE: facts(vector="")}
+    assert impact(new_message(unread, title=title, title_only=True, kev=(CVE,))) == "remote code execution"
+    title = title.replace("Remote", "Arbitrary")
+    assert impact(new_message(unread, title=title, title_only=True, kev=(CVE,))) == "impact not known yet"
 
 
 @pytest.mark.parametrize("language", ["en", "pl"])
 @pytest.mark.parametrize(("vector", "key"), [(CLICK, "interaction"), (ACCOUNT, "login")])
-def test_the_condition_of_an_attack_is_never_left_out(vector, key, language):
-    decider = core.Decider(CVE, facts(vector=vector), "kev")
+@pytest.mark.parametrize("reason", ["kev", "epss"])
+def test_the_condition_of_an_attack_is_never_left_out(vector, key, language, reason):
+    decider = core.Decider(CVE, facts(vector=vector), reason)
     for length in range(20, 1500, 10):
         title, _ = core.render(
             "critical",
@@ -520,10 +526,13 @@ def test_the_reasons_of_each_rule_have_words():
     lowered = Thresholds(critical_cvss=7.0)
     assert impact(new_message({CVE: facts(7.5, DOS)}, rule=lowered)) == "denial of service only"
     forecast = new_message({CVE: facts(9.1, LOCAL, epss=0.5)}, rule=DEFAULT_THRESHOLDS)
-    assert forecast["title"] == "CRITICAL: nginx - high attack forecast (EPSS)"
+    assert forecast["title"] == "CRITICAL: nginx - high attack forecast (EPSS), local access only"
     assert "not in CISA KEV" in forecast["body"], "a forecast is no observation"
-    forecast = new_message({CVE: facts(9.1, CLICK, epss=0.5, cwe=["CWE-94"])})
-    assert impact(forecast) == "remote code execution, high attack forecast (EPSS)"
+    for vector, condition in ((CLICK, "needs user interaction"), (ACCOUNT, "needs a login")):
+        forecast = new_message({CVE: facts(9.1, vector, epss=0.5, cwe=["CWE-94"])})
+        assert impact(forecast) == f"remote code execution, {condition}"
+        forecast = new_message({CVE: facts(9.1, vector, epss=0.5)})
+        assert impact(forecast) == f"high attack forecast (EPSS), {condition}"
     assert new_message({CVE: facts(ssvc="active")})["title"].startswith("EXPLOITED: ")
 
 

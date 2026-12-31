@@ -504,8 +504,10 @@ Affected: before 1.31.2. Fixed version: see the link
    holds for links of up to 150 characters. A link that is not a public `https` address is left out.
 
 `remote code execution` and `login bypass` are written only when a CWE id of the CVE, or the name of its row in the KEV
-catalogue, says so. No vector may contradict it. The text of a feed is not used, because it can be about another
-vulnerability. Without such evidence a critical takeover is a `remote takeover risk`, and one that is critical only
+catalogue, says so. A CWE id counts only with a network vector, and the name alone only when no provider gave a vector.
+When providers disagree, the vector with a high impact and the fewest obstacles counts, as in the
+[level rule](#level-rule). The advisory page lists all of them. The text of a feed is not used, because it can be about
+another vulnerability. Without such evidence a critical takeover is a `remote takeover risk`, and one that is critical only
 because CISA rates it automatable with total impact, without a network vector, is `total impact (CISA)`.
 
 An Adobe Commerce bulletin keeps the same limits. It names the bulletin, whether it is exploited, the highest CVSS,

@@ -1528,15 +1528,16 @@ def test_a_new_kev_row_of_a_listed_product_is_one_critical_message(tmp_path):
 @pytest.mark.parametrize(
     ("name", "impact"),
     [
-        ("Acme Widget Remote Code Execution Vulnerability", "remote code execution"),
+        ("Acme Widget Remote Code Execution Vulnerability", "remote code execution, no login needed"),
         ("Acme Widget Authentication Bypass Vulnerability", "login bypass"),
-        ("Acme Widget Arbitrary Code Execution Vulnerability", "impact not known yet"),
+        ("Acme Widget Arbitrary Code Execution Vulnerability", "remote code execution, no login needed"),
     ],
 )
 def test_the_message_about_a_kev_row_says_what_its_name_says(tmp_path, name, impact):
     cfg, net, clock = kev_setup(tmp_path, "Widget")
     action = "Apply mitigations per vendor instructions or discontinue use if mitigations are unavailable."
     net.rows.append(kev_row(LATE, 0, vulnerabilityName=name, requiredAction=action))
+    net.critical.add(LATE)
     for _ in range(2):
         assert run(cfg, net, clock) == 0
         clock.advance(DAY)
