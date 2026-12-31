@@ -6,6 +6,16 @@ and it only names a variable the YAML lists under `overlay_references` (see `con
 the overlay may reference"). A **YAML-only** key is one the settings page never writes, so it is set in the config
 file; the page says so before anything is submitted. The same catalogue is on the `/config` page of the web UI.
 
+Every notifier sends the same short text ([what a message says](configuration.md#what-a-message-says)). The body is
+Markdown and can also be read where Markdown is not rendered. For example, as the title and the body:
+
+```
+CRITICAL: nginx - remote code execution, no login needed
+CVE-2099-10002 (+3 more) - CVSS 9.8 - not in CISA KEV
+Affected: before 1.31.2. Fixed version: see the link
+<https://vendor.example.com/advisory/10002>
+```
+
 | Kind | Summary | Required keys | Optional keys | Reference keys | YAML-only keys |
 |---|---|---|---|---|---|
 | `apprise` | An Apprise API gateway: the message is posted to `/notify/<key>` as that key's login. | `url`, `password` | `key`, `enabled` | `url`, `password`, `key` | - |

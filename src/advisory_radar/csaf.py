@@ -83,8 +83,7 @@ MAX_KEPT_PROBLEMS = 20
 #: of the pass would park the cursor in the future and hide every later row.
 FUTURE_SLACK = 600
 
-#: The longest sentence of statements an item carries. The excerpt of a message is cut at 500 characters, and the
-#: words the service writes around the statements take about 100 of them.
+#: The longest sentence of statements an item carries. The watchlist scope reads it too.
 MAX_STATEMENTS_CHARS = 300
 MAX_PRODUCT_CHARS = 120
 MAX_TITLE_CHARS = 500
