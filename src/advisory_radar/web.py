@@ -5392,6 +5392,7 @@ def create_app(
         routes = []
         drawn = []  # every row in its place, so that a refused form keeps each row beside its stored rule
         secrets = secret_values(runtime.cfg)
+        saved = overlay.get("routes")
         unshowable = ""
         for index in range(1, rows + 1):
             prefix = f"route:{index}"
@@ -5399,17 +5400,18 @@ def create_app(
             stored = configured[index - 1] if isinstance(configured, list) and index <= len(configured) else None
             stored = stored.get("match") if isinstance(stored, dict) else None
             stored = stored if isinstance(stored, dict) else {}
-            # The inputs show redacted text: an untouched one keeps the stored value, any other use is refused.
+            # The inputs show redacted text. An untouched one keeps a value that the settings file already has. A
+            # value of the YAML is not copied: it holds a credential, and the settings file must not get one.
             for key in ("source", "product", "ids", "min_cvss", "epss_gte"):
                 value = first(form, f"{prefix}:{key}").strip()
                 written = str(stored.get(key, ""))
                 shown = pipeline.redact(written, secrets)
-                if shown != written and value == shown.strip():
+                if saved is not None and shown != written and value == shown.strip():
                     match[key] = stored[key]
                 elif "[redacted]" in value and value != written:
                     unshowable = unshowable or (
                         f"routes[{index}]: match.{key} holds [redacted], the text shown in place of a secret; "
-                        "type the real value or reload the page"
+                        "type the real value, or change the routes in the YAML"
                     )
                     match[key] = value
             for key in ("source", "tag", "product", "ids"):

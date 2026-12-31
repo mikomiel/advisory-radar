@@ -1461,22 +1461,33 @@ def _routed(key: str, value: str) -> str:
         ("source", "HOOK-KEY-VALUE", "HOOK-KEY-VALUE"),
         ("product", "x-HOOK-KEY-VALUE", "HOOK-KEY-VALUE"),
         ("ids", "HOOK-KEY-VALUE*", "HOOK-KEY-VALUE"),
-        ("min_cvss", "7.125", "7.125"),
-        ("epss_gte", "0.4375", "0.4375"),
+        ("min_cvss", 7.125, "7.125"),
+        ("epss_gte", 0.4375, "0.4375"),
     ],
 )
-def test_saving_a_redacted_route_field_keeps_the_stored_value(tmp_path, key, value, secret):
-    page = Page(tmp_path, body=_routed(key, value), extra_env={"HOOK_KEY": secret})
+@pytest.mark.parametrize("saved", [True, False], ids=["saved in the settings file", "written in the YAML"])
+def test_a_redacted_route_field_keeps_a_saved_value_and_copies_none_from_the_yaml(tmp_path, key, value, secret, saved):
+    page = Page(tmp_path, body=CONFIG if saved else _routed(key, value), extra_env={"HOOK_KEY": secret})
+    if saved:
+        save_settings(
+            page.overlay_file, {"routes": [{"match": {key: value}, "notifiers": ["ops"]}], "default": []}, now=NOW
+        )
+        page.runtime.reload(blocking=True)
     before = page.runtime.cfg.routes
     text = page.get().text
     assert secret not in text
     shown = html.unescape(re.search(rf"name='route:1:{key}'[^>]*? value='([^']*)'", text).group(1))
     assert "[redacted]" in shown
     response = page.post("/config/routes", **{f"route:1:{key}": shown, "route:1:notifiers": "ops"})
-    assert response.status_code == 303, response.text
     assert page.runtime.cfg.routes == before
-    assert "[redacted]" not in page.overlay_file.read_text()
-    assert secret not in page.get().text
+    assert secret not in response.text + page.get().text
+    if saved:
+        assert response.status_code == 303, response.text
+        assert "[redacted]" not in page.overlay_file.read_text()
+    else:
+        assert response.status_code == 400
+        assert f"routes[1]: match.{key} holds [redacted]" in response.text
+        assert not page.overlay_file.exists()
 
 
 @pytest.mark.parametrize(("row", "typed"), [(1, "[redacted]-edited"), (2, "[redacted]")])
@@ -1489,8 +1500,11 @@ def test_display_text_that_matches_no_stored_route_value_is_refused(tmp_path, ro
 
 
 def test_a_refused_routes_form_keeps_each_row_beside_its_stored_rule(tmp_path):
-    second = "  - match: {source: SMTP-PASSWORD-VALUE}\n    notifiers: [mail]\n"
-    page = Page(tmp_path, body=_routed("source", "HOOK-KEY-VALUE") + second)
+    page = Page(tmp_path)
+    stored = [("HOOK-KEY-VALUE", "ops"), ("SMTP-PASSWORD-VALUE", "mail")]
+    routes = [{"match": {"source": source}, "notifiers": [notifier]} for source, notifier in stored]
+    save_settings(page.overlay_file, {"routes": routes, "default": []}, now=NOW)
+    page.runtime.reload(blocking=True)
     typed = {"route:2:source": "[redacted]", "route:2:min_cvss": "abc", "route:2:notifiers": "mail"}
     refused = page.post("/config/routes", **typed)  # row 1 is cleared
     assert refused.status_code == 400
