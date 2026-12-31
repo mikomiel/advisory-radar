@@ -1902,6 +1902,35 @@ def test_a_full_parked_list_blocks_neither_a_new_critical_nor_the_warnings_behin
     assert not stored.get("carry")
 
 
+def test_dry_run_prints_the_messages_a_pass_would_send(tmp_path, capsys):
+    warnings = [queued_message(f"CVE-2099-{number}") for number in range(101, 105)]
+    cfg = _full_parked_config(tmp_path, [_exhausted_message("CVE-2099-1", "critical"), *warnings])
+    item = core.Item("vendor:n", "Vendor advisory", "https://vendor.example/n", "", NOW - 60, ("CVE-2099-5000",))
+    notifier = FakeNotifier()
+
+    def run(dry_run: bool) -> None:
+        pipeline.run_pass(
+            cfg,
+            [WindowSource("vendor", [item])],
+            [notifier],
+            http=_kev_names("CVE-2099-5000"),
+            clock=lambda: float(NOW),
+            sleep=lambda seconds: None,
+            dry_run=dry_run,
+        )
+
+    run(dry_run=True)
+    printed = capsys.readouterr().out
+    assert not notifier.sent
+    run(dry_run=False)
+    assert len(notifier.sent) == core.DELIVERY_CAP
+    assert printed.count("[dry-run]") == core.DELIVERY_CAP
+    assert [line for line in printed.splitlines() if line in {message["title"] for message in notifier.sent}] == [
+        message["title"] for message in notifier.sent
+    ]
+    assert notifier.sent[0]["ids"] == ["CVE-2099-5000"]
+
+
 def test_a_message_that_waited_for_the_parked_list_is_parked_once_there_is_room(tmp_path):
     waiting = _exhausted_message("CVE-2099-1")
     cfg = _full_parked_config(tmp_path, [waiting])

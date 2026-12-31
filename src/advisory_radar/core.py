@@ -3276,8 +3276,7 @@ def _deliver_each(
     only a critical one is tried (the rule of :func:`deliver`). A warning it skips is left as found.
     """
     failed = False
-    window = [entry for entry in _critical_first(state["pending"]) if not _exhausted(entry)][:DELIVERY_CAP]
-    for entry in window:
+    for entry in delivery_window(state, now):
         if failed and not _is_critical(entry):
             continue  # not tried after a failure: no attempt, no first-attempt time, nothing written to it
         entry.setdefault("first_attempt_at", now)
@@ -3388,13 +3387,7 @@ def _deliver_grouped(
     cannot keep another group's critical from being tried.
     """
     failed = False
-    window = []
-    for entry in _critical_first(state["pending"]):
-        if len(window) >= DELIVERY_CAP:
-            break
-        if _exhausted(entry) or delivery.is_held(now, entry, quiet_hours):
-            continue  # still queued: the cap counts entries this pass may send, not the ones it may not
-        window.append(entry)
+    window = delivery_window(state, now, quiet_hours)
     groups: dict[frozenset[str], list[dict]] = {}
     targets_by_group: dict[frozenset[str], list] = {}
     for entry in window:
@@ -3566,6 +3559,18 @@ def _deliver_batch(
 def _exhausted(entry: Mapping) -> bool:
     """Whether a message used all its attempts: it is never posted again and is only waiting to be parked."""
     return entry.get("attempts", 0) >= MAX_DELIVERY_ATTEMPTS
+
+
+def delivery_window(state: dict, now: int, quiet_hours: delivery.QuietHours | None = None) -> list[dict]:
+    """The queued messages a pass may send now, critical first and at most DELIVERY_CAP of them.
+
+    The cap counts neither a held message nor one with no attempt left: both stay queued. ``dry-run`` prints this list.
+    """
+    return [
+        entry
+        for entry in _critical_first(state["pending"])
+        if not _exhausted(entry) and not delivery.is_held(now, entry, quiet_hours)
+    ][:DELIVERY_CAP]
 
 
 def _park_exhausted(state: dict, now: int) -> bool:
