@@ -1011,7 +1011,8 @@ suppressed). The message quotes the first one when the state still has it.
 - To hear about an addition whose CVE is not on record, add a [`kev` source](sources.md#cisa-kev-catalogue).
 - An entry outside the watchlist's scope, a CVE that was already listed when its first message was written, and an
   addition older than 30 days send nothing. A new installation therefore does not report its backlog. The same goes
-  for a CVE whose first message matched a product that you have since removed or excluded.
+  for a CVE whose first message matched a product that you have since removed or excluded. A CVE that was only
+  recorded has no message to compare, so it is still reported once.
 - Older news is recorded without a message, and the record notes when the CVE was in KEV already. Such a CVE sends
   nothing. When the catalogue could not be read at that moment, or an earlier release wrote the record, there is no
   such note. An addition dated the same day then counts as a later one and is reported once.

@@ -1060,6 +1060,28 @@ def test_an_exclusion_counts_without_a_product_list():
     assert swept(state, watchlist.Policy(("*",), (), ())) == [[LATE]]
 
 
+def test_an_exclusion_is_matched_as_for_a_new_item():
+    """The list names the product by an alias, and the exclusion need not be one of its ids."""
+    products = (watchlist.Product("nodejs", ("node.js",), ("nodejs.example",), False),)
+    for excluded in ("node.js", "nodejs"):
+        state = delivered_before(queued_at=NOW - 9 * DAY, products=["nodejs"], source="Node.js security release")
+        assert swept(state, watchlist.Policy(("*",), (excluded,), products)) == [], excluded
+    state = delivered_before(queued_at=NOW - 9 * DAY, products=["nodejs"], source="Node.js security release")
+    assert swept(state, watchlist.Policy(("*",), ("redis",), products)) == [[LATE]]
+
+
+def test_an_addition_that_the_bound_held_back_does_not_age_out():
+    cves = [f"CVE-2099-{4000 + n}" for n in range(core.KEV_SWEEP_PER_PASS + 1)]
+    state = core.new_state()
+    state["seen"] = {cve: {"at": NOW - 200 * DAY, "outcome": "backlog"} for cve in cves}
+    added = dict.fromkeys(cves, NOW // DAY - 1)
+    for later in (0, core.KEV_SWEEP_DAYS + 5, core.KEV_SWEEP_DAYS + 6):
+        core.sweep_kev(state, {}, NOW, thresholds=DEFAULT_THRESHOLDS)  # the catalogue could not be read
+        core.sweep_kev(state, added, NOW + later * DAY, thresholds=DEFAULT_THRESHOLDS)
+    assert [entry["cves"] for entry in state["pending"]] == [[cve] for cve in cves]
+    assert state["kev_waiting"] == []
+
+
 def test_a_swept_message_is_stored_before_the_rest_of_the_pass(tmp_path, monkeypatch):
     prepare(tmp_path, **on_record(200))
     clock = Clock()
