@@ -981,7 +981,7 @@ suppressed). The message quotes the first one when the state still has it.
   message that stays parked for more than 30 days after the addition gets no escalation.
 - One pass queues at most 3 of these messages, the oldest addition first. The next passes queue the others. The
   escalations for rows that a `kev` source found count towards the same 3. Those that the daily re-evaluation of a
-  watched CVE queues are not counted.
+  watched CVE queues are not counted. While 50 critical messages wait, because no channel accepts them, none is added.
 - The day comes from the catalogue's `dateAdded`, which `kev.json` keeps. A cached copy that an earlier release wrote
   has no days: it sends nothing, and the pass downloads the whole catalogue once to learn them. When the catalogue
   cannot be read, the days in the cached copy still count, and nothing is removed.

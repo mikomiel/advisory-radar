@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from advisory_radar import adobe, cli, core, enrichment
 from advisory_radar.config import DEFAULT_THRESHOLDS, load_config
+from advisory_radar.sources import KevSource
 from advisory_radar.state import save_state
 from advisory_radar.web import create_app
 from test_pass_budget import NOW, Clock, Net, config, prepare, run, signed_in, stored
@@ -1598,6 +1599,39 @@ def test_a_kev_row_held_when_the_adobe_pass_is_switched_off_is_reported(tmp_path
     assert run(cfg, http, clock) == 1
     for _ in range(3):
         assert run(replace(cfg, adobe_commerce=False), http, clock) == 0
+    assert net.kinds() == [("new", "critical", [LATE])]
+    http.listed = {"APSB99-01": [LATE, "CVE-2099-1002"]}
+    for _ in range(2):
+        assert run(cfg, http, clock) == 0
+        assert len(net.posts) == 1, "the pass is on again and does not repeat what the source reported"
+    assert stored(tmp_path)["adobe"]["seen"]["APSB99-01"]["kev_told"] == [LATE], "outlives the delivery event"
+    net.rows.append(kev_row("CVE-2099-1002", 0))
+    assert run(cfg, http, clock) == 0
+    assert len(net.posts) == 2, "the bulletin still gets its follow-up for another CVE"
+
+
+def test_no_late_addition_is_queued_while_nothing_is_delivered(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    cves = [f"CVE-2099-{2000 + n}" for n in range(core.MAX_PARKED + 5)]
+    state = stored(tmp_path)
+    state["seen"] = {cve: {"at": NOW - DAY, "outcome": "backlog"} for cve in cves}
+    added = dict.fromkeys(cves, NOW // DAY)
+    for _ in range(core.MAX_PARKED):
+        waiting = core.sweep_kev(state, added, NOW, thresholds=cfg.thresholds)
+    assert len(state["pending"]) == core.MAX_PARKED and len(waiting) == 5
+    del state["pending"][:2]
+    assert len(core.sweep_kev(state, added, NOW, thresholds=cfg.thresholds)) == 5, "two of the seven owed fit"
+
+
+def test_a_kev_row_that_waited_long_for_room_is_still_reported(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    state = stored(tmp_path)
+    net.rows.append(kev_row(LATE, 0))
+    source = core.item_to_state(KevSource._item(LATE, NOW // DAY, net.rows[-1]))
+    state["carry"] = {"cisa": [source]}
+    save_state(cfg.state_path, state)
+    clock.advance(40 * DAY)
+    run(cfg, net, clock)
     assert net.kinds() == [("new", "critical", [LATE])]
 
 
