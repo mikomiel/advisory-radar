@@ -756,7 +756,7 @@ def _run_pass(
     _set_deferred(state, deferred_ids)
 
     if dry_run:
-        for entry in state["pending"][: core.DELIVERY_CAP]:
+        for entry in core.delivery_window(state, now, cfg.quiet_hours):
             print(f"[dry-run] tag={entry['tag']}\n{entry['title']}\n{entry['body']}")
         LOG.info("dry run: nothing sent, no state written")
         return 0 if source_ok and adobe_ok and not gap else 1
