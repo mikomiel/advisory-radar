@@ -327,7 +327,7 @@ FROM_SUPPRESSED_EN = lines(
     "- **IDs:** CVE-2026-4242",
     "- **Note:** Change: CVE added to the CISA KEV catalog (exploited in the wild).",
     "",
-    "> Previously recorded as LOW and not sent \\(2026-10-21\\): Vendor advisory CVE-2026-4242",
+    "> Previously recorded and not sent \\(2026-10-21\\): Vendor advisory CVE-2026-4242",
     "",
     "**Action:** if the advisory version is already deployed, nothing to do; otherwise patch promptly.",
     "",
@@ -338,7 +338,7 @@ FROM_SUPPRESSED_PL = lines(
     "- **Identyfikatory:** CVE-2026-4242",
     "- **Uwaga:** Zmiana: CVE trafiło do katalogu CISA KEV (wykorzystywane w praktyce).",
     "",
-    "> Wcześniej zapisane z niską ważnością i niewysłane \\(2026-10-21\\): Vendor advisory CVE-2026-4242",
+    "> Wcześniej zapisane i niewysłane \\(2026-10-21\\): Vendor advisory CVE-2026-4242",
     "",
     "**Działanie:** jeśli wersja z biuletynu jest już wdrożona, nic do zrobienia; jeśli nie, załataj priorytetowo.",
     "",
@@ -457,7 +457,7 @@ def test_a_yaml_language_survives_a_saved_overlay_and_a_reload(tmp_path):
 
 @pytest.mark.parametrize("extra", ["", "language: en\n"])
 def test_english_is_the_default_and_its_text_is_unchanged(tmp_path, extra):
-    cfg = load_config(write_config(tmp_path, extra), {})
+    cfg = load_config(write_config(tmp_path, extra + "level_rule: cvss\n"), {})
     notifier = Notifier()
     assert run_pass(cfg, serve(feed(("a1", "CVE-2026-4242")), {"CVE-2026-4242": CRITICAL}), notifier) == 0
     assert one_message(notifier) == ("critical", "CRITICAL: Vendor advisory CVE-2026-4242", CRITICAL_EN)
@@ -474,7 +474,7 @@ def test_the_helpers_the_routing_preview_calls_stay_english():
 
 
 def test_a_critical_advisory_in_polish(tmp_path):
-    cfg = load_config(write_config(tmp_path, "language: pl\n"), {})
+    cfg = load_config(write_config(tmp_path, "language: pl\nlevel_rule: cvss\n"), {})
     notifier = Notifier()
     assert run_pass(cfg, serve(feed(("a1", "CVE-2026-4242")), {"CVE-2026-4242": CRITICAL}), notifier) == 0
     assert one_message(notifier) == ("critical", "KRYTYCZNE: Vendor advisory CVE-2026-4242", CRITICAL_PL)

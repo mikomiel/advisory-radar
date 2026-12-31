@@ -71,7 +71,8 @@ ENVIRONMENT = {"OPS_HOOK": "https://ntfy.example.net/OPS", "PHONE_HOOK": "https:
 
 def write_config(tmp_path: Path, body: str) -> Path:
     path = tmp_path / "config.yml"
-    path.write_text(textwrap.dedent(body))
+    # These tests are about the three numbers, which decide on their own under the ``cvss`` rule only.
+    path.write_text(f"level_rule: cvss\n{textwrap.dedent(body)}")
     return path
 
 
