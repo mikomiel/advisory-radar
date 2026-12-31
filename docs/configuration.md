@@ -784,6 +784,27 @@ often enough that rotation is unlikely. A `csaf` source reads by a cursor instea
 tried to read and could not is reported as a failure, and so is a backlog, once the oldest listed
 document it has not read yet was listed more than 12 hours ago ([CSAF directories](sources.md#csaf-directories)).
 
+A source in a gap keeps its last trusted window and stays failed until a window, full or not, shares an entry
+with it again. Every pass until then ends as failed, also one that did not read the source. A FreshRSS query with more entries than one export, or a source disabled for long, may never do that.
+An outage or a pass budget cut in between changes the error on `/sources`, but the source is still in the gap.
+You can accept the loss for that one source at any time in the gap, with the **Accept gap** button on `/sources`
+(it asks you to confirm) or from a shell:
+
+```sh
+advisory-radar accept-gap -- <source-id>
+```
+
+The command reads the YAML and the settings overlay, waits for the state lock (the web action answers `409`
+instead while a pass holds it) and sends nothing. It drops the stored window and feed validators of that source,
+so the next pass reads the current window and classifies what it has not seen by the rules of
+[First sight, backlog and outages](#first-sight-backlog-and-outages): the last successful read is kept, so
+entries published since then are alerted even when they are more than 7 days old, a few per pass. Entries that
+left the window unread are lost. `/sources` shows when the last gap of the source was accepted. The action is
+refused for an unknown source id and for a source that is not in a gap. Removing a source from the
+configuration also discards its stored window and that record.
+
+For a feed with `follow_next_url`, the first walk after the action sets the new baseline. When a limit cuts that
+walk, the pages it did not reach count as part of the accepted loss.
 
 ## The pass budget
 
