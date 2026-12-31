@@ -6586,12 +6586,8 @@ def create_app(
                 sources_saved = True
 
             try:
-                if scope != document:
-                    watchlist.save_watchlist(
-                        target, lambda _current: scope, expected=expected, before_write=save_sources
-                    )
-                else:
-                    save_sources()
+                # Also when only sources change: they are judged by the list, so it must still be the one shown.
+                watchlist.save_watchlist(target, lambda _current: scope, expected=expected, before_write=save_sources)
             except _SourcesRefused as exc:
                 return exc.response
             except watchlist.StaleDocument:

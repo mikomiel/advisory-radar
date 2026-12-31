@@ -250,7 +250,8 @@ def save_watchlist(
     rather than overwritten with a watchlist.
 
     ``before_write`` runs under the lock when nothing can refuse the document any more, right before it is replaced.
-    A caller that saves a second document with it does that there; raising keeps the watchlist as it is.
+    A caller that saves a second document with it does that there; raising keeps the watchlist as it is. It also runs
+    when ``build`` changes nothing: the second document then still depends on a list that nobody edited meanwhile.
 
     The read, the check and the replacement happen under one lock on ``<document>.lock``, which is what makes the
     check mean anything: two processes that both read the same digest would otherwise both pass it and the later
@@ -295,5 +296,6 @@ def save_watchlist(
             )
         if before_write is not None:
             before_write()
-        save_json(target, document)
+        if document != current:
+            save_json(target, document)
         return digest(document)

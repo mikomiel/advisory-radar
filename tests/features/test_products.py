@@ -417,6 +417,22 @@ def test_a_save_that_stops_between_the_writes_never_shows_a_product_as_covered(p
     assert "n8n" in [row["id"] for row in read_scope(tmp_path)["products"]] and added_urls(tmp_path) == [url]
 
 
+def test_a_pick_of_sources_alone_is_refused_when_the_list_changes_meanwhile(panel, tmp_path, monkeypatch):
+    assert pick(panel, product="n8n").status_code == 303
+    before = added_urls(tmp_path)
+    original = watchlist.save_watchlist
+
+    def raced(path, build, **options):
+        write_scope(tmp_path, products=[])  # another tab removes the last product after the page's own check
+        return original(path, build, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(watchlist, "save_watchlist", raced)
+        refused = pick(panel, broad="1")
+    assert refused.status_code == 409 and added_urls(tmp_path) == before
+    assert read_scope(tmp_path)["products"] == []
+
+
 def test_the_new_sources_go_live_after_the_products_are_written(panel, tmp_path, monkeypatch):
     listed = []
     reload = Runtime.reload
