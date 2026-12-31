@@ -196,7 +196,7 @@ only` or `not scored yet`), the CVSS vector and the time. The CVE is watched as 
 sends one message, which says that the CVE was recorded in the panel and not sent.
 [After the window](#after-the-window-late-kev-additions) an addition to KEV still sends one. A CVE that rises from
 suppressed to warning is recorded in the panel too. In an advisory with several CVEs, one that is suppressed itself is
-recorded as suppressed, with its own reason.
+recorded as suppressed, with its own reason, also when a GHSA beside it gave no answer.
 
 **What is still sent.**
 
@@ -205,11 +205,10 @@ recorded as suppressed, with its own reason.
 - a warning that nothing can measure again: an advisory without a CVE id and without a severity, one whose page with the
   CVE list stayed unreadable, one that names several GHSA ids of which one gave no answer, and one that only names CVEs
   that are on record and no longer watched
-- one warning for an advisory whose CVEs still have no confirmed score when they leave the watch, after 14 days, or
-  after 30 days while a lookup is outstanding. A score from a lookup that failed in part is not confirmed. It names the
-  CVEs that leave together. A CVE of the same advisory that leaves later gets its own warning. A pass queues at most two
-  of these, and none while five messages wait in the queue. The others stay watched until their turn. When KEV gains a
-  CVE while this warning still waits in the queue, the critical message takes its place.
+
+**A CVE that nobody ever scores sends no message by default.** Its watch ends after 14 days, or after 30 days while a
+lookup is outstanding. It stays visible in the panel, and the page keeps its reason for 90 days. When KEV lists it later,
+one critical message is sent.
 
 **The trade-off.** About half of the CVEs that the KEV catalogue gained in 2026 do not match the level rule from their
 score alone. Under `panel` you see those only in the panel until their exploitation is confirmed. Read the panel
@@ -223,8 +222,7 @@ from before the upgrade leaves the watch.
 **Going back to an earlier release.** It refuses the key, so remove it from `config.yml` first. It reads the state: it
 shows the word `panel` as the outcome, and it does not send the warnings in the panel as a backlog. A CVE in the panel
 that becomes critical by its own rule is sent, with the text "recorded as LOW and not sent" (after the window:
-"recorded"). A CVE that never gets a score is no longer reported at the end of its watch. What it can send for a
-suppressed CVE is described under [Level rule](#level-rule).
+"recorded"). What it can send for a suppressed CVE is described under [Level rule](#level-rule).
 
 ## Risk thresholds
 
@@ -1125,8 +1123,7 @@ for that lookup.
 **The window.** A watched CVE is re-evaluated for 14 days after its message. While its enrichment is outstanding
 (`kev_only`, `deferred` or `failed`) it is kept for up to 30 days instead, so a CVE the passes could not measure in
 time is not dropped unmeasured. It goes back to the 14-day rule once it is measured, and it is dropped at 30 days
-whatever its state, except while its last warning waits for its turn (see `warnings`). The dashboard states
-both numbers beside the counts.
+whatever its state. The dashboard states both numbers beside the counts.
 
 ### A CVE without a score
 

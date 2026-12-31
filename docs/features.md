@@ -19,7 +19,8 @@ turns critical, and never re-sends what you already received.
 - A [level rule](configuration.md#level-rule) that keeps critical for a remote takeover risk or known exploitation, and
   records what can only stop a service, or has a low impact, without a message; `level_rule: cvss` decides by the score
 - [Warnings](configuration.md#warnings) stay in the panel, with their reason, and send one message when they become
-  critical; `warnings: immediately` sends each of them. A warning that nothing can measure again is always sent
+  critical; `warnings: immediately` sends each of them. A warning that nothing can measure again is always sent.
+  A CVE that nobody ever scores sends no message by default: it is visible in the panel, and is sent when KEV lists it
 - A change of `warnings` or of the level rule applies to the next pass and sends nothing by itself
 - Severity decision per CVE with a 14-day re-evaluation window and one escalation per level. A new CVE
   without a score is measured again [every 2 hours for 3 days](configuration.md#a-cve-without-a-score),

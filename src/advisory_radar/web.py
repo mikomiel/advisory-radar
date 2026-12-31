@@ -279,8 +279,8 @@ def _rule_notice(cfg: Config, state: Mapping) -> str:
 
     Each half is shown while the configuration does not state its key and a watch entry shows that this installation
     worked the old way, so it is empty on a new installation and leaves with the last of those entries. The signs are
-    an entry that the old rule judged, now or before its re-evaluation (``rule_changed``), and a warning that was sent
-    before the panel took over (``panel_since``).
+    an entry that the old rule judged, now or before its re-evaluation (``rule_changed``), and any entry from before the
+    panel took over (``panel_since``).
     """
     watch = state.get("watch")
     entries = [entry for entry in watch.values() if isinstance(entry, dict)] if isinstance(watch, dict) else []
@@ -288,19 +288,11 @@ def _rule_notice(cfg: Config, state: Mapping) -> str:
         entry.get("rule_changed") is True or Thresholds.from_snapshot(entry.get("thresholds")).level_rule == "cvss"
         for entry in entries
     )
-    since = _number(state.get("panel_since"), 0)
-    # A warning that was in the queue at the upgrade was delivered after it, so the time it was queued counts too.
-    seen, deliveries = state.get("seen") or {}, state.get("deliveries")
-    was_sent = any(
-        not since
-        or _number(entry.get("since"), 0) < since
-        or (
-            isinstance(record := seen.get(cve), dict)
-            and record.get("outcome") == "delivered"
-            and core.seen_claim_time(record, deliveries) < since
-        )
-        for cve, entry in (watch.items() if isinstance(watch, dict) else ())
-        if isinstance(entry, dict) and entry.get("level") == "warning"
+    # A message counts from the time it was queued: one that waited during the upgrade is from before it.
+    since, seen = _number(state.get("panel_since")), state.get("seen") or {}
+    from_before = any(
+        not since or core.seen_claim_time(seen.get(cve), state.get("deliveries")) < since
+        for cve in (watch if isinstance(watch, dict) else ())
     )
     parts = []
     if old_rule:
@@ -310,7 +302,7 @@ def _rule_notice(cfg: Config, state: Mapping) -> str:
             "is recorded and not sent. What you were already told stays as it is. <code>level_rule: cvss</code> in "
             "config.yml restores the old rule, and <code>level_rule: takeover</code> keeps the new one."
         )
-    if "warnings" not in cfg.raw and (old_rule or was_sent):
+    if "warnings" not in cfg.raw and from_before:
         parts.append(
             "<strong>A warning no longer sends a message.</strong> It is <a href='/inbox?state=panel'>recorded in the "
             "panel</a> and is sent when it becomes critical. <code>warnings: immediately</code> in config.yml "
@@ -1095,10 +1087,10 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
         if isinstance(note, dict)
         for identifier in _stored_strings(note.get("ids"))
     }
-    # When the newest message about one CVE was delivered: a warning that rose from the panel was sent after all.
+    # When a channel last accepted a message about one CVE: a warning that rose from the panel was sent after all.
     told: dict[str, int] = {}
     for event in deliveries.values():
-        if isinstance(event, dict) and event.get("kind") in _WHOLE_KINDS and event.get("outcome") == "delivered":
+        if isinstance(event, dict) and event.get("kind") in _WHOLE_KINDS and core.channel_accepted(event):
             for identifier in _stored_strings(event.get("cves")):
                 told[identifier] = max(told.get(identifier, 0), _number(event.get("at"), 0))
     snapshot_related: dict[str, tuple[tuple[str, ...], int]] = {}
@@ -1699,7 +1691,7 @@ def _seen_advisory(
             *([evidence] if evidence else []),
             ("Advisory", _external_link(unsent.get("link")) or "<span class='muted'>not recorded</span>"),
         ]
-        told = any(event.get("outcome") == "delivered" for _, event in events)
+        told = any(core.channel_accepted(event) for _, event in events)
         return (
             f"<p class='lead'><b>{esc(_field(unsent.get('title')))}</b></p>"
             "<p>When this advisory was first seen, it was judged and no message was delivered for it, so a tag and a "
