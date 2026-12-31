@@ -50,6 +50,7 @@ from . import (
     feeds,
     inventory,
     pipeline,
+    products,
     secrets_store,
     watchlist,
 )
@@ -2749,6 +2750,14 @@ def _product_rows(products: Sequence[Mapping[str, object]]) -> str:
     return "".join(rows)
 
 
+class _SourcesRefused(Exception):
+    """The product picker's sources were not saved; carries the page that says why."""
+
+    def __init__(self, response):
+        super().__init__("sources refused")
+        self.response = response
+
+
 class _BadForm(ValueError):
     """A submitted form this page did not issue: refused with a message rather than guessed at."""
 
@@ -5073,6 +5082,15 @@ def create_app(
             "enabled notifier. <a href='/thresholds?kind=escalation'>Preview where an escalation goes.</a></p>"
         )
 
+    def apply_overlay(revision: int, values: list[str]) -> None:
+        """Make a saved overlay live; ``values`` are the secrets to keep out of the log."""
+        try:
+            runtime.reload(blocking=False)
+        except LockBusy:
+            LOG.info("settings revision %d saved; a pass holds the lock, so it is not live yet", revision)
+        except (ConfigError, SourceError, StoreUnavailable) as exc:
+            LOG.warning("settings revision %d saved but not applied: %s", revision, pipeline.redact(str(exc), values))
+
     def commit_overlay(
         request: Request,
         overlay: dict,
@@ -5081,6 +5099,7 @@ def create_app(
         refuse: Callable[[str], HTMLResponse] | None = None,
         secrets: Mapping[str, Mapping[str, str]] | None = None,
         check: Callable[[list[str]], str] | None = None,
+        apply: bool = True,
     ):
         """Validate, build, save and apply one overlay; nothing is written when any step refuses.
 
@@ -5097,7 +5116,8 @@ def create_app(
         secrets of the live and of the new configuration right before the write and returns why the overlay must not
         be written, or an empty string. ``secrets`` holds the credentials typed in this save, by notifier id and key.
         The candidate is built with them as they would be stored, and the revision is mandatory: a value replaced by
-        another moves no fingerprint.
+        another moves no fingerprint. ``apply=False`` leaves the reload to the caller, who calls
+        ``apply_overlay``.
         """
         if runtime.config_path is None or runtime.overlay_path is None:
             return page(
@@ -5177,16 +5197,8 @@ def create_app(
                 actions=sign_out_form(request),
                 status_code=400,
             )
-        try:
-            runtime.reload(blocking=False)
-        except LockBusy:
-            LOG.info("settings revision %d saved; a pass holds the lock, so it is not live yet", stored["revision"])
-        except (ConfigError, SourceError, StoreUnavailable) as exc:
-            LOG.warning(
-                "settings revision %d saved but not applied: %s",
-                stored["revision"],
-                pipeline.redact(str(exc), values),
-            )
+        if apply:
+            apply_overlay(stored["revision"], values)
         if notice:
             return page(
                 "Sources imported",
@@ -6396,6 +6408,8 @@ def create_app(
             "environment variable, written ${NAME} or ${NAME_FILE}, never the secret itself, and the variable has "
             "to be listed under <code>overlay_references</code> in the YAML file. Choose a type to open its form: "
             "it asks for that type's keys only and marks which are required.</p>"
+            "<p class='muted small'>To start from the products you run, use <a href='/watchlist/products'>the product "
+            "picker</a>: it adds products to the watchlist and their feeds here.</p>"
             f"{source_catalogue_table()}"
             f'<form method="post" action="/config/sources">{csrf}{form_state}'
             "<div class='scroll'><table><tr><th scope='col'>Source</th>"
@@ -6540,7 +6554,8 @@ def create_app(
             + ("" if exists else " (not created yet)")
             + f" · {len(rows or ())} product{'s' if len(rows or ()) != 1 else ''} · read at the start of every "
             "pass, so a save applies to the next one</p>"
-            "<a class='btn' href='/config'>Configuration</a></div>"
+            "<div class='row-actions'><a class='btn' href='/watchlist/products'>Add products from the catalogue</a>"
+            "<a class='btn' href='/config'>Configuration</a></div></div>"
         )
         if rows is None:
             return page("Watchlist", f"{strip}{notices}", active="/watchlist", actions=sign_out_form(request))
@@ -6772,6 +6787,434 @@ def create_app(
             notices=notice,
             # The page keeps its read-only check, empty: a refusal is a page, not a dead end.
             extra=watchlist_preview_form({}),
+        )
+
+    # --- the product picker: catalogue rows copied into the scope and the sources -------------------------
+
+    def saved_scope() -> tuple[Path, dict | None]:
+        """Where the scope is saved and the saved document, ``None`` when there is none yet."""
+        cfg = runtime.cfg
+        target = watchlist.editable_path(cfg.watchlist_path, cfg.state_path)
+        read_at, exists = watchlist.resolve_document(target)
+        return target, watchlist.read_watchlist(read_at) if exists else None
+
+    def configured_feeds(overlay: dict) -> dict[str, bool]:
+        """Each configured source URL and whether a source with that URL is switched on."""
+        found: dict[str, bool] = {}
+        for entry in saved_source_entries(overlay):
+            url = expand_text(entry.get("url")).strip()
+            if url:
+                found[url] = found.get(url, False) or enabled_flag(entry, runtime.environment)
+        return found
+
+    def reads_debian(urls: Iterable[str]) -> bool:
+        """Whether one of the source URLs is a Debian feed, so that the package patterns of the list matter."""
+        hosts = [urllib.parse.urlsplit(url).hostname or "" for url in urls]
+        return any(host == "debian.org" or host.endswith(".debian.org") for host in hosts)
+
+    def product_picker_page(
+        request: Request,
+        audience: str = "",
+        *,
+        notice: str = "",
+        ticked: Mapping[str, list[str]] | None = None,
+        status_code: int = 200,
+    ):
+        """The checklist. No product or feed is ticked, except what a refused submission (``ticked``) had ticked."""
+        # The page repeats the filter, so take the known value and not the text of the request.
+        audience = next((key for key in products.AUDIENCES if key == audience), "")
+        try:
+            catalogue = products.load_catalogue()
+            target, document = saved_scope()
+        except SourceError as exc:
+            # Offering a form here would build a list over a document this program cannot read.
+            problem = _notice(
+                f"Products cannot be added: {esc(exc)}. Nothing was saved. See <a href='/watchlist'>the watchlist</a>.",
+                "critical",
+            )
+            return page(
+                "Add products",
+                problem,
+                active="/watchlist",
+                actions=sign_out_form(request),
+                status_code=status_code,
+            )
+        overlay, revision = saved_overlay()
+        base, _ = form_document(overlay)
+        configured = configured_feeds(overlay)
+        scope = document or {"products": [], "excluded_products": []}
+        present = {row["id"] for row in scope["products"]}
+        excluded_ids = {name.casefold() for name in scope["excluded_products"]}
+        chosen = ticked or {}
+        # A Debian source reads every package. Only the reader knows whether that is wanted or left over from a save
+        # that stopped before the watchlist was written; without a saved list nobody has chosen it yet.
+        every_package = document is None or "*" in document["debian_source_packages"]
+        can_narrow = every_package and reads_debian(configured) and present <= {p.id for p in catalogue.products}
+        narrow = "narrow" in chosen if ticked is not None else document is None
+        # A listed product whose Debian advisories the list drops: a save that stopped before the watchlist was
+        # written, or a Debian source that came with another product.
+        dropped = {
+            product.id: ", ".join(products.missing_packages(product, document["debian_source_packages"]))
+            for product in catalogue.products
+            if document is not None and product.id in present - excluded_ids and reads_debian(configured)
+        }
+
+        def box(name: str, value: str, label: str) -> str:
+            checked = " checked" if value in chosen.get(name, ()) else ""
+            return (
+                f"<label class='check'><input type='checkbox' name='{name}' "
+                f"value='{esc(value)}'{checked}> {label}</label>"
+            )
+
+        def feed_line(feed: products.Feed, offer: str, packages: str = "") -> str:
+            shown = f"<span class='mono small'>{esc(feed.url)}</span>"
+            if not feed.security_only:
+                shown += " " + _badge("release news, noisy", "warning")
+            if feed.url in configured:
+                state = _badge("already a source", "ok") if configured[feed.url] else _badge("source is off", "warning")
+                if packages and offer and reads_debian([feed.url]):
+                    return offer.format(f"{shown} {state} add its Debian packages to your list: {esc(packages)}")
+                return f"<p>{shown} {state}</p>"
+            return offer.format(shown) if offer else f"<p>{shown}</p>"
+
+        rows = []
+        for product in catalogue.products:
+            if audience and audience not in product.audiences:
+                continue
+            excluded = product.id in excluded_ids
+            if excluded:
+                name = f"<b>{esc(product.name)}</b> {_badge('excluded in your list', 'warning')}"
+            elif product.id in present:
+                name = f"<b>{esc(product.name)}</b> {_badge('in your list', 'ok')}"
+            else:
+                name = box("product", product.id, f"<b>{esc(product.name)}</b>")
+            cells = []
+            for feed in product.feeds:
+                if excluded:
+                    offer = ""
+                elif feed.security_only and product.id not in present:
+                    offer = "<p>{} <span class='muted small'>added with the product</span></p>"
+                else:
+                    offer = box("feed", f"{product.id} {feed.url}", "{}")
+                cells.append(feed_line(feed, offer, dropped.get(product.id, "")))
+            if not product.feeds:
+                cells.append("<p class='muted'>no feed of its own; found only through a broad source</p>")
+            elif not any(feed.security_only for feed in product.feeds):
+                cells.append("<p class='muted'>no security feed of its own; use its release news or a broad source</p>")
+            audiences = ", ".join(products.AUDIENCES[key] for key in product.audiences)
+            rows.append(
+                f"<tr><td>{name}<br><code>{esc(product.id)}</code></td><td>{esc(audiences)}</td>"
+                f"<td>{''.join(cells)}</td></tr>"
+            )
+        options = "".join(
+            f"<option value='{esc(key)}'{' selected' if key == audience else ''}>{esc(label)}</option>"
+            for key, label in {"": "All", **products.AUDIENCES}.items()
+        )
+        narrows = (
+            ""
+            if present
+            else _notice(
+                (
+                    "The configured watchlist does not exist, so every pass fails and nothing is judged. <b>Saving one "
+                    "product creates it</b>: an advisory that matches no listed product is then dropped."
+                    if document is None and runtime.cfg.watchlist_path is not None
+                    else "Your product list is empty now, so no advisory is dropped for its product; the exclusions "
+                    "and Debian packages on <a href='/watchlist'>the watchlist</a> apply all the same. <b>Saving one "
+                    "product narrows the scope</b>: an advisory that matches no listed product is then dropped, also "
+                    "from the sources you already have."
+                )
+                + (
+                    ""
+                    if document is not None
+                    else " You already have a Debian source: the box above the button says which of its advisories "
+                    "you keep."
+                    if reads_debian(configured)
+                    else " Debian advisories are kept only for the packages of the products you tick, if those "
+                    "products have any."
+                ),
+                "warning",
+            )
+        )
+        if present and "*" in scope["debian_source_packages"]:
+            narrows = _notice(
+                "Your list accepts <b>every Debian package</b> (<code>*</code>). "
+                + (
+                    "Tick the box above the button to keep only the packages of your products."
+                    if can_narrow
+                    else "This page does not change that. To narrow it, edit the packages on "
+                    "<a href='/watchlist'>the watchlist</a>."
+                    if reads_debian(configured)
+                    else "You have no Debian source yet, so it has no effect. When you add the first one here, the "
+                    "pattern stays, because your list has a product that is not in this catalogue. Replace it on "
+                    "<a href='/watchlist'>the watchlist</a> with the packages you run."
+                    if present - {product.id for product in catalogue.products}
+                    else "You have no Debian source yet, so it has no effect. When you add the first one here, the "
+                    "pattern gives way to the packages of your products."
+                ),
+                "warning",
+            )
+        see_all = " Choose the audience All to see every row." if audience else ""
+        lacking = [
+            product.name
+            for product in catalogue.products
+            if product.id in present - excluded_ids
+            and any(feed.security_only and feed.url not in configured for feed in product.feeds)
+        ]
+        if lacking:
+            narrows += _notice(
+                f"In your list, but a security feed of theirs is not among your sources: {esc(', '.join(lacking))}. "
+                f"Tick the feed below to add it.{see_all}",
+                "warning",
+            )
+        unread = [product.name for product in catalogue.products if dropped.get(product.id)]
+        if unread:
+            narrows += _notice(
+                "In your list, but the list drops the Debian advisories about their packages: "
+                f"{esc(', '.join(unread))}. Tick the Debian feed below to add the packages.{see_all}",
+                "warning",
+            )
+        broad = feed_line(catalogue.broad_feed, box("broad", "1", "{}"))
+        body = (
+            f"<div class='strip'><p class='muted small'>Document <code>{esc(target)}</code> · "
+            f"{len(present)} products in your list</p><a class='btn' href='/watchlist'>Watchlist</a></div>"
+            f"{notice}{narrows}"
+            "<p>Tick the products you run. A product is added to your watchlist together with its security feeds. "
+            "Feeds marked <b>release news, noisy</b> are not only about security and are added only when you tick "
+            "them. After saving, the rows and the sources are yours: a later version of this program does not change "
+            "them.</p>"
+            "<form class='toolbar' method='get' action='/watchlist/products'>"
+            f"<label>Audience<select name='audience'>{options}</select></label>"
+            "<div class='toolbar-actions'><button class='btn'>Filter</button></div></form>"
+            "<p class='muted small'>Save before you change the audience: the filter loads the page again and "
+            "clears the ticks.</p>"
+            f"<form method='post' action='/watchlist/products'>{csrf_field(request)}"
+            f"<input type='hidden' name='audience' value='{esc(audience)}'>"
+            f"<input type='hidden' name='scope' value='{esc(watchlist.digest(document) if document else '')}'>"
+            f"<input type='hidden' name='revision' value='{revision}'>"
+            f"<input type='hidden' name='fingerprint' value='{form_fingerprint(base)}'>"
+            "<div class='scroll'><table><tr><th scope='col'>Product</th><th scope='col'>Audience</th>"
+            f"<th scope='col'>Feeds</th></tr>{''.join(rows)}</table></div>"
+            f"<h2>Broad source</h2>{broad}"
+            "<p class='muted small'>The GitHub advisory feed covers packages from npm, PyPI, Composer and other "
+            "ecosystems. Its limit: it is one large list without a product filter, so your watchlist does the "
+            "filtering, and it does not cover appliances or advisories that a project publishes only on its own "
+            "pages. It needs at least one product in your list.</p>"
+            "<p class='muted small'>Adobe's own Magento and Adobe Commerce bulletins are a built-in reader, not a "
+            "feed: set <code>adobe_commerce: true</code> in the YAML file.</p>"
+            + (
+                "<p><label class='check'><input type='checkbox' name='narrow' value='1'"
+                f"{' checked' if narrow else ''}> Keep Debian advisories only for the packages of my products, "
+                "not for every package</label></p>"
+                if can_narrow
+                else ""
+            )
+            + "<button class='btn btn-primary'>Add to my list</button></form>"
+        )
+        return page("Add products", body, active="/watchlist", actions=sign_out_form(request), status_code=status_code)
+
+    @app.get("/watchlist/products", response_class=HTMLResponse)
+    def product_picker(
+        request: Request, audience: str = "", products_added: int = -1, sources_added: int = 0, narrowed: int = 0
+    ):
+        if not require_auth(request):
+            return RedirectResponse("/login", status_code=303)
+        notice = ""
+        if products_added >= 0:
+            notice = _notice(
+                f"Saved. Products added: {products_added}. Sources added: {sources_added}. "
+                "<a href='/config'>Configuration</a> says whether the new sources are live yet.",
+                "ok",
+            )
+        if narrowed:
+            notice += _notice(
+                "Debian advisories are now kept only for the packages listed on <a href='/watchlist'>the "
+                "watchlist</a>. Add the packages of any other product you run.",
+                "warning",
+            )
+        return product_picker_page(request, audience, notice=notice)
+
+    @app.post("/watchlist/products", dependencies=[Depends(require_csrf)])
+    def save_product_picks(request: Request):
+        """Add the feeds of the ticked products to the sources, then the products to the scope.
+
+        The two documents are not one transaction. Everything that can refuse is asked before the first write, and
+        the scope is last: a product in the list without its feeds would look covered and bring no alert, while an
+        interrupted save leaves it unticked here. The new sources go live only after the scope is written, because
+        without a scope they would judge everything they carry.
+        """
+        if not require_auth(request):
+            return RedirectResponse("/login", status_code=303)
+        form = form_body(request)
+
+        def refuse(message: str, status_code: int = 400):
+            return product_picker_page(
+                request,
+                first(form, "audience"),
+                notice=_notice(f"Nothing was saved: {message}", "critical"),
+                ticked=form,
+                status_code=status_code,
+            )
+
+        def changed():
+            return page(
+                "Not saved",
+                "<p>The watchlist or the configuration changed since this page was loaded. Nothing was saved. Open "
+                "<a href='/watchlist/products'>the product picker</a> again and repeat the change.</p>",
+                active="/watchlist",
+                actions=sign_out_form(request),
+                status_code=409,
+            )
+
+        try:
+            revision = submitted_revision(form)
+        except ValueError:
+            revision = None
+        if revision is None:
+            return refuse("this form carries no overlay revision that can be checked; reload the page.")
+        try:
+            catalogue = products.load_catalogue()
+        except SourceError as exc:
+            return refuse(esc(exc))
+        by_id = {product.id: product for product in catalogue.products}
+        picked = set(form.get("product", ()))
+        ticked = [tuple(value.partition(" ")[::2]) for value in form.get("feed", ())]
+        offered = {(product.id, feed.url) for product in catalogue.products for feed in product.feeds}
+        if picked - set(by_id) or set(ticked) - offered:
+            return refuse("the form names a product or a feed that this page does not offer.")
+        wanted = [feed.url for key in by_id if key in picked for feed in by_id[key].feeds if feed.security_only]
+        wanted += [url for _, url in ticked]
+        if "broad" in form:
+            wanted.append(catalogue.broad_feed.url)
+        wanted = list(dict.fromkeys(wanted))
+        # Outside the lock: each check is a DNS lookup, which answers at the resolver's pace.
+        problems = {url: added_source_error({"type": "rss", "url": url}) for url in wanted}
+
+        with SETTINGS_LOCK:
+            overlay, saved_revision = saved_overlay()
+            base, _ = form_document(overlay)
+            try:
+                target, document = saved_scope()
+            except SourceError as exc:
+                return refuse(esc(exc))
+            expected = first(form, "scope")
+            if (
+                revision != saved_revision
+                or first(form, "fingerprint") != form_fingerprint(base)
+                or expected != (watchlist.digest(document) if document else "")
+            ):
+                return changed()
+            # The reload after the save would follow the file: the products would go to the old list and stay unread.
+            if any(base.get(key) != runtime.document.get(key) for key in ("watchlist", "state_path")):
+                return refuse(
+                    "the configuration file names another place for the watchlist, and that change is not live yet. "
+                    "Restart the program, then open this page again."
+                )
+            present = {row["id"] for row in document["products"]} if document else set()
+            touched = {key for key in by_id if key in picked or any(key == name for name, _ in ticked)}
+            orphans = sorted(touched - picked - present)  # like ``excluded``, ids of the catalogue
+            if orphans:
+                return refuse(f"tick the product as well as its feed: {esc(', '.join(orphans))}.")
+            excluded = sorted(touched & {name.casefold() for name in document["excluded_products"]}) if document else []
+            if excluded:
+                return refuse(f"your watchlist excludes {esc(', '.join(excluded))}; remove the exclusion first.")
+            if not (picked or present):
+                return refuse("tick at least one product. A source without a product list would judge everything.")
+            configured = configured_feeds(overlay)
+            new_feeds = [url for url in wanted if url not in configured]
+            scope = products.extend_scope(
+                document,
+                [by_id[key] for key in by_id if key in touched],
+                listed=[by_id[key] for key in by_id if key in present],
+                narrow_packages="narrow" in form if reads_debian(configured) else reads_debian(new_feeds),
+            )
+            if "narrow" in form and "*" in scope["debian_source_packages"]:
+                return refuse(
+                    "the box for the Debian packages has no effect, because no product in your list has a Debian "
+                    "package. Clear the box to keep every Debian advisory, or tick a product that has one."
+                )
+            narrowed = (
+                document is not None
+                and "*" in document["debian_source_packages"]
+                and "*" not in scope["debian_source_packages"]
+            )
+            if not new_feeds and scope == document:
+                return refuse("nothing new was ticked.")
+            for url in new_feeds:
+                if problems[url]:
+                    return refuse(f"{esc(url)}: {esc(problems[url])}.")
+            if new_feeds and (runtime.config_path is None or runtime.overlay_path is None):
+                return refuse("this instance has no configuration file, so it cannot store a source.")
+
+            added = len(picked - present)
+            sources_saved = False
+
+            def sources_failed(reason: str, status_code: int = 400):
+                return page(
+                    "Not saved",
+                    _notice(f"The sources could not be saved: {esc(reason)}. Nothing was changed.", "critical")
+                    + "<p>Open <a href='/watchlist/products'>the product picker</a> again to repeat it.</p>",
+                    active="/watchlist",
+                    actions=sign_out_form(request),
+                    status_code=status_code,
+                )
+
+            def save_sources() -> None:
+                nonlocal sources_saved
+                if not new_feeds:
+                    return
+                taken = effective_plugin_ids(overlay)
+                entries = [entry for entry in (overlay.get("sources_added") or []) if isinstance(entry, dict)]
+                for url in new_feeds:
+                    entry = {"id": derive_source_id(url, "rss", taken), "type": "rss", "url": url}
+                    taken.add(entry["id"])
+                    entries.append(entry)
+                overlay["sources_added"] = entries
+                try:
+                    result = commit_overlay(request, overlay, refuse=sources_failed, apply=False)
+                except OSError as exc:
+                    result = sources_failed(f"the settings file cannot be written ({exc})", 500)
+                if result.status_code == 409:
+                    result = sources_failed("the configuration changed since this page was loaded", 409)
+                if result.status_code != 303:
+                    raise _SourcesRefused(result)
+                sources_saved = True
+
+            try:
+                # Also when only sources change: they are judged by the list, so it must still be the one shown.
+                watchlist.save_watchlist(target, lambda _current: scope, expected=expected, before_write=save_sources)
+            except _SourcesRefused as exc:
+                return exc.response
+            except watchlist.StaleDocument:
+                return changed()
+            except SourceError as exc:
+                return refuse(
+                    f"the watchlist was refused: {esc(exc)}. Tick fewer products, or remove rows on "
+                    "<a href='/watchlist'>the watchlist</a>."
+                )
+            except OSError as exc:
+                reason = (
+                    f"<code>{esc(target)}</code> cannot be written ({esc(exc)}). Point <code>watchlist:</code> at a "
+                    "file on the writable data volume."
+                )
+                if not sources_saved:
+                    return refuse(reason)
+                return page(
+                    "Products not saved",
+                    _notice(f"The new sources were saved, but <b>the products were not</b>: {reason}", "critical")
+                    + "<p>Your watchlist is as it was. Open <a href='/watchlist/products'>the product picker</a> "
+                    "again and tick the products again. If a Debian source was added, look at the box above the "
+                    "button too.</p>",
+                    active="/watchlist",
+                    actions=sign_out_form(request),
+                    status_code=500,
+                )
+            finally:
+                if sources_saved:
+                    apply_overlay(saved_revision + 1, list(secret_values(runtime.cfg)))
+        return RedirectResponse(
+            f"/watchlist/products?products_added={added}&sources_added={len(new_feeds)}"
+            + ("&narrowed=1" if narrowed else ""),
+            status_code=303,
         )
 
     #: The preview's numeric fields and the range each accepts, so a hand-written URL cannot raise a 500.

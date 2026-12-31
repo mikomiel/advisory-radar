@@ -2406,6 +2406,7 @@ def test_every_page_carries_the_same_shell(tmp_path):
         "/config": "/config",
         "/sources": "/sources",
         "/watchlist": "/watchlist",
+        "/watchlist/products": "/watchlist",
         "/inventory": "/inventory",
         "/runs": "/runs",
         "/thresholds": "/config",

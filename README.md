@@ -73,7 +73,8 @@ lives in the `advisory-radar-data` volume, which is `/data` in the container
 ([a directory works too](docs/deployment.md#state-in-a-directory-instead-of-a-volume));
 start from [examples/config.yml](examples/config.yml) — or the starter presets for
 [Magento / Adobe Commerce](examples/magento-agency/) and
-[DevOps stacks](examples/devops-stack/) — and read
+[DevOps stacks](examples/devops-stack/), or pick the products you run on
+`/watchlist/products` ([Products](docs/products.md)) — and read
 [docs/configuration.md](docs/configuration.md). To validate the configuration,
 settings overlay, watchlist, and any configured environment secrets offline
 (with zero network calls and no state writes), run
@@ -110,6 +111,7 @@ verify `advisory-radar` step by step:
   evidence it adds to an advisory.
 - [Sources](docs/sources.md) — the source catalogue, probe behaviour, intervals
   and OPML import.
+- [Products](docs/products.md) - the product catalogue, its five audiences and how to choose.
 - [Notifiers](docs/notifiers.md) - the notifier catalogue, the settings form and
   the test message.
 - [Deployment](docs/deployment.md) — compose, Podman, health and metrics.
