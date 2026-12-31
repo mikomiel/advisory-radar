@@ -986,6 +986,7 @@ What bounds the lookups of one pass is therefore explicit, and none of it is a s
 | New CVEs without a score, measured again ahead of their daily clock | 5, and only with the NVD requests that everything else left and a tenth of the time |
 | NVD requests, shared by the re-scores, the drain and the classification | 10 |
 | NVD requests the drain may make of those | 5, so a large advisory cannot leave the new items without a score |
+| Pages of an [`nvd_recent` source](sources.md#recent-nvd-records) | not counted here; at most half of the time the source fetches have left |
 | Candidates classified, per source | 15, each looking up at most 10 CVEs |
 
 **A rejected NVD key.** `nvd_api_key` is optional. NVD answers an unknown, expired or inactive key with an empty 404

@@ -10,13 +10,21 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 
 from . import applicability, core, enrichment, inventory, retention, watchlist
-from .budget import CLASSIFY_STAGE, FETCH_STAGE, KEV_SHARE, UNSCORED_SHARE, BudgetedHttp, PassBudget
+from .budget import (
+    CLASSIFY_STAGE,
+    FETCH_STAGE,
+    KEV_SHARE,
+    NVD_SHARE,
+    UNSCORED_SHARE,
+    BudgetedHttp,
+    PassBudget,
+)
 from .config import STORED_SECRET_MARKER, Config, secret_values
 from .http import Http, RedactFilter, log_safe, urllib_http
 from .kev import load_kev
 from .notifiers import UnavailableNotifier, build_notifier
 from .plugins import Source, SourceWindow
-from .sources import KevReading, KevSource, build_source
+from .sources import KevReading, KevSource, NvdReading, NvdRecentSource, build_source
 from .state import LockBusy, SourceError
 from .storage import Store, StoreUnavailable
 
@@ -105,7 +113,12 @@ def _adobe_turn(
 
 
 #: Top-level state maps owned per source id by ``source.commit(state)`` (feed validators and poll cursors).
-_SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf", "kev")
+_SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf", "kev", "nvd_recent")
+
+#: Sources that list CVEs from a catalogue. Their cursor decides what is news, and a feed that names the same CVE goes
+#: first.
+_CATALOGUE_KINDS = ("kev", "nvd_recent")
+
 #: How the health error of a source stopped by a window gap starts. Releases before the ``window_gaps`` key recorded
 #: a gap only there, so ``in_window_gap`` still reads it.
 GAP_ERROR_PREFIX = "window gap:"
@@ -203,7 +216,8 @@ def _fetch_due(record: object, now: int, interval: int) -> bool:
 
     The last *attempt* decides, not only the last success: a source whose fetch failed is due again on the very
     next pass, because waiting out its interval would turn one transient error into an outage for the whole
-    window. A successful attempt becomes due once its age reaches the interval.
+    window. A successful attempt becomes due once its age reaches the interval. One in the future was recorded while
+    the clock was wrong, so it says nothing.
     """
     health = record if isinstance(record, dict) else {}
     if health.get("ok") is not True or health.get("off"):
@@ -211,7 +225,7 @@ def _fetch_due(record: object, now: int, interval: int) -> bool:
     at = health.get("at")
     if not isinstance(at, int) or isinstance(at, bool):
         return True
-    return now - at >= interval
+    return at > now or now - at >= interval
 
 
 def _epoch(value: object) -> int:
@@ -336,6 +350,10 @@ def fetch_once(cfg: Config, source: Source, http: Http, now: int) -> SourceWindo
                 since=today - core.KEV_SWEEP_DAYS,
             )
             source.reading = KevReading(policy, today, cves, known, added, rows, probe=True)
+    elif isinstance(source, NvdRecentSource):
+        policy = watchlist.load_policy(watchlist.active_path(cfg.watchlist_path, cfg.state_path))
+        intel = core.Intel(http, {}, time.time, time.sleep, nvd_key=cfg.nvd_api_key)
+        source.reading = NvdReading(policy, now, intel.nvd, probe=True)
     return source.fetch(http, {})
 
 
@@ -478,6 +496,9 @@ def _run_pass(
             policy, now // core.DAY, kev, kev_known, kev_added, kev_rows or {}, covered, adobe_told
         )
     intel = core.Intel(upstream, cache, clock, sleep, nvd_key=cfg.nvd_api_key, remaining=upstream.remaining)
+    for source in sources:
+        if isinstance(source, NvdRecentSource):
+            source.reading = NvdReading(policy, now, intel.nvd)
     # Re-evaluate before classification: both share one NVD budget, and a busy news day must not starve a due
     # watch of the measurement that could escalate it. A watch created later this pass is evaluated next pass.
     # Every clause of the decision reads a source's own numbers, so both entry points take the resolved block:
@@ -533,21 +554,24 @@ def _run_pass(
         health = state.get("source_health")
         record = health.get(source.id) if isinstance(health, dict) else None
         # The catalogue of a ``kev`` source was read above whatever its interval says, so a failure is known now and
-        # must not wait to be recorded. The same holds for a watchlist without products, which turns it off.
-        overdue = source.kind == "kev" and not (kev_known and policy.products)
+        # must not wait to be recorded. The same holds for a watchlist without products, which turns both kinds off.
+        off = source.kind in _CATALOGUE_KINDS and not policy.products
+        overdue = off or (source.kind == "kev" and not kev_known)
         if interval and not overdue and not _fetch_due(record, now, interval):
             # Polling is throttled; re-evaluation, escalation and delivery still run for this source below, and
             # a source with carried candidates still joins the fairness rotation.
             LOG.debug("source %s: not due until %ds after its last fetch", source.id, interval)
             continue
-        if source.kind not in ("webhook", "kev") and upstream.expired():
-            # The fetch stage is over. These two kinds read no network here, so the budget cannot help them; this one
-            # is deferred whole, with no health recorded, and the next pass reads it first.
+        if source.kind not in ("webhook", "kev") and not off and upstream.expired():
+            # The fetch stage is over. These two kinds read no network here, and neither does a source that is off, so
+            # the budget cannot help them; this one is deferred whole, with no health recorded, and the next pass
+            # reads it first.
             deferred_ids.append(source.id)
             continue
         refused = upstream.refused
         try:
-            window = source.fetch(upstream, state)
+            with upstream.at_most(NVD_SHARE if source.kind == "nvd_recent" else 1):
+                window = source.fetch(upstream, state)
         except Exception as exc:  # a source fault fails the pass but keeps state
             if upstream.refused > refused:
                 # The budget ended a request of this fetch, so the fault is the budget's and not the source's.
@@ -646,9 +670,9 @@ def _run_pass(
         turn = int(state.get("classify_turn", 0)) % len(units)
         units = units[turn:] + units[:turn]
         state["classify_turn"] = turn + 1
-        # A feed that names the same CVE in this pass says more than the catalogue row, so its item goes first. A row
+        # A feed that names the same CVE in this pass says more than a catalogue row, so its item goes first. A row
         # an earlier pass had to carry keeps its place in the rotation: busy feeds must not hold it back again.
-        units.sort(key=lambda unit: unit[0].kind == "kev" and not carried.get(unit[0].id))
+        units.sort(key=lambda unit: unit[0].kind in _CATALOGUE_KINDS and not carried.get(unit[0].id))
 
     # What the state already owns, read once: an out-of-scope webhook retry must not record a disposition for
     # an identifier that a queued or parked message owns and will report itself.
@@ -686,10 +710,10 @@ def _run_pass(
         earlier = [core.item_from_state(row) for row in carried.pop(source.id, [])]
         # The policy may have changed while these waited: scope applies at classification time, not arrival.
         earlier = [item for item in earlier if core.passes_filter(item, policy)]
-        if source.kind == "kev" and not policy.products:
-            earlier = []  # an empty list means every product elsewhere, but turns this source off
+        if source.kind in _CATALOGUE_KINDS and not policy.products:
+            earlier = []  # an empty list means every product elsewhere, but turns these sources off
         trusted = {item.guid for item in earlier}
-        if source.kind == "kev":
+        if source.kind in _CATALOGUE_KINDS:
             trusted.update(item.guid for item in items)  # its cursor decided that they are news, not their age
         if earlier:
             known = {item.guid for item in items}
