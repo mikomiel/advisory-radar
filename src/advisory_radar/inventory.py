@@ -652,14 +652,19 @@ def _record_refusal(state: dict, seen: str, shown: str, now: int, error: str, hi
 def _time_before_history(previous: object, path: Path) -> int | None:
     """The time to give a drop file's content when no per-file times are recorded (the first merge after an
     upgrade, a lost state): the last import from the drop directory, so that unrecorded data does not look new.
-    ``None`` when no such import is known."""
+
+    ``0``, which is always stale, when that import cannot be dated: an earlier outcome or a stored inventory shows that
+    this is not a new installation. ``None`` only when there is neither, so that nothing can be older than this pass.
+    """
     if isinstance(previous, dict) and previous.get("outcome") == "imported" and type(previous.get("at")) is int:
         return previous["at"]
     try:
         stored = load(path)
     except InventoryError:
-        stored = None
-    return stored.data_at if stored is not None and stored.origin == "drop" else None
+        return 0
+    if stored is not None and stored.origin == "drop":
+        return stored.data_at
+    return None if stored is None and previous is None else 0
 
 
 def _file_history(previous: object, path: Path) -> dict:
@@ -672,27 +677,27 @@ def _file_history(previous: object, path: Path) -> dict:
     """
     record = previous if isinstance(previous, dict) else {}
     files, unrecorded_at = record.get("files"), record.get("unrecorded_at")
-    history: dict = {}
-    if isinstance(files, dict) and all(type(value) is int and value >= 0 for value in files.values()):
-        history["files"] = files
-    elif type(unrecorded_at) is not int:
-        unrecorded_at = _time_before_history(previous, path)
-    if type(unrecorded_at) is int:
-        history["unrecorded_at"] = unrecorded_at
-    return history
+    if not isinstance(files, dict) or not all(type(value) is int and value >= 0 for value in files.values()):
+        files = {}
+        if type(unrecorded_at) is not int:
+            unrecorded_at = _time_before_history(previous, path)
+    return {"files": files} | ({"unrecorded_at": unrecorded_at} if type(unrecorded_at) is int else {})
 
 
-def _content_times(history: dict, digests: list[str], now: int) -> dict[str, int]:
-    """When the content of each drop file was first seen, together with the times already on record.
+def _add_content(history: dict, digests: list[str], now: int) -> None:
+    """Add to ``history`` when the content of each drop file was first seen.
 
     Keyed by content digest, so an identical rewrite or a rename keeps its time. A digest that is not present now
     stays until the next successful merge: a file caught half-written must not look new once it is whole again.
     """
-    known, unrecorded = history.get("files", {}), history.get("unrecorded_at", now)
+    known, unrecorded = history["files"], history.get("unrecorded_at", now)
     times = {digest: known.get(digest, unrecorded) for digest in digests}
-    # Bounded for a directory that is refused for months. The oldest are kept, because they are the ones that count.
+    # Bounded for a directory that is refused for months. The oldest are kept, because they are the ones that count;
+    # content whose time is dropped here must not look new either.
     absent = sorted((at, digest) for digest, at in known.items() if digest not in times)
-    return times | {digest: at for at, digest in absent[:MAX_DROP_ENTRIES]}
+    if len(absent) > MAX_DROP_ENTRIES:
+        history["unrecorded_at"] = min(unrecorded, absent[MAX_DROP_ENTRIES][0])
+    history["files"] = times | {digest: at for at, digest in absent[:MAX_DROP_ENTRIES]}
 
 
 def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
@@ -739,8 +744,8 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
             return
         file_digests.append((name, hashlib.sha256(data).hexdigest()))
     history = _file_history(previous, path)
-    times = _content_times(history, [digest for _, digest in file_digests], now)
-    history["files"] = times
+    _add_content(history, [digest for _, digest in file_digests], now)
+    times = history["files"]
     combined = _merge_digest(file_digests)
     seen = f"merge:{combined}"
     if seen == last:
@@ -833,8 +838,8 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
         save(path, document)
     except OSError:
         LOG.warning("inventory file %s could not be stored; the next pass tries again", shown)
-        if isinstance(previous, dict):
-            previous |= history  # the content was read in full, so a full disk must not make it look newer later
+        # The content was read in full, so a full disk must not make it look newer later.
+        state["inventory_drop"] = (previous if isinstance(previous, dict) else {}) | history
         return
     LOG.info("inventory: imported %s from the drop directory", shown)
     state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "imported", "error": ""}

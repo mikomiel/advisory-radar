@@ -136,7 +136,8 @@ if the host is gone.
   byte-for-byte the same on every run therefore grows old; an SBOM or scan that records when it was
   made changes each time.
 - A time is taken when a pass first reads the content, whatever the file's modification time says.
-  A pass that finds a symlink or an unreadable file in the directory records nothing.
+  A pass that finds a symlink or an unreadable file in the directory, or sees the directory change
+  while it reads, records no time for new content; the next pass that reads it does.
 - A removed file no longer counts. After a merge only the files present are remembered, so one that is
   removed and put back after a pass has merged without it counts as new. A file that a refused pass
   caught half-written keeps its time.
@@ -148,6 +149,14 @@ if the host is gone.
   merge at the latest. If files changed between the upgrade and that pass, they cannot be told apart
   and all get the older time until each changes again. If a pass is refused before a merge succeeds,
   `inventory_drop.unrecorded_at` keeps that older time for all content without a recorded time.
+- When the last import from the directory cannot be dated either, the age is unknown and the merge is
+  stale. `/inventory` then shows the oldest data as unchanged since 1970-01-01. This happens when an
+  upload has replaced the inventory, or `inventory.json` cannot be read, and the state is lost or an
+  older release last refused a file. A lost state looks the same as a first use of the directory in
+  `merge` mode after an upload, so that first merge is stale too. It ends by itself when the content
+  of every file has changed once: let each job write a new SBOM or scan. An installation with no
+  inventory and no earlier look at the directory counts from the first read; if both the state and
+  `inventory.json` are lost, it cannot be told from a new one and counts the same way.
 - An older release reads the newer `inventory.json` but ignores these times and counts from the
   import.
 
