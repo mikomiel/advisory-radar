@@ -365,10 +365,13 @@ does not list under overlay_references: ADVISORY_RADAR_STORED_SECRET`.
 1. Stop the service and copy the data volume or directory.
 2. Define every entry of the `notifiers` list in `settings.json` under `notifiers:` in `config.yml`, with the
    same `id` and the same fields, `enabled: false` included. Write each credential as `${NAME}` or `${NAME_FILE}`
-   and set that variable. Where `config.yml` already has the id, change that entry. For a type that the older
+   and set that variable. Where `config.yml` already has the id, copy only what you changed on `/config`, such as
+   `enabled` or a topic. The running program takes the credentials of such an entry from `config.yml`, and with
+   them the `url`, or for `smtp` the `host`, `port` and TLS keys: leave those alone. For a type that the older
    release does not know, define a channel of another type under the same id.
-3. Delete the whole `notifiers` key from `settings.json`. Leave `routes` and `default` as they are in both files:
-   every id they name still exists, so each message goes where it went before.
+3. Set `enabled: false` on every notifier in `config.yml` whose id is not in that list, because it does not run
+   now. Then delete the whole `notifiers` key from `settings.json`. Leave `routes` and `default` as they are in
+   both files: every id they name still exists, so each message goes where it went before.
 4. Delete `secrets.json`.
 5. Install the older release and run `advisory-radar check` before you start the service.
 
