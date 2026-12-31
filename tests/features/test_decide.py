@@ -556,3 +556,16 @@ def test_an_id_cannot_borrow_the_key(tmp_path, place):
     path.write_text(json.dumps({"sources": [source], "notifiers": [], "decision_model": model}))
     with pytest.raises(ConfigError, match="supplies a credential"):
         load_config(path, {"MODEL_KEY": KEY})
+
+
+@pytest.mark.parametrize("name", ["${MODEL_KEY}", "m-${MODEL_KEY_FILE}"])
+def test_the_model_name_cannot_borrow_the_key(tmp_path, name):
+    """The panel and ``advisory-radar check`` show the name."""
+    secret = tmp_path / "key"
+    secret.write_text(KEY)
+    env = {"MODEL_KEY": KEY, "MODEL_KEY_FILE": str(secret)}
+    with pytest.raises(ConfigError, match=r"decision_model\.model .*supplies a credential") as refused:
+        block(tmp_path, env, model=name, api_key="${MODEL_KEY}")
+    assert KEY not in str(refused.value)
+    held = block(tmp_path, {"MODEL_KEY": KEY, "MODEL_NAME": "m-1"}, model="${MODEL_NAME}", api_key="${MODEL_KEY}")
+    assert held.decision_model.model == "m-1"

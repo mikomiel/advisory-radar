@@ -45,6 +45,13 @@ def test_a_watched_cve_evaluated_in_the_future_is_evaluated_again(kev_only):
     assert state["watch"][cve]["last_eval"] == NOW
 
 
+def test_a_wait_that_began_in_the_future_ends_after_its_limit():
+    clock = {"g1": NOW + 30 * 86400}
+    assert core._enrichment_wait(clock, "g1", NOW)
+    assert core._enrichment_wait(clock, "g1", NOW + core.ENRICH_RETRY_SECONDS - 1)
+    assert not core._enrichment_wait(clock, "g1", NOW + core.ENRICH_RETRY_SECONDS)
+
+
 @pytest.mark.parametrize(
     ("content", "message"),
     [
