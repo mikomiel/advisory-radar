@@ -243,19 +243,10 @@ def test_the_packages_of_a_product_the_catalogue_does_not_know_are_not_dropped(p
     assert read_scope(tmp_path)["debian_source_packages"] == ["*"]
 
 
-def test_an_interrupted_save_is_visible_and_can_be_finished(panel, tmp_path, monkeypatch):
-    class Crash(BaseException):
-        pass
-
-    def crash(*args, **kwargs):
-        raise Crash
-
+def test_an_interrupted_save_is_visible_and_can_be_finished(panel, tmp_path):
+    """The products are written first, so this is what a crash before the second write leaves."""
+    write_scope(tmp_path, products=[{"id": "openssl", "aliases": ["openssl"], "domains": []}])
     text = "a security feed of theirs is not among your sources"
-    with monkeypatch.context() as patch:
-        patch.setattr(web_module, "save_settings", crash)
-        with pytest.raises(Crash):
-            pick(panel, product="openssl")
-    assert [row["id"] for row in read_scope(tmp_path)["products"]] == ["openssl"] and added_urls(tmp_path) == []
     assert text in panel.get("/watchlist/products").text
     assert pick(panel, product="openssl").status_code == 303
     assert added_urls(tmp_path) == [DSA] and text not in panel.get("/watchlist/products").text

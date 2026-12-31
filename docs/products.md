@@ -64,9 +64,9 @@ is there. All other rows, packages and exclusions of a saved list stay, and the 
 
 The watchlist is saved first and the sources second. A page that is out of date, a list larger than
 16 KiB or a refused feed address writes nothing. If the watchlist was saved and the sources were
-not, the page says that step 2 failed. After a crash between the two steps there is no such page, but the
-picker names every listed product whose security feed is not among your sources. Open the picker again: the products are now shown as
-present, and you can tick their missing feeds.
+not, the page says that step 2 failed. After a crash between the two steps there is no such page. Open
+the picker again: it names every listed product whose security feed is not among your sources, and you
+can tick the missing feeds.
 
 ## What the catalogue does not promise
 
