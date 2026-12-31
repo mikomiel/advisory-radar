@@ -932,6 +932,9 @@ suppressed). The message quotes the first one when the state still has it.
 - To hear about an addition whose CVE is not on record, add a [`kev` source](sources.md#cisa-kev-catalogue).
 - An entry outside the watchlist's scope, a CVE that was already listed when its first message was written, and an
   addition older than 30 days send nothing. A new installation therefore does not report its backlog.
+- Older news is recorded without a message, and the record notes when the CVE was in KEV already. Such a CVE sends
+  nothing. When the catalogue could not be read at that moment, or an earlier release wrote the record, there is no
+  such note. An addition dated the same day then counts as a later one and is reported once.
 - While the message is queued or parked, no second one is queued, and a release sends it. A drop is final: when you
   drop a parked message that reports a KEV addition, you do not get that message again. This holds for these
   escalations, for the items of a `kev` source and for the KEV follow-up of an Adobe Commerce bulletin. Each parked

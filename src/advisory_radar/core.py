@@ -2084,6 +2084,15 @@ def _log_id(value: str) -> str:
     return log_safe(value)
 
 
+def _backlog_record(identifier: str, now: int, listed: frozenset[str]) -> dict:
+    """The ``seen`` record of history at first sight. ``kev`` marks a CVE that the KEV catalogue already listed then.
+
+    The catalogue dates an addition by the day only, so without the mark ``sweep_kev`` could not tell it from one made
+    later on the same day. An unreadable catalogue (an empty ``listed``) proves nothing and leaves no mark.
+    """
+    return {"at": now, "outcome": "backlog", **({"kev": True} if identifier in listed else {})}
+
+
 def _is_history(item: Item, now: int, last_ok: int, trusted: Collection[str]) -> bool:
     """Whether an item at first sight is old news: older than BACKLOG_AGE and not hidden by an outage.
 
@@ -2159,6 +2168,7 @@ def classify_new(
     advances past them, so without that they can rotate out of the export unrecorded.
     """
     seen: dict = state["seen"]
+    listed = kev if kev_known else frozenset()
     pending: list[dict] = state["pending"]
 
     def sendable(entry: dict) -> bool:
@@ -2185,7 +2195,7 @@ def classify_new(
             first_sight = item.explicit or (f"src:{item.guid}",)
             unclaimed = [identifier for identifier in first_sight if identifier not in claimed]
             for identifier in unclaimed:
-                seen[identifier] = {"at": now, "outcome": "backlog"}
+                seen[identifier] = _backlog_record(identifier, now, listed)
             claimed.update(unclaimed)
             backlog += bool(unclaimed)
             continue
@@ -2198,7 +2208,7 @@ def classify_new(
                 if _is_history(rest, now, last_ok, trusted):
                     unclaimed_rest = [identifier for identifier in first if identifier not in claimed]
                     for identifier in unclaimed_rest:
-                        seen[identifier] = {"at": now, "outcome": "backlog"}
+                        seen[identifier] = _backlog_record(identifier, now, listed)
                     claimed.update(unclaimed_rest)
                     backlog += bool(unclaimed_rest)
                     continue
@@ -2224,7 +2234,7 @@ def classify_new(
         if _is_history(item, now, last_ok, trusted):
             unclaimed = [identifier for identifier in first_sight if identifier not in claimed]
             for identifier in unclaimed:
-                seen[identifier] = {"at": now, "outcome": "backlog"}
+                seen[identifier] = _backlog_record(identifier, now, listed)
             claimed.update(unclaimed)
             backlog += bool(unclaimed)
             continue
@@ -2763,7 +2773,7 @@ def sweep_kev(
     dropped it has seen it.
 
     ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
-    when its CVE went on record after ``dateAdded``.
+    when its CVE went on record after ``dateAdded``, or as already listed (``_backlog_record``).
 
     At most ``limit`` messages are queued. The CVEs still owed after that are returned: the catalogue offers them again
     in the next pass, except the ``fresh`` ones, which the caller must carry. A ``fresh`` CVE whose first message is
@@ -2781,7 +2791,8 @@ def sweep_kev(
         if not isinstance(record, dict) or record.get("outcome") == "filtered":
             continue
         # The first sight is when the first message was queued: quiet hours may have held it past the addition.
-        if now // DAY - day <= KEV_SWEEP_DAYS and (fresh or day >= seen_claim_time(record, deliveries) // DAY):
+        late = record.get("kev") is not True and day >= seen_claim_time(record, deliveries) // DAY
+        if now // DAY - day <= KEV_SWEEP_DAYS and (fresh or late):
             owed[cve] = day
     if not owed:
         return []
@@ -3931,13 +3942,14 @@ def _audit_ids(entry: dict) -> str:
     return ",".join(shown[:MAX_SHOWN_IDS]) or "no-id"
 
 
-def seed(state: dict, items: Sequence[Item], now: int) -> list[Item]:
+def seed(state: dict, items: Sequence[Item], now: int, listed: frozenset[str] = frozenset()) -> list[Item]:
     """First run: everything older than the seed window is recorded as ``backlog``; the rest is returned to be queued.
 
     A bootstrap reveals history, it never delivers it, so a fresh record says ``backlog`` -- the same outcome an
     old item seen for the first time gets during classification -- and carries no delivery reference. An
     identifier already recorded keeps its first record, including when another source's history names it: the
-    first record wins, as it does for every other write to ``seen``.
+    first record wins, as it does for every other write to ``seen``. ``listed`` is the KEV catalogue, empty when it
+    could not be read (``_backlog_record``).
     """
     claimed = _claimed(state)
     recent = []
@@ -3952,5 +3964,5 @@ def seed(state: dict, items: Sequence[Item], now: int) -> list[Item]:
             # delivery is what the operator is owed, and a backlog record here would swallow its event.
             if identifier in claimed:
                 continue
-            state["seen"].setdefault(identifier, {"at": now, "outcome": "backlog"})
+            state["seen"].setdefault(identifier, _backlog_record(identifier, now, listed))
     return recent

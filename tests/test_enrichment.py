@@ -846,6 +846,35 @@ def test_a_kev_addition_that_is_not_news_here_sends_nothing(tmp_path, record, ad
     assert net.posts == []
 
 
+@pytest.mark.parametrize("seeded", [True, False])  # recorded by the classification, or by the first read of a feed
+@pytest.mark.parametrize(
+    ("listed", "readable", "told"),
+    [
+        (True, True, []),
+        (False, True, [LATE]),  # added later on the day of the first sight
+        (True, False, [LATE]),  # nobody could tell that it was listed already, and a miss costs more
+    ],
+)
+def test_history_first_seen_on_the_day_of_the_addition_is_reported_only_if_it_was_not_listed_yet(
+    tmp_path, seeded, listed, readable, told
+):
+    prepare(tmp_path, seeded={"a": True} if seeded else {})
+    clock = Clock()
+    net = Listed(clock, **({LATE: 0} if listed else {}))
+    net.kev_status = 200 if readable else 503
+    net.feeds["https://a.example.com/feed"] = advisory("old", [LATE], hours=24 * 60)
+    cfg = config(tmp_path, ids=("a",))
+    assert run(cfg, net, clock) == 0
+    marker = {"kev": True} if listed and readable else {}
+    assert stored(tmp_path)["seen"][LATE] == {"at": NOW, "outcome": "backlog", **marker}
+    assert net.posts == []
+    net.listed[LATE], net.kev_status = 0, 200
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert net.told() == told and len(net.posts) == len(told)
+
+
 def test_a_cve_listed_when_it_is_classified_gets_no_second_message(tmp_path):
     prepare(tmp_path, seeded={"a": True})
     clock = Clock()

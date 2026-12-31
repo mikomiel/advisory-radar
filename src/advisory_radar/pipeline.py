@@ -630,7 +630,7 @@ def _run_pass(
         if source.id not in seeded:
             # Bootstrap is per source: a source that failed on the first pass must still be seeded when it
             # recovers, or its history would be delivered as news.
-            candidates = core.seed(state, items, now)
+            candidates = core.seed(state, items, now, kev if kev_known else frozenset())
             seeded[source.id] = True
             LOG.info(
                 "first run on %s: %d older item(s) recorded as backlog, %d recent item(s) queued",
