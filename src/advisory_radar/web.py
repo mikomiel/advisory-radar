@@ -1500,15 +1500,109 @@ def _outcome_tone(outcome: str) -> str:
     return {"delivered": "ok", "dropped": "critical"}.get(outcome, "neutral")
 
 
+#: Measured values are shown for this many CVEs of an advisory that is not itself a CVE; each CVE has its own page.
+_MEASURED_CVES = 5
+
+
+def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
+    """What the providers said about each CVE at the last complete lookup, and when; empty for no CVE.
+
+    A value nobody gave, or that was not looked up, reads "not measured": it must not look like a low one.
+    """
+    unknown = "<span class='muted'>not measured</span>"
+    cache = state.get("cache")
+    cache = cache if isinstance(cache, dict) else {}
+
+    def score(value: object) -> str:
+        number = None if isinstance(value, str) else core._number(value)
+        return unknown if number is None else esc(f"{number:g}")
+
+    def held(entry: object) -> dict:
+        found = entry.get("evidence") if isinstance(entry, dict) else None
+        return found if isinstance(found, dict) else {}
+
+    def vectors(entry: object) -> list:
+        found = held(entry).get("cvss")
+        return found if isinstance(found, list) else []
+
+    blocks = []
+    for cve in cves[:_MEASURED_CVES]:
+        entry = cache.get(cve)
+        entry = entry if isinstance(entry, dict) else {}
+        found = held(entry)
+        ssvc = found.get("ssvc")
+        ssvc = ssvc if isinstance(ssvc, dict) else {}
+        epss = score(entry.get("epss"))
+        if epss != unknown:
+            epss += f", percentile {score(entry.get('percentile'))}, dated {esc(found.get('epss_date') or 'unknown')}"
+        listed, day, read = core.kev_listing(state, cve)
+        if listed:
+            kev_text = f"listed, added {esc(day or 'on an unknown day')}"
+        else:
+            kev_text = unknown if listed is None else f"not listed (catalogue read {esc(_when(read))})"
+        # An OSV advisory that aliases the CVE is one more provider, with a time of its own.
+        advisories = [
+            other for other in cache.values() if isinstance(other, dict) and cve in _stored_strings(other.get("cves"))
+        ]
+        # A CVE without a score of its own is judged on the label of such an advisory (``core.level_of``).
+        used = score(entry.get("cvss"))
+        labels = [value for other in advisories if score(value := other.get("cvss")) != unknown]
+        if used == unknown and labels:
+            used = f"{score(max(labels))} (OSV label, approximate)"
+        cwes = [cwe for source in (entry, *advisories) for cwe in _stored_strings(held(source).get("cwe"))]
+        rows = "".join(
+            f"<tr><td>{esc(row[0])}</td><td>{esc(row[1]) or unknown}</td><td>{score(row[2])}</td>"
+            f"<td class='mono small'>{esc(row[3]) or unknown}</td>"
+            f"<td class='muted nowrap'>{esc(_when(source.get('at')))}</td></tr>"
+            for source in (entry, *advisories)
+            for row in vectors(source)
+            if isinstance(row, list) and len(row) == 4
+        )
+        blocks.append(
+            f"<h3>{esc(cve)}</h3>"
+            + _facts(
+                [
+                    ("Measured (UTC)", esc(_when(entry.get("at"))) or unknown),
+                    ("CVSS score used", used),
+                    ("Exploitation (SSVC)", esc(ssvc.get("Exploitation") or entry.get("ssvc") or "") or unknown),
+                    ("Automatable (SSVC)", esc(ssvc.get("Automatable") or "") or unknown),
+                    ("Technical impact (SSVC)", esc(ssvc.get("Technical Impact") or "") or unknown),
+                    ("EPSS probability", epss),
+                    ("CISA KEV", kev_text),
+                    ("Weakness (CWE)", esc(", ".join(dict.fromkeys(cwes))) or unknown),
+                    ("Affected versions", esc(found.get("affected") or "") or unknown),
+                ]
+            )
+            + (
+                "<div class='scroll'><table class='levels'><tr><th scope='col'>Provider</th><th scope='col'>CVSS</th>"
+                "<th scope='col'>Base score</th><th scope='col'>Vector</th><th scope='col'>Read (UTC)</th></tr>"
+                f"{rows}</table></div>"
+                if rows
+                else "<p class='muted'>No CVSS vector is on record for this CVE.</p>"
+            )
+        )
+    if not blocks:
+        return ""
+    more = f" The first {_MEASURED_CVES} CVEs are shown; each has its own page." if len(cves) > _MEASURED_CVES else ""
+    return (
+        "<h2>Measured values</h2><p class='muted small'>What each provider said at the last complete lookup, kept "
+        "while the CVE is watched. Not measured means that no value is known, never that it is low. Providers can "
+        f"disagree, and every statement is listed.{more}</p>" + "".join(blocks)
+    )
+
+
 def _seen_advisory(
     record: Mapping,
     delivery: Mapping | None = None,
     events: Sequence[tuple[str, Mapping]] = (),
     evidence: tuple[str, str] | None = None,
+    measured: str = "",
+    unsent: Mapping | None = None,
 ) -> str:
     """The detail page for an identifier the state has seen: the snapshot, or only what the seen record holds.
 
     That is all an older record ever held, and all that is left of one whose snapshot moved to an archive file.
+    ``unsent`` is what was kept about an advisory that was judged and not sent (``core.unsent_note``).
     """
     outcome = _field(record.get("outcome"))
     facts: list[tuple[str, str]] = [
@@ -1521,6 +1615,26 @@ def _seen_advisory(
     archived = isinstance(reference, str) and not isinstance(delivery, Mapping)
     record = delivery if isinstance(delivery, Mapping) else record
     back = "<p class='back'><a href='/alerts'>← Back to alerts</a></p>"
+    history = _notification_history(events, exclude=reference if isinstance(reference, str) else None)
+    if unsent is not None and outcome in ("suppressed", "backlog"):
+        facts += [
+            (
+                "Why it was not sent then",
+                esc(_field(unsent.get("reason"))) or "<span class='muted'>not recorded</span>",
+            ),
+            ("Identifiers", _identifier_list(unsent.get("ids"))),
+            *([evidence] if evidence else []),
+            ("Advisory", _external_link(unsent.get("link")) or "<span class='muted'>not recorded</span>"),
+        ]
+        return (
+            f"<p class='lead'><b>{esc(_field(unsent.get('title')))}</b></p>"
+            "<p>When this advisory was first seen, it was judged and no message was delivered for it, so a tag and a "
+            f"message text were not recorded.{' What happened later is listed below.' if events else ''}</p>"
+            + _facts(facts)
+            + measured
+            + history
+            + back
+        )
     if not any(key in record for key in ("tag", "source", "title", "levels", "scores", "delivered_to")):
         explanation = (
             "<p class='muted'>The delivered message's details are no longer in the state: a pass moves the details "
@@ -1536,9 +1650,10 @@ def _seen_advisory(
             "<p>The state holds this identifier, but only its outcome and when it was recorded.</p>"
             + explanation
             + _facts([*facts, *([evidence] if evidence else [])])
+            + measured
             # A suppressed CVE gets no snapshot, so its original record is minimal -- but a later escalation
             # still added an event, and the page must show it rather than hide the only explanation.
-            + _notification_history(events, exclude=reference if isinstance(reference, str) else None)
+            + history
             + back
         )
     accepted = record.get("delivered_to")
@@ -1570,7 +1685,8 @@ def _seen_advisory(
         + _facts(facts)
         + "<h2>CVEs and levels</h2>"
         + _levels_table(record.get("levels"), record.get("scores"))
-        + _notification_history(events, exclude=reference if isinstance(reference, str) else None)
+        + measured
+        + history
         + back
     )
 
@@ -1580,6 +1696,7 @@ def _queued_advisory(
     entry: Mapping,
     events: Sequence[tuple[str, Mapping]] = (),
     evidence: tuple[str, str] | None = None,
+    measured: str = "",
 ) -> str:
     """The detail page for a pending or parked message: everything the queued entry itself holds.
 
@@ -1618,6 +1735,7 @@ def _queued_advisory(
         + _facts(facts)
         + "<h2>CVEs and levels</h2>"
         + _levels_table(entry.get("levels"), entry.get("scores"))
+        + measured
         + _notification_history(events)
         + "<p class='back'><a href='/parked'>← Back to the parked queue</a></p>"
     )
@@ -1967,6 +2085,12 @@ def source_catalogue_table() -> str:
     )
 
 
+def default_interval(kind: object) -> str:
+    """What an empty interval field means, as an example for the field: the type's own pace, or the usual one."""
+    spec = SOURCE_SPECS.get(kind) if isinstance(kind, str) else None
+    return (spec.default_interval if spec else None) or "15m"
+
+
 def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None, *, prefix: str = "") -> str:
     """The inputs that add one source of one type: that type's keys only, each marked required or optional.
 
@@ -1994,7 +2118,8 @@ def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None, *,
             marks.append("environment reference")
         fields.append(field(key, f"new:{key}", marks, reference=key in spec.secret_keys))
     fields.extend(
-        field(key, f"new:{key}", ["optional, every type"], placeholder="15m") for key in SOURCE_UNIVERSAL_KEYS
+        field(key, f"new:{key}", ["optional, every type"], placeholder=default_interval(spec.kind))
+        for key in SOURCE_UNIVERSAL_KEYS
     )
     reference_note = (
         "<p class='muted small'>A reference field takes <code>${NAME}</code> or <code>${NAME_FILE}</code>: the "
@@ -2012,6 +2137,10 @@ def new_source_form(spec: SourceSpec, draft: Mapping[str, str] | None = None, *,
         "downloads, and reports the new rows that name a product on your <a href='/watchlist'>watchlist</a>. "
         "Without products there it is off.</p>"
         if spec.kind == "kev"
+        else "<p class='muted small'>This type needs no address: it asks the NVD for newly published CVEs and reports "
+        "those whose affected data names a product on your <a href='/watchlist'>watchlist</a>. Without products there "
+        "it is off. It is new and can be noisy: try it with the <code>log</code> notifier or its own route first.</p>"
+        if spec.kind == "nvd_recent"
         else "<p class='muted small'>This type has no address to read: items are pushed to "
         f"<code>{esc(prefix)}/webhooks/&lt;id&gt;</code>, so the id is what names it.</p>"
     )
@@ -2319,6 +2448,12 @@ def _evidence_ids(identifier: str, *records: object) -> list[str]:
         if isinstance(record, Mapping):
             ids += _stored_strings(record.get("ids"))
     return list(dict.fromkeys(ids))
+
+
+def _cves_of(identifier: str, *records: object) -> list[str]:
+    """The CVE itself, or the CVEs its records name for an identifier that is not one."""
+    ids = [identifier] if identifier.startswith("CVE-") else _evidence_ids(identifier, *records)
+    return [name for name in ids if name.startswith("CVE-")]
 
 
 def _inventory_body(
@@ -3602,11 +3737,23 @@ def create_app(
                 snapshot = (
                     deliveries.get(reference) if isinstance(deliveries, dict) and isinstance(reference, str) else None
                 )
+                unsent = core.unsent_note(state, identifier)
                 evidence = inventory_view().row(state, _evidence_ids(identifier, record, snapshot))
-                body = _seen_advisory(record, snapshot if isinstance(snapshot, dict) else None, events, evidence)
+                body = _seen_advisory(
+                    record,
+                    snapshot if isinstance(snapshot, dict) else None,
+                    events,
+                    evidence,
+                    _measured_values(state, _cves_of(identifier, snapshot, unsent)),
+                    unsent,
+                )
             else:
                 body = _queued_advisory(
-                    label, record, events, inventory_view().row(state, _evidence_ids(identifier, record))
+                    label,
+                    record,
+                    events,
+                    inventory_view().row(state, _evidence_ids(identifier, record)),
+                    _measured_values(state, _cves_of(identifier, record)),
                 )
             return page(f"Advisory {identifier}", body, active="/alerts", actions=sign_out_form(request))
         if events:
@@ -4324,7 +4471,7 @@ def create_app(
             f"<td><input type='text' name='tag:{esc(identifier)}' value='{esc(tag)}' "
             f"aria-label='Watch tag for {esc(identifier)}'></td>"
             f"<td><input type='text' name='interval:{esc(identifier)}' "
-            f"value='{esc(interval)}' placeholder='15m' "
+            f"value='{esc(interval)}' placeholder='{esc(default_interval(entry.get('type')))}' "
             f"aria-label='Poll interval for {esc(identifier)}'></td>"
             f"{editable}{remove}"
             f"<td><button class='btn' type='submit' formaction='/config/sources/probe' "
@@ -4491,7 +4638,7 @@ def create_app(
                 f"<code>{esc(prefix)}/webhooks/{identifier}</code> with the bearer secret.",
                 "warning",
             )
-        if kind != "kev":  # its one address is CISA's and is not configured
+        if "url" in spec.required:  # the address of a ``kev`` or ``nvd_recent`` source is not configured
             url = expanded.get("url")
             if not isinstance(url, str) or not url:
                 return False, _notice("This source has no url to fetch.", "critical")
@@ -5857,7 +6004,8 @@ def create_app(
             "flag, its watch tag and its poll interval, and can test it. A source added here is stored whole in "
             "the settings overlay, so it needs no edit to a read-only config mount. The watch tag scopes a "
             "changedetection.io poll and is ignored by the other kinds. An interval of 30m thins this source's "
-            "polling; an empty field uses the global poll interval, and alerts are never delayed by it.</p>"
+            "polling; an empty field uses the global poll interval, or two hours for an nvd_recent source, and "
+            "alerts are never delayed by it.</p>"
             "<p class='muted small'>Every type can be added here. A <b>reference</b> key holds the name of an "
             "environment variable, written ${NAME} or ${NAME_FILE}, never the secret itself, and the variable has "
             "to be listed under <code>overlay_references</code> in the YAML file. Choose a type to open its form: "
@@ -6705,6 +6853,8 @@ def create_app(
             f"<th scope='col'>Docs</th></tr>{''.join(catalogue_rows)}</table></div>"
             "<p class='muted small'>The same probe from a shell: "
             "<code>advisory-radar sources test &lt;id&gt;</code>.</p>"
+            # The notice, word for word, that NVD asks users of its API to display (docs/sources.md).
+            "<p class='muted small'>This product uses the NVD API but is not endorsed or certified by the NVD.</p>"
         )
         return page("Sources", body, active="/sources", actions=sign_out_form(request))
 

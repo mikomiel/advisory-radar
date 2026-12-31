@@ -2159,6 +2159,8 @@ def test_changed_source_and_pending_reevaluation_still_save_before_delivery(tmp_
     monkeypatch.setattr(type(cfg), "store", lambda self: counting2)
 
     def fake_reevaluate(st, *args, **kwargs):
+        if kwargs.get("unscored"):
+            return  # the second call of the pass, for the new CVEs without a score
         st["pending"].append(
             {
                 "kind": "escalation",
