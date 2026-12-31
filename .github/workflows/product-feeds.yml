@@ -1,0 +1,41 @@
+# Reads every feed of src/advisory_radar/products.json once a week and reports in one issue.
+#
+# It is never a pull-request check: a publisher can move or close a feed at any time, and that must not block an
+# unrelated change. A broken feed is a line in the issue, not a failed run.
+name: product feeds
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: product-feeds
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.14"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.9.30"
+
+      - name: Check the feeds and update the issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --frozen --no-dev python scripts/check_product_feeds.py --update-issue
