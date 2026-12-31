@@ -37,6 +37,7 @@ from .config import (
 from .delivery import QuietHours
 from .http import Http, log_safe, urllib_http
 from .runtime import Runtime, read_config
+from .settings import remove_unused_secrets
 from .state import LockBusy, SourceError
 from .storage import JsonStore, PostgreSqlStore, SqliteStore, StoreUnavailable, store_for
 
@@ -319,7 +320,10 @@ def _check(config_path: Path, runtime: Runtime, environment: Mapping[str, str], 
         print("note: a route with tag warning gets only the few warnings that `warnings: panel` still sends")
     if cfg.warnings == "daily":
         print(f"daily summary: {cfg.warnings_at // 60:02d}:{cfg.warnings_at % 60:02d} local time")
-    return 0
+    for identifier, reason in cfg.missing_secrets.items():
+        print(f"notifier {identifier}: secret missing: {reason}")
+    # The configuration is valid and the service starts, but a channel that cannot send is not a passed check.
+    return 1 if cfg.missing_secrets else 0
 
 
 def _test_source(cfg: Config, args: argparse.Namespace, http: Http, environment: Mapping[str, str], now: int) -> int:
@@ -618,6 +622,9 @@ def main(
             return 0 if runtime.notifiers and all(200 <= s < 300 for s in statuses) else 1
         if args.command == "run":
             from .web import create_app
+
+            if runtime.overlay_path is not None:
+                remove_unused_secrets(runtime.overlay_path)
 
             def one_pass(lock_blocking: bool = True) -> int:
                 """The web UI's "run now", from the same live snapshot the schedule uses."""

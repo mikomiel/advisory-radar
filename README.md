@@ -97,7 +97,9 @@ settings overlay, watchlist, and any configured environment secrets offline
 `docker compose exec advisory-radar advisory-radar check` (which uses
 `ADVISORY_RADAR_CONFIG`, or pass `--config <path>` outside the container).
 Secrets come from environment
-variables or a `${NAME_FILE}` reference to a file, never from committed files.
+variables or a `${NAME_FILE}` reference to a file, never from committed files. The credentials of a
+notifier you add on `/config` can also be typed there, over HTTPS or on localhost; they are then
+[stored unencrypted on the data volume](docs/deployment.md#stored-notifier-secrets).
 [docs/deployment.md](docs/deployment.md) is the canonical deployment procedure,
 including Podman (the quadlet at `deploy/podman/advisory-radar.container`) and
 Kubernetes.

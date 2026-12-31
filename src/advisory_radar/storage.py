@@ -81,20 +81,21 @@ _RESERVED_NEIGHBOUR_REFUSAL = (
 def _refuse_reserved_neighbour(path: Path, state_path: Path) -> None:
     """Refuse a SQLite document at a file another owner keeps beside ``state_path``.
 
-    That is the KEV cache, the settings overlay, the default watchlist and the imported inventory: each is written by
-    its own owner, so a document there destroys one of them -- an upload or a dropped file replaces ``inventory.json``
-    whole, and a watchlist that is really a SQLite database would be read as an unreadable scope, failing every
-    pass. The comparison is on resolved absolute paths, because ``sqlite:///data/kev.json`` is relative to the
-    working directory while ``sqlite:////data/kev.json`` is absolute and both can name the same file. The neighbour
+    That is the KEV cache, the settings overlay, the stored secrets, the default watchlist and the imported inventory:
+    each is written by its own owner, so a document there destroys one of them -- an upload or a dropped file replaces
+    ``inventory.json`` whole, and a watchlist that is really a SQLite database would be read as an unreadable scope,
+    failing every pass. The comparison is on resolved absolute paths, because ``sqlite:///data/kev.json`` is relative to
+    the working directory while ``sqlite:////data/kev.json`` is absolute and both can name the same file. The neighbour
     names come from the owners that write those files, so a rename cannot leave this check behind; they are imported
-    here because two of them reach ``storage`` through ``config``.
+    here because most of them reach ``storage`` through ``config``.
     """
-    from . import inventory, pipeline, settings, watchlist  # lazy: two of them import storage (through config)
+    from . import inventory, pipeline, secrets_store, settings, watchlist  # lazy: see above
 
     resolved = path.resolve()
     for role, neighbour in (
         ("KEV cache", state_path.with_name(pipeline.KEV_CACHE_NAME)),
         ("settings overlay", settings.settings_path(state_path)),
+        ("stored secrets", state_path.with_name(secrets_store.SECRETS_NAME)),
         ("default watchlist", state_path.with_name(watchlist.WATCHLIST_NAME)),
         ("imported inventory", inventory.inventory_path(state_path)),
     ):
