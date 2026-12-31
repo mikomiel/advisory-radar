@@ -47,6 +47,10 @@ sources:
     # thresholds:
     #   critical_cvss: 7.0
     # interval: 1h            # optional: this source's own poll pace (default: poll_interval)
+  # CVEs that enter the CISA KEV catalogue and name a product on your watchlist. Off, and shown as off on
+  # /sources, until the watchlist has products (docs/sources.md#cisa-kev-catalogue).
+  - id: cisa-kev
+    type: kev
   # - id: freshrss
   #   type: freshrss
   #   url: https://freshrss.example.com
