@@ -1690,6 +1690,24 @@ def test_a_kev_row_held_when_the_adobe_pass_is_switched_off_is_reported(tmp_path
     assert LATE not in follow_up["body"], "and that names only what is new"
 
 
+@pytest.mark.parametrize("first_message", [False, True], ids=["follow-up", "first message"])
+def test_the_sweep_does_not_repeat_what_a_bulletin_reported(tmp_path, first_message):
+    """More additions than one pass sweeps, and the last of them is also in a bulletin."""
+    cfg, net, http, clock = adobe_setup(tmp_path)
+    others = [f"CVE-2099-{3000 + n}" for n in range(core.KEV_SWEEP_PER_PASS)]
+    state = stored(tmp_path)
+    state["seen"] |= {cve: {"at": NOW - 200 * DAY, "outcome": "backlog"} for cve in (LATE, *others)}
+    if first_message:
+        del state["adobe"]["seen"]["APSB99-01"]
+        state["adobe"]["retry"] = {"APSB99-01": NOW - DAY}  # its page stays unread, so it is sent without details
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    net.rows += [*(kev_row(cve, 2) for cve in others), kev_row(LATE, 1)]
+    for _ in range(3):
+        assert run(cfg, http, clock) == 0
+    kinds = [post["kind"] for post in net.posts]
+    assert sorted(kinds) == sorted(["adobe" if first_message else "adobe-kev", *["escalation"] * len(others)])
+
+
 def test_a_cve_of_two_bulletins_is_reported_once(tmp_path):
     cfg, net, http, clock = adobe_setup(tmp_path)
     http.listed["APSB99-02"].append(LATE)

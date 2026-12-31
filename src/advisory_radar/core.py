@@ -2777,12 +2777,21 @@ def _queue_escalation(
     )
 
 
+def adobe_kev_told(state: Mapping) -> set[str]:
+    """Every CVE that a message about an Adobe Commerce bulletin reported as listed in KEV, dropped ones included."""
+    adobe_state = state.get("adobe")
+    seen = adobe_state.get("seen") if isinstance(adobe_state, dict) else None
+    records = seen.values() if isinstance(seen, dict) else ()
+    return {cve for record in records if isinstance(record, dict) for cve in _stored_list(record.get("kev_told"))}
+
+
 def _kev_reported(state: Mapping) -> set[str]:
     """Every CVE that a queued, parked or delivered message already names as listed in KEV."""
     deliveries = state.get("deliveries")
     events = deliveries.values() if isinstance(deliveries, dict) else ()
     messages = (*state["pending"], *state.get("parked", ()), *events)
-    return {cve for message in messages if isinstance(message, dict) for cve in _kev_cves(message) or ()}
+    told = {cve for message in messages if isinstance(message, dict) for cve in _kev_cves(message) or ()}
+    return told | adobe_kev_told(state)  # a bulletin's message names no CVE in ``cves``
 
 
 def sweep_kev(
@@ -3218,7 +3227,6 @@ def adobe_pass(
     # Another bulletin can hold the same CVE, and the ``kev`` source reports one itself when this pass was off or failed
     # for too long.
     reported = _kev_reported(state)
-    reported.update(cve for record in seen.values() for cve in _stored_list(record.get("kev_told")))
     for bulletin in bulletins:
         record = seen.get(bulletin.apsb)
         if record is None:
@@ -3275,6 +3283,8 @@ def adobe_pass(
             _queued(_adobe_new_message(bulletin, detail, exploited, language, kev_listed=kev_listed), now)
         )
         seen[bulletin.apsb] = {"cves": cves, "at": now, "exploited": exploited == "yes"}
+        if kev_listed:
+            seen[bulletin.apsb]["kev_told"] = [cve for cve in cves if cve in kev]
         queued += 1
     if retry:
         stored["retry"] = retry

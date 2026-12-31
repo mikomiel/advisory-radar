@@ -315,10 +315,7 @@ def _adobe_follows(state: dict) -> tuple[frozenset[str], frozenset[str]]:
         if isinstance(record := seen.get(apsb), dict) and record.get("exploited") is False
         for cve in record.get("cves") or ()
     )
-    told = frozenset(
-        cve for record in seen.values() if isinstance(record, dict) for cve in core._stored_list(record.get("kev_told"))
-    )
-    return owed, told
+    return owed, frozenset(core.adobe_kev_told(state))
 
 
 def fetch_once(cfg: Config, source: Source, http: Http, now: int) -> SourceWindow:

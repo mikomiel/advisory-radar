@@ -977,7 +977,7 @@ suppressed). The message quotes the first one when the state still has it.
   drop a parked message that reports a KEV addition, you do not get that message again. This holds for these
   escalations, for the items of a `kev` source and for the KEV follow-up of an Adobe Commerce bulletin. Each parked
   message is its own decision: dropping the follow-up of a bulletin does not drop an escalation that is
-  queued for one of its CVEs. It does settle that addition, so a `kev` source does not report the CVE again.
+  queued for one of its CVEs. It does settle that addition, so nothing reports it again.
   The one exception is a CVE that is still watched: the daily re-evaluation queues its dropped escalation again.
 - If the CVE's first message is still queued or parked, that message goes first and the escalation follows it. A first
   message that stays parked for more than 30 days after the addition gets no escalation, unless a `kev` source found
