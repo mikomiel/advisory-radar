@@ -43,9 +43,11 @@ from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS, NotifierSpec, SourceSpec
 from .config import (
     _ENV_RE,
     DEFAULT_THRESHOLDS,
+    LEVEL_RULES,
     MIN_SECRET_LENGTH,
     NOTIFIER_SECRET_KEYS,
     THRESHOLD_KEYS,
+    WARNINGS,
     Config,
     ConfigError,
     Thresholds,
@@ -184,6 +186,9 @@ form.toolbar input[type='date']{min-width:9rem}
 .toolbar-actions{display:flex;gap:.5rem;margin-left:auto}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1rem;margin:.8rem 0 1.1rem}
 label.poll{max-width:18rem}
+fieldset{min-width:0;margin:.8rem 0;padding:.4rem .8rem .6rem;border:1px solid var(--line)}
+label.choice{display:flex;align-items:flex-start;gap:.5rem;margin:.4rem 0}
+label.choice>input:not([type='checkbox']){width:auto;margin:.15rem 0 0}
 .field-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.5rem .9rem}
 .notifier{padding:1.1rem 0;border-bottom:1px solid var(--line)}
 .notifier-head{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin-bottom:.7rem}
@@ -274,6 +279,48 @@ _RUN_NOTICES = {
 }
 
 
+#: The rule settings ``/config`` offers as choices: (overlay key, legend, ((value, what the reader gets), ...)).
+_RULE_CHOICES = (
+    (
+        "level_rule",
+        "Level rule",
+        (
+            (
+                "takeover",
+                "Critical is a remote takeover risk, known exploitation, or a CVSS and EPSS at or above the numbers "
+                "above; what can only stop a service, or has a low impact, is otherwise recorded and not sent.",
+            ),
+            (
+                "cvss",
+                "Critical is known exploitation, or a CVSS at or above the first number with a remote vector that "
+                "needs no login and no user action, or a high EPSS; only a score below the third number is suppressed.",
+            ),
+        ),
+    ),
+    (
+        "include_login_required",
+        "Attacks that need a login (read by the takeover rule only)",
+        (
+            ("true", f"A takeover that needs a login is critical too, from a score of {core.LOGIN_CVSS}."),
+            ("false", "A takeover that needs a login is not critical for that reason alone."),
+        ),
+    ),
+    (
+        "warnings",
+        "Warnings",
+        (
+            (
+                "panel",
+                "Critical advisories send a message, and most warnings are only recorded in the panel: some flaws are "
+                "only in the panel until their exploitation is confirmed. An Adobe Commerce bulletin, and a warning "
+                "that nothing can measure again, is still sent.",
+            ),
+            ("immediately", "Every warning sends a message; what the level rule suppresses is still not sent."),
+        ),
+    ),
+)
+
+
 def _rule_notice(cfg: Config, state: Mapping) -> str:
     """Says once after an upgrade what changed: the level rule, and that a warning stays in the panel.
 
@@ -308,17 +355,22 @@ def _rule_notice(cfg: Config, state: Mapping) -> str:
             "<strong>The rule that decides the level of an advisory changed.</strong> Critical now means a remote "
             "takeover risk or known exploitation, and an advisory that can only stop a service, or has a low impact, "
             "is recorded and not sent. What you were already told stays as it is. <code>level_rule: cvss</code> in "
-            "config.yml restores the old rule, and <code>level_rule: takeover</code> keeps the new one."
+            "config.yml or on the <a href='/config#thresholds'>configuration page</a> restores the old rule, and "
+            "<code>level_rule: takeover</code> keeps the new one."
         )
     if "warnings" not in cfg.raw and (old_rule or was_sent):
         parts.append(
             "<strong>A warning no longer sends a message.</strong> It is <a href='/inbox?state=panel'>recorded in the "
-            "panel</a> and is sent when it becomes critical. <code>warnings: immediately</code> in config.yml "
-            "restores the messages, and <code>warnings: panel</code> keeps them off."
+            "panel</a> and is sent when it becomes critical. <code>warnings: immediately</code> in config.yml or on "
+            "the <a href='/config#thresholds'>configuration page</a> restores the messages, and "
+            "<code>warnings: panel</code> keeps them off."
         )
     if not parts:
         return ""
-    return _notice(" ".join(parts) + " State a key in config.yml to hide its part of this notice.")
+    return _notice(
+        " ".join(parts) + " State a key in config.yml, or set it on the configuration page, to hide its part of this "
+        "notice."
+    )
 
 
 def _run_notice(code: int | None) -> str:
@@ -5184,7 +5236,7 @@ def create_app(
 
     @app.post("/config/thresholds", dependencies=[Depends(require_csrf)])
     def save_thresholds_form(request: Request):
-        """Store the risk thresholds the form carries; an empty field falls back to the value beneath it.
+        """Store the risk thresholds and rule choices the form carries; an empty one falls back to what is beneath.
 
         The global block and each source's own block are one rule set edited by one form: a source states only
         the numbers that differ, so the fields it leaves empty follow the global block rather than being frozen
@@ -5208,6 +5260,16 @@ def create_app(
             else:
                 overlay.pop("thresholds", None)
             save_source_thresholds(overlay, base, form)
+            for key, _, _ in _RULE_CHOICES:
+                if key not in form:
+                    continue  # a submission without the field leaves the saved choice alone
+                value = first(form, key)
+                if not value:
+                    overlay.pop(key, None)
+                elif key == "include_login_required" and value in ("true", "false"):
+                    overlay[key] = value == "true"
+                else:
+                    overlay[key] = value  # judged by the merged validator, as a YAML value is
             return commit_overlay(request, overlay)
 
     def refuse_sources(request: Request, form: dict[str, list[str]], message: str):
@@ -5977,7 +6039,57 @@ def create_app(
             for entry in sources
             if isinstance(entry, dict) and isinstance(entry.get("id"), str)
         )
+        yaml_document, yaml_error = form_document({})
+
+        def choice_value(key: str, raw: object) -> str:
+            """A configured rule value as the radios spell it; empty when it is none of them.
+
+            Nothing else is returned, so a reference that expands to something unexpected is never rendered.
+            """
+            if isinstance(raw, str):
+                raw = expand_text(raw)
+            if key == "include_login_required":
+                try:
+                    return "true" if _bool_option(raw, key) else "false"
+                except ConfigError:
+                    return ""
+            values = next(choices for name, _, choices in _RULE_CHOICES if name == key)
+            return raw if isinstance(raw, str) and raw in dict(values) else ""
+
+        def rule_fieldset(key: str, legend: str, choices: tuple, live: str, in_force: str) -> str:
+            stored = saved_document["settings"]
+            selected = choice_value(key, stored[key]) if key in stored else ""
+            if key in runtime.overlay["settings"]:
+                origin = "set in this panel"
+            elif key in runtime.document:
+                origin = "from config.yml"
+            else:
+                origin = "the default"
+            default = {"include_login_required": False, "level_rule": LEVEL_RULES[0], "warnings": WARNINGS[0]}[key]
+            beneath = "" if yaml_error else choice_value(key, yaml_document.get(key, default))
+            unstated = "" if key in yaml_document else " (the default)"
+            rows = [("", "Use the YAML value" + (f": {beneath}{unstated}" if beneath else ""), "")]
+            rows += [(value, value, sentence) for value, sentence in choices]
+            radios = "".join(
+                f"<label class='choice'><input type='radio' name='{key}' value='{value}'"
+                f"{' checked' if value == selected else ''}><span><b>{esc(title)}</b>"
+                f"{'. ' + esc(sentence) if sentence else ''}</span></label>"
+                for value, title, sentence in rows
+            )
+            return (
+                f"<fieldset><legend>{esc(legend)}</legend>"
+                f"<p class='muted small'>{live}: <b>{esc(in_force)}</b> ({origin}).</p>{radios}</fieldset>"
+            )
+
         rule = runtime.cfg.thresholds
+        in_force = {
+            "level_rule": ("Level rule in force", rule.level_rule),
+            "include_login_required": ("Login setting in force", "true" if rule.include_login_required else "false"),
+            "warnings": ("Warnings in force", runtime.cfg.warnings),
+        }
+        rule_fieldsets = "".join(
+            rule_fieldset(key, legend, choices, *in_force[key]) for key, legend, choices in _RULE_CHOICES
+        )
         if rule.level_rule == "takeover":
             rule_text = (
                 "A CVE is <b>critical</b> when it is in KEV, when CISA records active exploitation or rates it "
@@ -6119,12 +6231,10 @@ def create_app(
             "<input type='text' name='threshold:suppress_below_cvss' size='5' "
             f"value='{threshold_text('suppress_below_cvss')}'></label>"
             "</div>"
-            f"<p class='muted small'>Level rule in force: <b>{esc(rule.level_rule)}</b> (<code>level_rule</code>). "
-            f"Warnings in force: <b>{esc(runtime.cfg.warnings)}</b> (<code>warnings</code>). Both are set in "
-            "config.yml; this page does not change them.</p>"
+            f"{rule_fieldsets}"
             f"<p class='muted small'>{rule_text} An empty field uses the YAML value. A change applies "
-            "to the next pass, and it re-baselines what is already watched instead of sending the backlog out."
-            "</p>"
+            "to the next pass and sends nothing by itself: what is already watched is re-baselined instead of "
+            "sending the backlog out.</p>"
             "<h3>Per-source overrides</h3>"
             f"{source_threshold_table}"
             "<p class='muted small'>A source may raise or lower the bar for its own items: it states only the "
@@ -6999,6 +7109,13 @@ def create_app(
         ssvc = (request.query_params.get("ssvc") or "").strip()
         if ssvc not in ("", "active"):
             raise HTTPException(status_code=400, detail="ssvc must be empty or active")
+        automatable = (request.query_params.get("automatable") or "").strip()
+        if automatable not in ("", "yes", "no"):
+            raise HTTPException(status_code=400, detail="automatable must be empty, yes or no")
+        impact = (request.query_params.get("impact") or "").strip()
+        if impact not in ("", "partial", "total"):
+            raise HTTPException(status_code=400, detail="impact must be empty, partial or total")
+        lookup_failed = request.query_params.get("lookup_failed") == "1"
         kind = (request.query_params.get("kind") or "").strip()
         if kind not in ("", "escalation"):
             raise HTTPException(status_code=400, detail="kind must be empty or escalation")
@@ -7029,25 +7146,41 @@ def create_app(
         thresholds = cfg.thresholds_for(source)
         takeover = thresholds.level_rule == "takeover"
         if "preview" in request.query_params:
-            facts = core.CveFacts(cvss, ssvc or None, epss, None, True, remote_unauth=remote)
+            facts = core.CveFacts(cvss, ssvc or None, epss, None, not lookup_failed, remote_unauth=remote)
             if takeover:
                 # The typed score and vector are the one provider statement; without a vector it is an unreadable one.
                 stated = cvss is not None or vector
-                facts = replace(facts, evidence={"cvss": [["preview", "", cvss, vector]] if stated else []})
+                points = {"Automatable": automatable, "Technical Impact": impact}
+                evidence = {
+                    "cvss": [["preview", "", cvss, vector]] if stated else [],
+                    "ssvc": {point: value for point, value in points.items() if value},
+                }
+                facts = replace(facts, evidence=evidence)
             # An escalation never comes from an unread catalogue alone (``core.reevaluate``).
             kev_known = kev_choice != "unknown" or (takeover and escalation)
             level, reason = core.level_of(facts, kev_choice == "yes", kev_known, thresholds=thresholds)
+            detail = core.level_detail(facts, kev_known, thresholds=thresholds)
+            # An advisory whose ids name no CVE is judged by its own score, as ``core.judge`` does.
+            no_cve = bool(identifiers) and not any(core.CVE_RE.fullmatch(identifier) for identifier in identifiers)
+            no_cve = no_cve and not escalation
+            if no_cve and cvss is not None and reason not in ("kev", "ssvc"):
+                level, reason, detail = core._ghsa_level(cvss, facts.evidence, not lookup_failed, kev_known, thresholds)
             line = core.metrics_line(cvss, epss, None, ssvc or None, kev_choice == "yes")
+            if lookup_failed and not no_cve:  # as the pass marks a CVE it could not measure completely
+                line = core.messages.text(core.DEFAULT_LANGUAGE, "judge.unscored", line=line, count=1)
             # ``core.reevaluate`` queues an escalation for a CVE that now judges critical, or warning with a measured
             # score at or above the floor or a high impact. For any other facts it records the verdict and sends
             # nothing.
             rises = level == "warning" and core.warning_is_news(facts, thresholds)
             panel = cfg.warnings == "panel"
+            # A failed lookup changes nothing for a watched CVE unless the facts already decide it.
+            rises = rises and not lookup_failed
             escalates = level == "critical" or (rises and not panel)
             # An escalation is about one CVE, the one its watch entry is keyed by, and names no other identifier.
             escalated = sorted({identifier.upper() for identifier in identifiers if core.CVE_RE.fullmatch(identifier)})
             # Without a CVE id and without a score nothing can raise the advisory later, so the panel does not keep it.
-            measurable = bool(escalated) or cvss is not None
+            # Nor does it keep one with a failed lookup, which is not repeated for an advisory without a CVE.
+            measurable = bool(escalated) or (cvss is not None and not (no_cve and lookup_failed))
             kept = panel and level == "warning" and not escalation and measurable
             fate = "recorded in the panel and no message is sent" if kept else "sent as a warning"
             decisions = {
@@ -7063,6 +7196,8 @@ def create_app(
                 "login": "the vector says that anyone with a login can attack it over the network, with a high impact "
                 f"on confidentiality or integrity, and the score is at or above {core.LOGIN_CVSS}.",
             }
+            if reason == "takeover" and automatable == "yes" and impact == "total":
+                decisions["takeover"] = "CISA rates it automatable with total impact (SSVC)."
             if reason in decisions:
                 why = decisions[reason]
             elif level == "critical":
@@ -7081,8 +7216,12 @@ def create_app(
                     outcome = "so it is recorded and watched and no message is sent"
                 else:
                     outcome = f"so it is {fate}"
-                detail = core.level_detail(facts, kev_known, thresholds=thresholds)
                 why = f"no critical rule matches ({detail}), {outcome}."
+            elif escalation and lookup_failed:
+                why = (
+                    "no CVE, score or exploitation signal reaches the critical rules, and a lookup failed, so no "
+                    "escalation is queued."
+                )
             elif escalation and rises and panel:
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, but the score is at or above "
@@ -7104,6 +7243,11 @@ def create_app(
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and the item is below the "
                     "suppression floor, so it is recorded and watched and no message is sent."
+                )
+            elif lookup_failed:
+                why = (
+                    "no CVE, score or exploitation signal reaches the critical rules, and a lookup failed, so the "
+                    f"item cannot be suppressed and is {fate}."
                 )
             elif cvss is None:
                 # Suppression needs a measured score: without one the item is unknown, not low.
@@ -7278,10 +7422,14 @@ def create_app(
             attack = (
                 f"<label>CVSS vector<input type='text' name='vector' size='44' value='{esc(vector)}' "
                 "placeholder='CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H'></label>"
+                f"<label>SSVC Automatable<select name='automatable'>{choice('', 'not given', automatable)}"
+                f"{choice('yes', 'yes', automatable)}{choice('no', 'no', automatable)}</select></label>"
+                f"<label>SSVC Technical Impact<select name='impact'>{choice('', 'not given', impact)}"
+                f"{choice('partial', 'partial', impact)}{choice('total', 'total', impact)}</select></label>"
             )
             assumed = (
-                "<p class='muted small'>The preview judges one vector and assumes that no other provider gave one and "
-                "that CISA gave no Automatable or Technical Impact value. A real CVE is judged by all of them.</p>"
+                "<p class='muted small'>The preview judges one vector and assumes that no other provider gave one. A "
+                "real CVE is judged by all of them.</p>"
             )
             if remote:
                 assumed += _notice(
@@ -7303,6 +7451,8 @@ def create_app(
             f"{choice('yes', 'in KEV', kev_choice)}{choice('unknown', 'catalog unknown', kev_choice)}</select></label>"
             f"<label>SSVC<select name='ssvc'>{choice('', 'none', ssvc)}{choice('active', 'active', ssvc)}"
             f"</select></label>{attack}"
+            "<label class='check'><input type='checkbox' name='lookup_failed' value='1'"
+            f"{' checked' if lookup_failed else ''}> a lookup failed</label>"
             f"</div>{assumed}"
             "<div class='fields'>"
             f"<label>Message kind<select name='kind'>{choice('', 'New advisory', kind)}"
