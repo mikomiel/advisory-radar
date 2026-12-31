@@ -5662,7 +5662,7 @@ def create_app(
                 if missing:
                     return refuse_notifier(request, form, f"{identifier} ({spec.kind}) needs {', '.join(missing)}.")
                 # Judge what the loader will see: the merge carries a YAML credential dropped above back in.
-                merged = {**{key: entry[key] for key in spec.secret_keys if key in entry}, **updated}
+                merged = {**{key: entry[key] for key in owned if key in entry}, **updated}
                 credentials = ("token", "username", "password")
                 # The loader does not build a disabled entry, so one this save leaves as it was is not judged.
                 if spec.kind == "ntfy" and (
