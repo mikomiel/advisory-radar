@@ -382,6 +382,18 @@ def test_no_message_waits_for_the_model(tmp_path):
     assert refused.asked == [] and len(state["pending"]) == 2
 
 
+def test_a_delivery_is_on_record_before_the_model_is_asked(tmp_path):
+    stored = []
+
+    def answer(number):
+        stored.append(json.loads((tmp_path / "state.json").read_text()))
+        return jev(NETWORK)
+
+    run(tmp_path, Net({CVE: None}, answer), extra=SEND)
+    [state] = stored
+    assert state["pending"] == [] and CVE in state["watch"] and len(state["deliveries"]) == 1
+
+
 # --- the pages ---------------------------------------------------------------------------------
 
 
@@ -407,6 +419,20 @@ def test_the_pages_show_the_label_until_a_score_is_known(tmp_path):
             save_state(folder / "state.json", later)
             for path in pages:
                 assert ("Model estimate" in web.get(path).text) is visible
+
+
+@pytest.mark.parametrize("extra", ["", SEND], ids=["panel", "sent"])
+def test_a_score_from_an_incomplete_lookup_ends_the_label(tmp_path, extra):
+    class NoEpss(Net):
+        def __call__(self, method, url, headers, body):
+            return (503, {}, b"") if url.startswith(core.EPSS_URL) else super().__call__(method, url, headers, body)
+
+    _, state = run(tmp_path, Net({CVE: None}, jev(NETWORK)), extra=extra)
+    assert "estimate" in state["watch"][CVE]
+    sent, state = run(tmp_path, NoEpss({CVE: (9.8, RCE)}), now=NOW + 86400, extra=extra)
+    assert "CVSS 9.8" in sent[0][1]
+    # The lookup stores no score, so the label itself has to go.
+    assert state["cache"][CVE]["cvss"] is None and "estimate" not in state["watch"][CVE]
 
 
 @pytest.mark.parametrize(

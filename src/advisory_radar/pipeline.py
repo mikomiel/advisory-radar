@@ -1011,6 +1011,8 @@ def _run_pass(
             **language_kwargs,
         )
     if unmeasured:
+        # What was delivered is on record before the calls, which can take longer than a stop waits.
+        store.save(state)
         _add_estimates(cfg, state, unmeasured, http, upstream.remaining, now)
     newly_parked = len(state["parked"]) - parked_before
     sent = queued - len(state["pending"]) - newly_parked

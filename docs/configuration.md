@@ -136,6 +136,7 @@ Under `takeover` the first row that matches decides:
 | What is known about the CVE | Level |
 |---|---|
 | It is in the CISA KEV catalogue, or CISA records active exploitation (SSVC) | critical |
+| The vendor's item or the CVE.org description [states that it is exploited](#what-a-text-states) | critical |
 | A vector of any provider has `AV:N`, `PR:N`, `UI:N` and a high impact on confidentiality or integrity, with a score of 8.0 or more | critical |
 | CISA rates it Automatable `yes` and Technical Impact `total` (SSVC) | critical |
 | With `include_login_required`: the same vector but `PR:L`, with a score of 9.0 or more | critical |
@@ -171,7 +172,8 @@ when their exploitation is confirmed.
 `suppress_below_cvss` is suppressed.
 
 A change of the rule, an upgrade included, sends nothing by itself. Each watched CVE is judged once under the new rule
-without a message. The exceptions are news: KEV, active exploitation, a first score that makes the CVE critical, and
+without a message, and what its CVE record already [states](#what-a-text-states) is only noted.
+The exceptions are news: KEV, active exploitation, a first score that makes the CVE critical, and
 facts that changed in the same look when both rules report the change. A change that the new rule does not send, such as
 a higher score for denial of service only, is only recorded. After that, new evidence under the same rule, such as a
 first score or a new vector, raises a CVE once. After an upgrade the dashboard shows a notice while a CVE that the old
@@ -183,7 +185,43 @@ not start while the settings overlay holds one of them, or `warnings`: it logs `
 Before you change the release, choose *Use the YAML value* for all three on `/config` and save. If the older release is
 already installed, delete those keys from the `settings` object in `settings.json`. It reads the rule recorded with a
 watched CVE as its default thresholds. With default thresholds it can therefore send a warning for a watched CVE that
-this rule suppressed and its own rule would have sent.
+this rule suppressed and its own rule would have sent. It ignores
+what a text [states](#what-a-text-states): a queued message is delivered as it was written.
+
+### What a text states
+
+Some flaws are exploited before CISA lists them. The `takeover` rule therefore reads the title and the first 800
+characters of an item, and the start of the description in the CVE.org record. A false critical costs trust, so it
+knows only a short list of complete English sentences (`src/advisory_radar/stated.py`), for example:
+
+- `This vulnerability is being actively exploited in the wild.`
+- `Example is aware that an exploit for CVE-2099-0001 exists in the wild.`
+- `..., as exploited in the wild in May 2099.` at the end of a sentence in a CVE.org description, when no later sentence
+  mentions exploitation. An item is not read for these
+
+Such a statement makes the CVE critical whatever its score, and never lowers a level. `level_rule: cvss` does not use
+it. The advisory page shows the words that counted, whose text it is and the CVE, so that you can check it.
+
+**Whose CVE.** A sentence that names CVE ids is about those CVEs. One without an id counts only when the text names
+exactly one CVE, and no GitHub advisory that is not known to be the same flaw.
+
+**One message.** A watched CVE whose record gains a statement is sent once. A later addition to KEV
+[still sends its own message](#after-the-window-late-kev-additions).
+
+**What is missed on purpose.** KEV or SSVC can still raise such a CVE later:
+
+- A statement in other words, or with one word more, such as `We are aware of reports that ...`.
+- `Exploited in the wild.` alone, because it can be a heading with the answer `No`.
+- `This flaw is actively exploited.` after words that may not end a sentence. Only a lower-case word, a closing bracket, a
+  year or a CVE id before the full stop, or a new line, ends one. `Fixed in 1.2. This flaw ...` does not. The
+  paragraphs of an RSS or Atom item are read as one line, so a statement after a heading, a list or a full date is
+  missed there.
+- The closing words after a `not`, or before a sentence that speaks about exploitation again.
+- An item with several CVEs that does not say which one.
+- An item that names only CVEs on record, also when they are only in the panel. Their CVE.org record is still read.
+- The text of a `kev` or `nvd` source and of a changedetection.io page change, which can carry lines that were removed.
+  A page change is recognised in the `changedetection` source and in the native webhook payload. Text that you send
+  as a generic webhook, or read as an RSS feed, counts as the vendor's.
 
 ## Warnings
 
@@ -592,7 +630,8 @@ Affected: before 1.31.2. Fixed version: see the link
    A routing `tag` is still `critical` or `warning`.
 2. The CVE that decided the level, how many more the advisory names, its CVSS when one was measured, and its
    exploitation status. A CVE that only a GitHub advisory rates gets a score that stands for the rating, marked
-   `(approximate)`. `not in CISA KEV` is a fact about the KEV catalogue. It does not say that there are
+   `(approximate)`. `reported exploited (vendor)` or `(CVE record)` is what [a text states](#what-a-text-states) and
+   CISA has not confirmed. `not in CISA KEV` is a fact about the KEV catalogue. It does not say that there are
    no attacks: the vendor may know of some before CISA does, and the link says more. When the catalogue could not be
    read, or the advisory has no CVE id, the status is `unknown`. A high EPSS is
    a forecast and is never written as exploitation.
@@ -1355,8 +1394,10 @@ State from an earlier release has no such details: they read `not measured` unti
 The text kept per CVE is bounded: 16 vectors, 16 CWE ids and 300 characters per text.
 
 In the state document, and so in `/api/state`, these are additive keys: `evidence` in an entry of `cache`,
-`estimate` in an entry of `watch` that a [decision model](#decision-model) labelled, `rule_changed` in one that
-another level rule judged before, `vectors` in an entry of `unsent`,
+`stated` in that `evidence`, in an entry of `watch`, in a queued message and in an entry of `deliveries`
+([what a text states](#what-a-text-states)), `estimate` in an entry of `watch` that a
+[decision model](#decision-model) labelled, `rule_changed` in one that another level rule judged before,
+`vectors` in an entry of `unsent`,
 `first_at` in an entry of `seen` that rose from suppressed to the panel (the time of the first sight), `panel_since`
 (the first pass under `warnings: panel` or `daily`), `daily_summary` (under `warnings: daily`; `day` is the last local day
 that is done, and `since` the time of the pass that did it), and `kev_listed` (`at`, when the catalogue was read, and
