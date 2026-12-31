@@ -767,6 +767,14 @@ def test_a_cve_below_the_warning_level_is_not_recorded_as_a_warning_of_its_advis
     assert "Previously recorded" in body and SENT_NOTHING not in body
 
 
+def test_a_withdrawn_ghsa_stays_a_warning_beside_its_suppressed_cve():
+    state, other = core.new_state(), "CVE-2099-0002"  # The lookup of the other one fails.
+    withdrawn = {"aliases": [CVE], "withdrawn": "2099-05-15T00:00:00Z", "database_specific": {"severity": "LOW"}}
+    classify(state, network(cna=[(7.5, DOS)], ghsa=withdrawn), f"{CVE} {other} {GHSA}")
+    assert (outcome(state), outcome(state, GHSA), outcome(state, other)) == ("suppressed", "panel", "panel")
+    assert core.unsent_note(state, GHSA)["reason"].startswith("not fully measured")
+
+
 def test_a_rise_in_the_panel_keeps_the_score_of_the_ghsa():
     state = core.new_state()
     classify(state, labelled("LOW"), f"{CVE} {GHSA}")
