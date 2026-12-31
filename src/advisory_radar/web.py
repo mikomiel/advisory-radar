@@ -313,7 +313,7 @@ _RULE_CHOICES = (
                 "panel",
                 "Critical advisories send a message, and most warnings are only recorded in the panel: some flaws are "
                 "only in the panel until their exploitation is confirmed. An Adobe Commerce bulletin, and a warning "
-                "that nothing can measure again, is still sent.",
+                "that nothing can measure again, is still sent. A CVE that nobody ever scores sends no message.",
             ),
             ("immediately", "Every warning sends a message; what the level rule suppresses is still not sent."),
         ),
@@ -7172,6 +7172,12 @@ def create_app(
             no_cve = no_cve and not escalation
             if no_cve and cvss is not None and reason not in ("kev", "ssvc"):
                 level, reason, detail = core._ghsa_level(cvss, facts.evidence, not lookup_failed, kev_known, thresholds)
+            # A pass asks for a limited number of GHSAs. An advisory that names more is never measured completely, so it
+            # is not suppressed, and the panel does not keep it.
+            named = {identifier.upper() for identifier in identifiers if core.GHSA_RE.fullmatch(identifier)}
+            too_many = not escalation and len(named) > core.MAX_ITEM_GHSA_LOOKUPS
+            if too_many and level == "suppressed":
+                level, detail = "warning", f"it names more than {core.MAX_ITEM_GHSA_LOOKUPS} GHSA ids"
             line = core.metrics_line(cvss, epss, None, ssvc or None, kev_choice == "yes")
             if lookup_failed and not no_cve:  # as the pass marks a CVE it could not measure completely
                 line = core.messages.text(core.DEFAULT_LANGUAGE, "judge.unscored", line=line, count=1)
@@ -7188,9 +7194,7 @@ def create_app(
             # Without a CVE id and without a score nothing can raise the advisory later, so the panel does not keep it.
             # Nor does it keep one with a failed lookup, which is not repeated for an advisory without a CVE.
             measurable = bool(escalated) or (cvss is not None and not (no_cve and lookup_failed))
-            # A pass asks for a limited number of GHSAs, so an advisory that names more is never measured completely.
-            named = {identifier.upper() for identifier in identifiers if core.GHSA_RE.fullmatch(identifier)}
-            measurable = measurable and len(named) <= core.MAX_ITEM_GHSA_LOOKUPS
+            measurable = measurable and not too_many
             kept = panel and level == "warning" and not escalation and measurable
             fate = "recorded in the panel and no message is sent" if kept else "sent as a warning"
             # With several GHSAs a real pass cannot keep the warning when one of them did not answer
@@ -7266,6 +7270,11 @@ def create_app(
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and a lookup failed, so the "
                     f"item cannot be suppressed and is {fate}."
+                )
+            elif too_many:
+                why = (
+                    "no CVE, score or exploitation signal reaches the critical rules, and the item names more than "
+                    f"{core.MAX_ITEM_GHSA_LOOKUPS} GHSA ids, so a pass cannot measure all of them and it is {fate}."
                 )
             elif cvss is None:
                 # Suppression needs a measured score: without one the item is unknown, not low.

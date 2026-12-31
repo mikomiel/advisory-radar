@@ -427,28 +427,32 @@ def test_the_preview_states_both_outcomes_when_one_of_several_ghsa_lookups_may_f
         assert "recorded in the panel" in result
 
 
+@pytest.mark.parametrize("rule", ["takeover", "cvss"])
+@pytest.mark.parametrize(("row", "label"), [((7.8, LOCAL), "HIGH"), ((3.0, MINOR), "LOW")], ids=["high", "low"])
 @pytest.mark.parametrize(("count", "sent"), [(5, []), (6, ["warning"])])
-def test_the_preview_knows_that_a_pass_asks_for_a_limited_number_of_ghsas(tmp_path, count, sent):
+def test_the_preview_knows_that_a_pass_asks_for_a_limited_number_of_ghsas(tmp_path, count, sent, row, label, rule):
     names = [CVE, *(f"GHSA-aaaa-bbbb-ccc{digit}" for digit in "23456789"[:count])]
-    base = network(cna=[(7.8, LOCAL)], nvd=[])
+    base = network(cna=[row], nvd=[])
 
     def http(method, url, headers, body):
         if "GHSA-" in url:
-            record = {"id": url.rsplit("/", 1)[1], "database_specific": {"severity": "HIGH"}}
+            record = {"id": url.rsplit("/", 1)[1], "database_specific": {"severity": label}}
             return 200, {}, json.dumps(record).encode()
         return base(method, url, headers, body)
 
     state = core.new_state()
     intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
     item = core.Item("g1", "Note", "https://vendor.example.com/a", " ".join(names), NOW, tuple(names))
+    numbers = TAKEOVER if rule == "takeover" else DEFAULT_THRESHOLDS
     core.classify_new(
-        state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=TAKEOVER, panel=True
+        state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=numbers, panel=True
     )
     assert [entry["tag"] for entry in state["pending"]] == sent
-    query = {"preview": "1", "ids": " ".join(names), "cvss": "7.8", "vector": LOCAL}
-    result = client(tmp_path).get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
+    query = {"preview": "1", "ids": " ".join(names), "cvss": str(row[0]), "vector": row[1]}
+    browser = client(tmp_path, f"level_rule: {rule}\n")
+    result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
     assert ("sent as a warning" in result) is bool(sent)
-    assert ("recorded in the panel" in result) is not bool(sent)
+    assert ("No message is sent, so nothing is routed." in result) is not bool(sent)
 
 
 def test_the_preview_queues_no_escalation_after_a_failed_lookup(tmp_path):
