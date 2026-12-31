@@ -74,6 +74,23 @@ def test_an_alternate_link_still_wins_over_content_src():
     assert feeds.parse_rss(body).items[0].link == "https://vendor.example.com/a"
 
 
+@pytest.mark.parametrize(
+    "source",
+    (
+        "https://feeds.example.com/atom?token=SYNTHETIC",
+        "https://php.net/releases/9_6_1.php?token=SYNTHETIC",
+        "https://php.net/feed/SYNTHETIC",
+        "https://php.net.example.com/releases/9_6_1.php",
+    ),
+)
+def test_a_content_address_that_is_not_a_php_release_page_is_no_link(source):
+    body = (
+        "<feed xmlns='http://www.w3.org/2005/Atom'><entry><title>t</title><id>i</id>"
+        f"<content src='{source}'/></entry></feed>"
+    )
+    assert feeds.parse_rss(body.encode()).items[0].link == ""
+
+
 def test_a_nodejs_post_is_enriched_whatever_its_title_says():
     link = "https://nodejs.org/en/blog/vulnerability/openssl-assessment-2099"
     item = core.Item("g", "OpenSSL update assessment", link, "", NOW - 3600, ())

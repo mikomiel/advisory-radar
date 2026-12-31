@@ -559,7 +559,7 @@ def _rss_2_export(root: ET.Element) -> FeedExport:
     return FeedExport(tuple(items), False)
 
 
-_PHP_PAGE_RE = re.compile(r"https?://((?:www\.)?php\.net/[\w./-]+)\Z", re.ASCII)
+_PHP_PAGE_RE = re.compile(r"https?://((?:www\.)?php\.net/releases/\d{1,3}_\d{1,3}_\d{1,3}\.php)\Z", re.ASCII)
 
 
 def _atom_export(root: ET.Element) -> FeedExport:
@@ -580,7 +580,7 @@ def _atom_export(root: ET.Element) -> FeedExport:
                 break
         if not link:
             # Out-of-line content (RFC 4287 §4.1.3): php.net's release entries name their page only here. It is no link
-            # for a reader and can hold a feed credential, so no other host's is taken, and none with a query.
+            # for a reader and can hold a feed credential, so no other host's is taken, and no other page's.
             content = node.find(f"{_ATOM}content")
             page = _PHP_PAGE_RE.match(content.get("src", "")) if content is not None else None
             if page:
