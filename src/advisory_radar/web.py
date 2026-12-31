@@ -5403,6 +5403,8 @@ def create_app(
         routes = []
         drawn = []  # every row in its place, so that a refused form keeps each row beside its stored rule
         secrets = secret_values(runtime.cfg)
+        # Also the values from before a reload: a rotated credential that the YAML still spells out is one.
+        known_secrets = runtime._redactor.raw
         saved = overlay.get("routes")
         unshowable = ""
         for index in range(1, rows + 1):
@@ -5417,9 +5419,9 @@ def create_app(
                 value = first(form, f"{prefix}:{key}").strip()
                 written = str(stored.get(key, ""))
                 shown = pipeline.redact(written, secrets)
-                if saved is not None and shown != written and value in (shown.strip(), written):
+                if saved is not None and value and value in (shown.strip(), written):
                     match[key] = stored[key]
-                elif value != written and "[redacted]" in value or pipeline.redact(value, secrets) != value:
+                elif value != written and "[redacted]" in value or pipeline.redact(value, known_secrets) != value:
                     unshowable = unshowable or (
                         f"routes[{index}]: match.{key} holds a configured secret, or [redacted] in place of one; "
                         "use another value, or change the routes in the YAML"

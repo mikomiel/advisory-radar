@@ -1513,6 +1513,30 @@ def test_a_typed_secret_never_enters_the_settings_file(tmp_path, key, typed, sec
     assert secret not in response.text and not page.overlay_file.exists()
 
 
+@pytest.mark.parametrize("saved", [False, True], ids=["the YAML has it", "the settings file has it"])
+def test_a_rotated_secret_is_not_copied_out_of_the_yaml(tmp_path, saved):
+    hook = tmp_path / "hook-key"
+    hook.write_text("OLD-KEY-VALUE\n")
+    body = _routed("source", "OLD-KEY-VALUE").replace("${HOOK_KEY}", "${HOOK_KEY_FILE}")
+    page = Page(tmp_path, body=body, extra_env={"HOOK_KEY_FILE": str(hook)})
+    if saved:
+        routes = [{"match": {"source": "OLD-KEY-VALUE"}, "notifiers": ["ops"]}]
+        save_settings(page.overlay_file, {"routes": routes, "default": []}, now=NOW)
+        assert page.post("/reload").status_code == 303
+    form = page.state()
+    hook.write_text("NEW-KEY-VALUE\n")
+    assert page.post("/reload").status_code == 303
+    assert "OLD-KEY-VALUE" not in page.runtime.cfg.secret_values
+    fields = {"route:1:source": "OLD-KEY-VALUE", "route:1:notifiers": "ops"}
+    response = page.client.post("/config/routes", data={**form, **fields}, follow_redirects=False)
+    if saved:
+        assert response.status_code == 303, "the settings file already has it, and the row is untouched"
+    else:
+        assert response.status_code == 400
+        assert "routes[1]: match.source holds a configured secret" in response.text
+        assert not page.overlay_file.exists()
+
+
 def test_a_refused_routes_form_keeps_each_row_beside_its_stored_rule(tmp_path):
     page = Page(tmp_path)
     stored = [("HOOK-KEY-VALUE", "ops"), ("SMTP-PASSWORD-VALUE", "mail")]
