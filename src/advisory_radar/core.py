@@ -3296,6 +3296,7 @@ def classify_new(
         osv_fallbacks: dict[str, float] = {}
         independent_ghsas: list[tuple[float, dict | None]] = []
         ghsa_ids: list[str] = []
+        #: GHSA -> the CVEs it is about; none for a record that gave no complete answer, as a withdrawn one.
         aliases: dict[str, Sequence[str]] = {}
         aliased_scored = False
         if len(ghsas) > MAX_ITEM_GHSA_LOOKUPS:
@@ -3305,7 +3306,7 @@ def classify_new(
             osv_complete = osv_complete and osv.complete
             cves += [cve for cve in osv.cves if cve not in cves]
             if osv.cves:
-                aliases[ghsa] = osv.cves
+                aliases[ghsa] = osv.cves if osv.complete else ()
             claimed_advisory = not osv.cves and ghsa in claimed
             if osv.cvss is not None and not claimed_advisory:
                 # An advisory already delivered is not evidence about the new finding this item carries.
@@ -3390,7 +3391,7 @@ def classify_new(
                         thresholds=thresholds,
                         language=language,
                     )
-                    low_ids |= {ghsa for ghsa, named in aliases.items() if low_ids.issuperset(named)}
+                    low_ids |= {ghsa for ghsa, named in aliases.items() if named and low_ids.issuperset(named)}
                 warned = [facts[cve] for cve, level in verdict.levels if level == "warning"]
                 vectors = _vector_texts(warned, [held for _, held in independent_ghsas])
             _suppressed(
