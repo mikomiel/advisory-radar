@@ -474,14 +474,11 @@ def _run_pass(
     for source in _fetch_order(sources, state):
         interval = cfg.source_intervals.get(source.id)
         health = state.get("source_health")
+        record = health.get(source.id) if isinstance(health, dict) else None
         # The catalogue of a ``kev`` source was read above whatever its interval says, so a failure is known now and
-        # must not wait to be recorded.
-        unreadable = source.kind == "kev" and not kev_known
-        if (
-            interval
-            and not unreadable
-            and not _fetch_due(health.get(source.id) if isinstance(health, dict) else None, now, interval)
-        ):
+        # must not wait to be recorded. The same holds for a watchlist without products, which turns it off.
+        overdue = source.kind == "kev" and not (kev_known and policy.products)
+        if interval and not overdue and not _fetch_due(record, now, interval):
             # Polling is throttled; re-evaluation, escalation and delivery still run for this source below, and
             # a source with carried candidates still joins the fairness rotation.
             LOG.debug("source %s: not due until %ds after its last fetch", source.id, interval)

@@ -1383,6 +1383,24 @@ def test_a_kev_source_without_products_is_off_and_says_so(tmp_path, capsys):
     assert "off" not in stored(tmp_path)["source_health"]["cisa"]
 
 
+def test_a_kev_source_turns_off_and_on_before_its_interval_ends(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    cfg = replace(cfg, source_intervals={"cisa": 30 * DAY})
+    products(tmp_path)
+    net.rows.append(kev_row(LATE, 0))
+    assert run(cfg, net, clock) == 0
+    assert stored(tmp_path)["source_health"]["cisa"]["off"] is True
+    products(tmp_path, "Widget")
+    for _ in range(2):
+        assert run(cfg, net, clock) == 0
+        assert net.posts == [], "the first read with products is a first read"
+        assert "off" not in stored(tmp_path)["source_health"]["cisa"]
+    net.rows.append(kev_row("CVE-2099-1002", 0))
+    clock.advance(30 * DAY)
+    assert run(cfg, net, clock) == 0
+    assert net.kinds() == [("new", "critical", ["CVE-2099-1002"])]
+
+
 @pytest.mark.parametrize("interval", [0, 30 * DAY], ids=["read", "not due"])
 def test_a_waiting_row_of_a_kev_source_that_is_turned_off_is_not_reported(tmp_path, interval):
     cfg, net, clock = kev_setup(tmp_path, "Widget")
