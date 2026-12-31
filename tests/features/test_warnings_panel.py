@@ -851,6 +851,19 @@ def test_the_pages_show_what_the_panel_keeps(tmp_path):
     assert CVE in week and "CVE-2099-0009" not in week, "the count is the number of rows behind its link"
 
 
+@pytest.mark.parametrize("place", ["pending", "parked"])
+def test_a_message_that_waits_for_its_second_channel_is_no_warning_without_a_message(tmp_path, place):
+    state = in_panel()
+    again(state, network(cna=[(9.8, RCE)]), NOW + DAY)
+    entry = state["pending"].pop()
+    state.setdefault(place, []).append(entry)
+    for sent_to, listed in (([], True), (["chat"], False)):
+        entry["sent_to"] = sent_to
+        browser = client(tmp_path, state=state)
+        assert (CVE in browser.get("/inbox", params={"state": "panel"}).text) is listed
+        assert ("0 <a class='small' href='/inbox?state=panel" in browser.get("/").text) is not listed
+
+
 @pytest.mark.parametrize("fate", ["delivered", "dropped"])
 def test_the_pages_say_when_a_panel_cve_was_sent_after_all(tmp_path, fate):
     state = in_panel()

@@ -1089,10 +1089,12 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
     }
     # When a channel last accepted a message about one CVE: a warning that rose from the panel was sent after all.
     told: dict[str, int] = {}
-    for event in deliveries.values():
+    waiting = [entry for key in ("pending", "parked") for entry in (state.get(key) or ()) if isinstance(entry, dict)]
+    for event in (*waiting, *deliveries.values()):
         if isinstance(event, dict) and event.get("kind") in _WHOLE_KINDS and core.channel_accepted(event):
             for identifier in _stored_strings(event.get("cves")):
-                told[identifier] = max(told.get(identifier, 0), _number(event.get("at"), 0))
+                when = _number(event.get("at"), 0) or core._queue_time(event)
+                told[identifier] = max(told.get(identifier, 0), when)
     snapshot_related: dict[str, tuple[tuple[str, ...], int]] = {}
     for identifier, record in seen.items():
         if not isinstance(identifier, str) or not isinstance(record, dict):
