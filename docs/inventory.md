@@ -32,7 +32,8 @@ Two ways in, both through the same code:
   `inventory.mode: merge`, all non-hidden `*.json` files in `inventory.dir` are merged into one
   inventory instead, failing closed if any file is invalid, unreadable, a symlink, non-regular, or
   pushes the directory or raw totals past their limits. A merge is
-  [as old as its oldest file](#the-age-of-a-merge).
+  [as old as its oldest file](#the-age-of-a-merge); the first one after a change from `latest` is
+  stale until each file has changed once.
 
 advisory-radar never runs a scanner, never opens a repository or a container image, and needs no
 Docker socket. Run the scanner where the code or the image is (in CI, or from cron on the build
@@ -137,24 +138,28 @@ if the host is gone.
   made changes each time.
 - A time is taken when a pass first reads the content, whatever the file's modification time says.
   A pass that finds a symlink or an unreadable file in the directory, or sees the directory change
-  while it reads, records no time for new content; the next pass that reads it does.
+  while it reads, records no time for new content; the next pass that reads it does. After a symlink
+  or an unreadable file, new content counts from the pass that was first refused for it.
 - A removed file no longer counts. After a merge only the files present are remembered, so one that is
   removed and put back after a pass has merged without it counts as new. A file that a refused pass
   caught half-written keeps its time.
-- The times are in the state document (`inventory_drop.files`). An older release or `latest` mode drops
-  them when it imports a file. Without them, on the first pass after an upgrade, after a return to
-  `merge` or after the state is lost, a file counts from the
-  last import from the directory. After an upgrade with unchanged files that is the time of the last
-  merge, so a file that had stopped changing before it is noticed `inventory.max_age_days` after that
-  merge at the latest. If files changed between the upgrade and that pass, they cannot be told apart
-  and all get the older time until each changes again. If a pass is refused before a merge succeeds,
-  `inventory_drop.unrecorded_at` keeps that older time for all content without a recorded time.
-- When the last import from the directory cannot be dated either, the age is unknown and the merge is
-  stale. `/inventory` then shows the oldest data as unchanged since 1970-01-01. This happens when an
-  upload has replaced the inventory, or `inventory.json` cannot be read, and the state is lost or an
-  older release last refused a file. A lost state looks the same as a first use of the directory in
-  `merge` mode after an upload, so that first merge is stale too. It ends by itself when the content
-  of every file has changed once: let each job write a new SBOM or scan. An installation with no
+- The times are in the state document (`inventory_drop.files`). An older release drops them when it
+  looks at a file. On the first pass after an upgrade from a release that merged without them, every
+  file counts from the last merge, so a file that had stopped changing before it is noticed
+  `inventory.max_age_days` after that merge at the latest. If files changed between the upgrade and
+  that pass, they cannot be told apart and all get the older time until each changes again. If a pass
+  is refused before a merge succeeds, `inventory_drop.unrecorded_at` keeps that older time for all
+  content without a recorded time.
+- **A change from `latest` to `merge` makes the first merge stale until the content of each file has
+  changed once.** `latest` mode reads one file, so its import says nothing about the age of the
+  others. Times that are already known stay. An import dates the file it read only when nothing
+  says that its content may be older. After an import by an older release the rule is the same.
+- Content of unknown age is always stale; `/inventory` shows the oldest data as unchanged since
+  1970-01-01. Besides the mode change, this happens when the state is lost, or an older release last
+  refused a file, and the stored `inventory.json` is an upload, a single-file import or unreadable.
+  (After a merge it still gives the time.) A lost state looks the same as a first use of the
+  directory after an upload, so that first merge is stale too. It ends by itself when the content of
+  every file has changed once: let each job write a new SBOM or scan. An installation with no
   inventory and no earlier look at the directory counts from the first read; if both the state and
   `inventory.json` are lost, it cannot be told from a new one and counts the same way.
 - An older release reads the newer `inventory.json` but ignores these times and counts from the

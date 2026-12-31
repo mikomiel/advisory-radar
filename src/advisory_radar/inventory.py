@@ -643,45 +643,64 @@ def _merge_digest(file_digests: list[tuple[str, str]]) -> str:
     return digest.hexdigest()
 
 
-def _record_refusal(state: dict, seen: str, shown: str, now: int, error: str, history: dict) -> None:
-    LOG.warning("inventory file %s was refused (%s); the previous inventory stays", shown, error)
-    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "refused", "error": error}
-    state["inventory_drop"] |= history
+def _record(state: dict, seen: str, shown: str, now: int, history: dict, error: str = "") -> None:
+    """Replace the outcome of the last look; ``history`` is what :func:`_file_history` reads back."""
+    if error:
+        LOG.warning("inventory file %s was refused (%s); the previous inventory stays", shown, error)
+    else:
+        LOG.info("inventory: imported %s from the drop directory", shown)
+    outcome = "refused" if error else "imported"
+    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": outcome, "error": error} | history
 
 
-def _time_before_history(previous: object, path: Path) -> int | None:
-    """The time to give a drop file's content when no per-file times are recorded (the first merge after an
-    upgrade, a lost state): the last import from the drop directory, so that unrecorded data does not look new.
+def _stored_history(previous: object, path: Path) -> tuple[dict[str, int], int | None]:
+    """The ``files`` and ``unrecorded_at`` that the stored inventory can prove when the state records neither.
 
-    ``0``, which is always stale, when that import cannot be dated: an earlier outcome or a stored inventory shows that
-    this is not a new installation. ``None`` only when there is neither, so that nothing can be older than this pass.
+    ``0``, which is always stale, stands for an unknown age: an earlier outcome or a stored inventory shows that this
+    is not a new installation. ``None`` only when there is neither, so that nothing can be older than this pass.
     """
-    if isinstance(previous, dict) and previous.get("outcome") == "imported" and type(previous.get("at")) is int:
-        return previous["at"]
     try:
         stored = load(path)
     except InventoryError:
-        return 0
-    if stored is not None and stored.origin == "drop":
-        return stored.data_at
-    return None if stored is None and previous is None else 0
+        return {}, 0
+    if stored is None:
+        return {}, None if previous is None else 0
+    if stored.origin != "drop":
+        return {}, 0
+    # Only a merge read every file. An older release wrote no ``oldest_file``, but it named a merge of several files.
+    if stored.oldest_file or (stored.name.startswith("merged (") and stored.name.endswith(" files)")):
+        return {}, stored.data_at
+    return {stored.sha256: stored.data_at}, 0
 
 
 def _file_history(previous: object, path: Path) -> dict:
-    """What is known of when drop files got their content, as the fields every refusal must carry on.
+    """When drop files got their content, as the fields that every outcome but a successful merge must carry on.
 
-    ``files`` has the per-file times of the last look in merge mode. An older release and ``latest`` mode replace the
-    whole ``state["inventory_drop"]`` when they import, so times that miss their import are gone and not out of date.
-    ``unrecorded_at`` is there while the times are incomplete: content that ``files`` does not list may be as old as
-    that. It stays until a merge succeeds, because a refused pass cannot tell what a half-written file held before.
+    ``files`` has the known times by content digest. ``unrecorded_at`` is there while they are incomplete: content that
+    ``files`` does not list may be as old as that. It stays until a merge succeeds, because a refused pass cannot tell
+    what a half-written file held before. An older release records neither; its merge dates every file, and an import
+    in ``latest`` mode, of any release, dates only the one file it read.
     """
     record = previous if isinstance(previous, dict) else {}
     files, unrecorded_at = record.get("files"), record.get("unrecorded_at")
-    if not isinstance(files, dict) or not all(type(value) is int and value >= 0 for value in files.values()):
+    usable = isinstance(files, dict) and all(type(value) is int and value >= 0 for value in files.values())
+    seen, at = record.get("seen"), record.get("at")
+    imported = record.get("outcome") == "imported" and isinstance(seen, str) and type(at) is int
+    if imported and not seen.startswith("merge:"):
+        files, unrecorded_at = {seen: at} | (files if usable else {}), 0
+    elif not usable:
         files = {}
         if type(unrecorded_at) is not int:
-            unrecorded_at = _time_before_history(previous, path)
+            files, unrecorded_at = ({}, at) if imported else _stored_history(previous, path)
     return {"files": files} | ({"unrecorded_at": unrecorded_at} if type(unrecorded_at) is int else {})
+
+
+def _unread_history(previous: object, path: Path, now: int) -> dict:
+    """The history for a merge refused before it read the files: what they get from ``now`` on passes unseen."""
+    history = _file_history(previous, path)
+    if history["files"]:
+        history.setdefault("unrecorded_at", now)
+    return history
 
 
 def _add_content(history: dict, digests: list[str], now: int) -> None:
@@ -712,7 +731,7 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
     except InventoryError as exc:
         seen = "merge-overflow"
         if seen != last:
-            _record_refusal(state, seen, "drop directory", now, str(exc), _file_history(previous, path))
+            _record(state, seen, "drop directory", now, _unread_history(previous, path, now), str(exc))
         return
     if not entries:
         return
@@ -730,7 +749,7 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
         if error:
             seen = _entries_fingerprint(entries, error)
             if seen != last:
-                _record_refusal(state, seen, display_name(name), now, error, _file_history(previous, path))
+                _record(state, seen, display_name(name), now, _unread_history(previous, path, now), error)
             return
     file_digests: list[tuple[str, str]] = []
     for name, _ in entries:
@@ -740,7 +759,7 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
             error = str(exc) if isinstance(exc, InventoryError) else "the file could not be read"
             seen = _entries_fingerprint(entries, error)
             if seen != last:
-                _record_refusal(state, seen, display_name(name), now, error, _file_history(previous, path))
+                _record(state, seen, display_name(name), now, _unread_history(previous, path, now), error)
             return
         file_digests.append((name, hashlib.sha256(data).hexdigest()))
     history = _file_history(previous, path)
@@ -823,7 +842,7 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
         }
     except InventoryError as exc:
         # With the times: a bad file must not delay the time of a good one.
-        _record_refusal(state, seen, shown, now, str(exc), history)
+        _record(state, seen, shown, now, history, str(exc))
         return
     initial = _entries_snapshot(entries)
     try:
@@ -841,9 +860,7 @@ def _pick_up_merged(directory: Path, state: dict, path: Path, now: int) -> None:
         # The content was read in full, so a full disk must not make it look newer later.
         state["inventory_drop"] = (previous if isinstance(previous, dict) else {}) | history
         return
-    LOG.info("inventory: imported %s from the drop directory", shown)
-    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "imported", "error": ""}
-    state["inventory_drop"]["files"] = {digest: times[digest] for _, digest in file_digests}
+    _record(state, seen, shown, now, {"files": {digest: times[digest] for _, digest in file_digests}})
 
 
 def pick_up(directory: Path, state: dict, path: Path, now: int, *, mode: str = "latest") -> None:
@@ -888,16 +905,25 @@ def pick_up(directory: Path, state: dict, path: Path, now: int, *, mode: str = "
         error = str(exc) if isinstance(exc, InventoryError) else "the file could not be read"
     if seen == last:
         return
+    history = _file_history(previous, path)
+    if document is not None:
+        _add_content(history, [seen], now)
+    history.setdefault("unrecorded_at", 0)  # this mode reads one file, so the age of any other content is unknown
     if document is None:
-        _record_refusal(state, seen, shown, now, error, _file_history(previous, path))
+        _record(state, seen, shown, now, history, error)
         return
     try:
         save(path, document)
     except OSError:
         LOG.warning("inventory file %s could not be stored; the next pass tries again", shown)
+        if isinstance(previous, dict):
+            previous |= history
         return
-    LOG.info("inventory: imported %s from the drop directory", shown)
-    state["inventory_drop"] = {"seen": seen, "name": shown, "at": now, "outcome": "imported", "error": ""}
+    # Times of an unknown age say no more than ``unrecorded_at``; without them the state does not grow by an import.
+    history["files"] = {digest: at for digest, at in history["files"].items() if at or digest == seen}
+    if history["files"] == {seen: now}:
+        del history["files"]  # ``seen`` and ``at`` already say it
+    _record(state, seen, shown, now, history)
 
 
 def refresh(

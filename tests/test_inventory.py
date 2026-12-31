@@ -1514,6 +1514,101 @@ def test_content_whose_time_was_dropped_by_the_bound_does_not_look_new(tmp_path,
     assert merge(200).data_at <= NOW + 4 * DAY
 
 
+def _latest_pass(directory, path, state, day: int) -> None:
+    os.utime(directory / "host-b.json", (NOW + day * DAY, NOW + day * DAY))
+    os.utime(directory / "host-a.json", (NOW, NOW))
+    inventory.pick_up(directory, state, path, NOW + day * DAY)
+
+
+@pytest.mark.parametrize("history", ["kept", "older-release", "older-release-then-refused", "state-lost"])
+def test_an_import_in_latest_mode_dates_only_its_own_content(tmp_path, history):
+    directory, path, state, merge = _timed_merge(tmp_path)
+    merge(0)
+    drop(directory, "host-b.json", _rebuilt("2.0.0"))
+    _latest_pass(directory, path, state, 35)
+    assert state["inventory_drop"]["outcome"] == "imported"
+    if history != "kept":
+        fields = ("seen", "name", "at", "outcome", "error")
+        state["inventory_drop"] = {field: state["inventory_drop"][field] for field in fields}
+    if history == "older-release-then-refused":
+        state["inventory_drop"] |= {"seen": "0" * 64, "at": NOW + 35 * DAY, "outcome": "refused", "error": "x"}
+    elif history == "state-lost":
+        state.clear()
+    stored = merge(36)
+    assert stored.oldest_file == "host-a.json" and _verdict(stored, 36) == ("unknown", "stale")
+    drop(directory, "host-a.json", cyclonedx(sbom_component(PACKAGE, "2.3.1"), sbom_component("new", "1.0.0")))
+    stored = merge(37)
+    assert (stored.data_at, stored.oldest_file) == (NOW + 35 * DAY, "host-b.json"), "the import dates its own file"
+    assert _verdict(stored, 37) == ("not_affected", "fixed")
+
+
+def test_a_file_latest_mode_did_not_read_is_of_unknown_age(tmp_path):
+    """Whether latest mode imported or only refused: it reads one file, so a change of another passed unseen."""
+    directory, path, state, merge = _timed_merge(tmp_path)
+    merge(0)
+    drop(directory, "host-a.json", cyclonedx(sbom_component(PACKAGE, "2.3.1"), sbom_component("new", "1.0.0")))
+    drop(directory, "host-b.json", b"{")
+    _latest_pass(directory, path, state, 1)
+    assert state["inventory_drop"]["outcome"] == "refused"
+    drop(directory, "host-b.json", _rebuilt("2.0.0"))
+    assert _verdict(merge(100), 100) == ("unknown", "stale")
+
+
+@pytest.mark.parametrize("before", ["old-merge", "upload", "read-by-merge"])
+def test_an_import_in_latest_mode_does_not_make_older_content_new(tmp_path, before):
+    directory, path, state, merge = _timed_merge(tmp_path)
+    (directory / "host-b.json").unlink()
+    merge(0)
+    if before == "old-merge":
+        _as_written_before_file_times(path, state)
+    elif before == "upload":
+        state.clear()
+        upload = cyclonedx(sbom_component("up-lib", "1.0.0"))
+        inventory.save(path, inventory.parse(upload, name="up.json", now=NOW + DAY, origin="upload"))
+    inventory.pick_up(directory, state, path, NOW + 35 * DAY)
+    assert state["inventory_drop"]["at"] == NOW + 35 * DAY
+    assert _verdict(merge(36), 36) == ("unknown", "stale")
+
+
+def test_latest_mode_keeps_the_time_of_content_it_could_not_store(tmp_path, monkeypatch):
+    directory, path, state, merge = _timed_merge(tmp_path)
+    (directory / "host-a.json").unlink()
+    merge(0)
+    drop(directory, "host-b.json", _rebuilt("2.0.0"))
+
+    def full_disk(target, document):
+        raise OSError("no space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(inventory, "save", full_disk)
+        inventory.pick_up(directory, state, path, NOW + 10 * DAY)
+    inventory.pick_up(directory, state, path, NOW + 60 * DAY)
+    assert merge(61).data_at == NOW + 10 * DAY
+
+
+def test_content_that_changed_while_the_directory_was_refused_unread_does_not_look_new(tmp_path):
+    directory, _, state, merge = _timed_merge(tmp_path)
+    merge(0)
+    (directory / "link.json").symlink_to(tmp_path / "elsewhere")
+    merge(1)
+    assert state["inventory_drop"]["outcome"] == "refused"
+    for name in ("host-a.json", "host-b.json"):
+        drop(directory, name, cyclonedx(sbom_component(PACKAGE, "2.3.1"), sbom_component(name[:6], "2.0.0")))
+    merge(50)
+    (directory / "link.json").unlink()
+    assert merge(100).data_at == NOW + DAY
+
+
+def test_latest_mode_does_not_collect_file_times(tmp_path):
+    directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
+    directory.mkdir()
+    for day in range(20):
+        drop(directory, "host-b.json", _rebuilt(f"{day}.0.0"))
+        inventory.pick_up(directory, state, path, NOW + day * DAY)
+        assert state["inventory_drop"]["at"] == NOW + day * DAY
+    assert len(state["inventory_drop"].get("files", {})) <= 2
+
+
 def test_latest_mode_counts_from_the_import_and_records_no_file_times(tmp_path):
     directory, path, state = tmp_path / "drop", tmp_path / inventory.INVENTORY_NAME, {}
     directory.mkdir()
