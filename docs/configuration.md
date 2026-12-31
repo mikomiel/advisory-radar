@@ -191,6 +191,7 @@ an installation that existed before the key:
 
 ```yaml
 warnings: panel        # or immediately: every warning sends a message, as in earlier releases
+                       # or daily: as panel, and one message a day lists the new warnings
 ```
 
 The key is global. Write it in `config.yml`, or choose it on `/config`, which saves it to the
@@ -220,8 +221,8 @@ recorded as suppressed, with its own reason.
   CVE while this warning still waits in the queue, the critical message takes its place.
 
 **The trade-off.** About half of the CVEs that the KEV catalogue gained in 2026 do not match the level rule from their
-score alone. Under `panel` you see those only in the panel until their exploitation is confirmed. Read the panel
-regularly, or use `immediately`, if you need them earlier.
+score alone. Under `panel` and `daily` you see those only in the panel, or in the summary, until their exploitation is
+confirmed. Read the panel regularly, or use `daily` or `immediately`, if you need them earlier.
 
 A change of the setting sends nothing by itself, in either direction. The warnings already in the panel stay there, and
 a warning that was already queued, held or parked is delivered as before. A change applies to the next pass. After an
@@ -234,6 +235,61 @@ shows the word `panel` as the outcome, and it does not send the warnings in the 
 that becomes critical by its own rule is sent, with the text "recorded as LOW and not sent" (after the window:
 "recorded"). A CVE that never gets a score is no longer reported at the end of its watch. What it can send for a
 suppressed CVE is described under [Level rule](#level-rule).
+
+### The daily summary
+
+`warnings: daily` does what `panel` does, and also sends one message a day about the warnings that went to the panel:
+
+```yaml
+warnings: daily
+warnings_at: "08:00"                      # local time, HH:MM in quotes; this is the default
+panel_url: https://radar.example.com      # optional: the address of this web UI, for the link in the summary
+```
+
+`warnings_at` can also be set on `/config`, next to the choice. `panel_url` is YAML-only. It is an http or https address
+of at most 200 characters, without a user name, a query or a fragment. A private address is allowed: it is shown in this
+message only and never fetched. Without it the last line names `/inbox?state=panel` and has no link.
+
+**When.** The first pass at or after `warnings_at` on a local day builds the summary. A pass that comes late still
+builds it once for that day, and a change to or from summer time neither skips nor repeats one. A warning recorded after
+that pass waits for the next day. If there is nothing to list, no message is sent. The time is read in the process's
+local timezone, like `quiet_hours`, so set `TZ` on the container. After you choose `daily`, only the warnings recorded
+since then are listed, never the ones that were already in the panel. That is also true when you turn it off and on.
+
+**What it says.** The title has the number of advisories, for example `WARNING: 40 advisories in the panel`. Then there
+is one line for each advisory, the newest first: the CVE with the highest score, how many more CVEs it names, a short
+title and the reason. An advisory that names only a GHSA id has a line of its own, also when that GHSA is an alias of a
+CVE on another line. The reason is `no longer watched` when the watch ended before the summary and the state no longer
+holds the measurement, for example after a long downtime: the panel has what was recorded. At most 20 are listed, and
+the last lines say how many more there are and where the panel is. The limit of the whole message, the title included,
+is that of a digest: 1896 characters, so that Discord, the strictest channel, shows all of it. If it does not fit, the
+titles get shorter first, and then fewer advisories are listed. An advisory that is only counted is not listed on the
+next day.
+
+**What it leaves out.** A CVE leaves the summary when a message about it was queued or sent, when CISA KEV lists it, and
+when its last measurement suppresses it, also while the KEV catalogue cannot be read. An advisory leaves with the last of
+its CVEs. A CVE that fell to suppressed before it was listed is listed if it rises again while it is watched, or if you
+change a setting that suppressed it. A CVE that is critical only because you changed a setting stays in the
+list, because [such a change](#level-rule) sends no message about it. What leaves the list after the summary was built,
+for example while quiet hours hold it, is still named in it.
+
+**How it is delivered.** The summary is one queued message with the tag `warning`. Quiet hours hold it, a failed attempt
+is retried, and it is parked like every other message that is not critical. It is never part of a `digest`. If it fails,
+the summary of the next day is a message of its own. It is no delivery of the CVEs that it names: they stay in the panel,
+and one that becomes critical is still sent, with the text that it was recorded in the panel and not sent. `/alerts`
+shows the last summaries under *Recent notifications* without identifiers, and the dashboard says when one is queued or
+parked. `/inbox` has one row for each advisory, so a summary has none. A webhook receives it with `"kind": "summary"`, an
+empty `ids` list and an empty `link`.
+
+**Routing.** Only a [rule](#routing) on `tag: warning` alone matches it. It has no source, product, id, score, KEV
+membership or inventory status, so a rule on one of these never does. If no rule matches, it goes to the `default`
+notifiers, and without a `default` to every enabled notifier. `advisory-radar check` prints the time and the notifiers.
+
+**Going back to an earlier release.** An earlier release refuses the value `daily` and the keys `warnings_at` and
+`panel_url`, also one that knows `warnings: panel`. Remove them from `config.yml` first, and on `/config` choose *Use the
+YAML value*, clear the time and save. It delivers a summary that is still queued or parked as an ordinary warning; with
+`digest: true` that is one line of the digest, with only its title. It ignores `daily_summary` and the `summary` marks
+in the state. If you upgrade again with `daily`, the next summary also lists what went to the panel in between.
 
 ## Risk thresholds
 
@@ -341,7 +397,8 @@ message told; it shows where an escalation would go if one is sent.
 By default every message goes to every enabled notifier. A `routes` list in `config.yml`
 narrows that per message: rules are checked in the order written and the **first match
 wins**, so the most specific rule goes first. Under `warnings: panel`, the default, a rule for `tag: warning` gets only
-the few warnings that are [still sent](#warnings); `advisory-radar check` says so. A rule matches on one or more of:
+the few warnings that are [still sent](#warnings); `advisory-radar check` says so. Under `warnings: daily` it also gets
+[the daily summary](#the-daily-summary). A rule matches on one or more of:
 
 | Match key | Matches when |
 |---|---|
@@ -721,7 +778,7 @@ Every accepted or dropped message is also kept as a delivery event with its own 
 outcome and accepted destinations. A later escalation adds an event beside the first-seen
 record instead of rewriting it; an Adobe bulletin never becomes a first-seen record, so its
 event is the only history that names it. `/advisories/<id>` lists those events under
-**Notifications**, and `/alerts` shows the latest 20 escalation and Adobe events under
+**Notifications**, and `/alerts` shows the latest 20 escalation, Adobe and daily summary events under
 **Recent notifications**, independent of the filters — the general history still discovers a
 notification after its queue entry has left.
 
@@ -755,11 +812,11 @@ is the data volume, so `/data/inventory` is a directory of that volume. Without 
 
 ## Settings without a restart
 
-The `/config` page changes thirteen things without editing the YAML or restarting the
+The `/config` page changes fourteen things without editing the YAML or restarting the
 container: `notifiers`, each source's `enabled` flag, watch `tag`, threshold block and poll
 `interval`, the sources the overlay itself adds, `poll_interval`, `hidden_source_hosts`, the routing
 `routes`/`default` block, the risk thresholds, the [level rule](#level-rule) with `include_login_required`,
-[`warnings`](#warnings), the delivery `digest` switch and its `quiet_hours`
+[`warnings`](#warnings) with `warnings_at`, the delivery `digest` switch and its `quiet_hours`
 window. The notifier form manages the whole list — that is how a channel is added, edited or
 disabled — and while the overlay holds a notifier list, that list
 replaces the YAML's membership and ordinary fields; a notifier's `headers` and YAML-owned
@@ -839,7 +896,7 @@ name, and the overlay can name no others:
 overlay_references: [DISCORD_WEBHOOK_URL, FEED_TOKEN]   # YAML-only; absent or empty means none
 ```
 
-- The key is YAML-only. It is not one of the thirteen overlay keys, so no form can widen it, and a
+- The key is YAML-only. It is not one of the fourteen overlay keys, so no form can widen it, and a
   value that is not a list of upper-case variable names is a configuration error. `X` and
   `X_FILE` are one family: listing either allows both spellings.
 - Every string of the overlay is checked, not only the credential keys, because a reference in a
@@ -1181,7 +1238,8 @@ The text kept per CVE is bounded: 16 vectors, 16 CWE ids and 300 characters per 
 In the state document, and so in `/api/state`, these are additive keys: `evidence` in an entry of `cache`,
 `rule_changed` in an entry of `watch` that another level rule judged before, `vectors` in an entry of `unsent`,
 `first_at` in an entry of `seen` that rose from suppressed to the panel (the time of the first sight), `panel_since`
-(the first pass under `warnings: panel`), and
+(the first pass under `warnings: panel` or `daily`), `daily_summary` (under `warnings: daily`; `day` is the last local day
+that is done), `summary` in an entry of `seen` that a daily summary has dealt with or must not list, and
 `kev_listed` (`at`, when the catalogue was read, and `listed`, each identifier on record with the day it was added).
 
 ### After the window: late KEV additions

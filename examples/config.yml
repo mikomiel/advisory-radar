@@ -36,8 +36,12 @@ state_path: /data/state.json
 # include_login_required: false
 
 # What a warning does: "panel" records it in the web UI and sends a message only when it becomes critical,
-# "immediately" sends every warning. See docs/configuration.md "Warnings".
+# "immediately" sends every warning, and "daily" is "panel" with one message a day that lists the new warnings.
+# `warnings_at` (local time, in quotes) says when, and `panel_url` is the address of this web UI for its link.
+# See docs/configuration.md "Warnings".
 # warnings: panel
+# warnings_at: "08:00"
+# panel_url: https://radar.example.com
 
 # The severity thresholds. These are the defaults; /config edits them without a restart,
 # and GET /thresholds previews what one advisory would be judged as and where it would go.

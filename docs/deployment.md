@@ -783,9 +783,9 @@ quadlet). It is created with mode `0600`, owned by the container user, and repla
 atomically (a temporary file in the same directory, `fsync`, `os.replace`, then a best-effort
 `fsync` of the directory), so a half-written file cannot brick a start. It is not part of the state document, whichever
 store holds that. `/config` stays read-only: the overlay holds
-only thirteen keys — `notifiers`, per-source `enabled`/`tag`/`thresholds`/`interval`, the sources it
+only fourteen keys — `notifiers`, per-source `enabled`/`tag`/`thresholds`/`interval`, the sources it
 adds itself (`sources_added`), `poll_interval`, `hidden_source_hosts`, the routing
-`routes`/`default` block, the risk `thresholds`, `level_rule`, `include_login_required`, `warnings`, the
+`routes`/`default` block, the risk `thresholds`, `level_rule`, `include_login_required`, `warnings`, `warnings_at`, the
 delivery `digest` switch and the `quiet_hours` window — and the YAML owns everything else. A source the overlay adds is stored whole, may not
 share an id with one the YAML defines, must have a literal id, and may not point into a private
 network unless the YAML sets `allow_private_sources: true`. That last check is a guard rail

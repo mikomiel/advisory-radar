@@ -47,6 +47,7 @@ _EN = {
     "impact.unknown": "impact not known yet",
     "impact.unscored": "not scored yet, details may change",
     "impact.still_unscored": "still without a confirmed score",
+    "impact.unwatched": "no longer watched",
     "impact.incomplete": "not fully measured",
     "impact.remote": "remote attack, no login needed",
     "impact.score": "score below {bar}",
@@ -113,6 +114,12 @@ _EN = {
     "digest.title.other": "digest of {count} advisories",
     "digest.untitled": "(untitled advisory)",
     "digest.omitted": "(+{count} more not listed)",
+    # The daily summary of the panel (``warnings: daily``). Three forms because Polish has three (``plural``).
+    "summary.title.one": "{count} advisory in the panel",
+    "summary.title.few": "{count} advisories in the panel",
+    "summary.title.many": "{count} advisories in the panel",
+    "summary.open": "Open the panel: {link}",
+    "summary.where": "The full list is in the panel, at /inbox?state=panel",
     # An Adobe Commerce bulletin.
     "adobe.decision": "To decide: must customers be told?",
     "adobe.exploited": "exploited: {answer}",
@@ -147,6 +154,7 @@ _PL = {
     "impact.unknown": "skutki jeszcze nieznane",
     "impact.unscored": "jeszcze bez oceny, szczegóły mogą się zmienić",
     "impact.still_unscored": "nadal bez potwierdzonej oceny",
+    "impact.unwatched": "już nieobserwowane",
     "impact.incomplete": "niepełne dane",
     "impact.remote": "atak zdalny bez logowania",
     "impact.score": "ocena poniżej {bar}",
@@ -202,6 +210,11 @@ _PL = {
     "digest.title.other": "zestawienie {count} biuletynów",
     "digest.untitled": "(biuletyn bez tytułu)",
     "digest.omitted": "(+{count} więcej poza listą)",
+    "summary.title.one": "{count} biuletyn w panelu",
+    "summary.title.few": "{count} biuletyny w panelu",
+    "summary.title.many": "{count} biuletynów w panelu",
+    "summary.open": "Otwórz panel: {link}",
+    "summary.where": "Pełna lista jest w panelu, pod adresem /inbox?state=panel",
     "adobe.decision": "Do decyzji: czy powiadomić klientów?",
     "adobe.exploited": "ataki: {answer}",
     "adobe.cvss": "maks. CVSS: {score}",
@@ -230,6 +243,13 @@ def text(language: str, key: str, **fields: object) -> str:
     something the catalogue does not hold.
     """
     return CATALOGUE[language][key].format(**fields)
+
+
+def plural(count: int) -> str:
+    """The form a counted noun takes, by the Polish rule: ``one``, ``few`` (2-4, 22-24, not 12-14) or ``many``."""
+    if count == 1:
+        return "one"
+    return "few" if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14) else "many"
 
 
 def level_title(language: str, tag: str, subject: str, *, escalated: bool = False) -> str:

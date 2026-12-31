@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from . import __version__, core, notifiers, pipeline, updates, watchlist
+from . import __version__, core, notifiers, pipeline, routing, updates, watchlist
 from .catalogue import SOURCE_SPECS
 from .config import (
     MIN_SECRET_LENGTH,
@@ -263,6 +263,17 @@ def _format_quiet_hours(window: QuietHours | None) -> str:
     return f"{start_hour:02d}:{start_minute:02d}-{end_hour:02d}:{end_minute:02d}"
 
 
+def _summary_note(cfg: Config) -> str:
+    """When the daily summary is built and where it goes, for ``check``: it matches by its tag, or not at all."""
+    enabled = [str(entry["id"]) for entry in cfg.notifiers]
+    chosen, rule = routing.select({"tag": "warning"}, cfg.routes, cfg.default_notifiers, enabled)
+    note = (
+        f"note: the daily summary is built at {cfg.warnings_at // 60:02d}:{cfg.warnings_at % 60:02d} local time and "
+        f"goes to: {', '.join(chosen) or 'no enabled notifier'} ({rule})"
+    )
+    return note if cfg.panel_url else f"{note}; without panel_url it has no link"
+
+
 def _local_timezone_label(now: float) -> str:
     """The process's local timezone name and UTC offset at ``now``, so operators can verify ``TZ`` for quiet hours."""
     moment = datetime.datetime.fromtimestamp(now).astimezone()
@@ -316,6 +327,8 @@ def _check(config_path: Path, runtime: Runtime, environment: Mapping[str, str], 
     print(f"warnings: {cfg.warnings}")
     if cfg.warnings == "panel" and any(route["match"].get("tag") == "warning" for route in cfg.routes):
         print("note: a route with tag warning gets only the few warnings that `warnings: panel` still sends")
+    if cfg.warnings == "daily":
+        print(_summary_note(cfg))
     return 0
 
 

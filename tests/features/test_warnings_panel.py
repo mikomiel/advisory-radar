@@ -79,7 +79,7 @@ def in_panel(row=(7.8, LOCAL)):
 def test_the_panel_is_the_default_and_an_unknown_value_is_refused(tmp_path):
     assert load(tmp_path).warnings == "panel"
     assert load(tmp_path, "warnings: immediately\n").warnings == "immediately"
-    for value in ("daily", "[panel]", "", "PANEL"):
+    for value in ("weekly", "[panel]", "", "PANEL"):
         with pytest.raises(ConfigError, match="warnings must be one of panel, immediately"):
             load(tmp_path, f"warnings: {value}\n")
     chosen = load_config(tmp_path / "config.yml", {}, settings={"warnings": "immediately"})
