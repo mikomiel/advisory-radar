@@ -275,7 +275,7 @@ def test_every_page_is_read_at_the_nvd_pace_and_leaves_the_enrichment_its_calls(
     lookup = core.Intel.cves
 
     def spy(self, *args, **kwargs):
-        left.append(self._nvd_left)
+        left.append(self.nvd_left)
         return lookup(self, *args, **kwargs)
 
     monkeypatch.setattr(core.Intel, "cves", spy)
