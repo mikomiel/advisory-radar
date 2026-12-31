@@ -1389,6 +1389,19 @@ def test_a_slow_provider_of_the_extra_lookups_does_not_hold_the_queued_messages(
     assert len(net.posts) == 1 and clock.now - NOW <= 75, "a tenth of the ten minutes, not all of them"
 
 
+def test_a_slow_epss_takes_the_share_of_the_extra_lookups_once_not_in_every_pass(tmp_path):
+    cves = [f"CVE-2099-{1000 + n}" for n in range(3)]
+    prepare(tmp_path, watch={cve: aged(1, last_eval=NOW - 3 * 3600) for cve in cves}, seeded={"a": True})
+    clock = Clock()
+    net = bare_net(clock)
+    net.cost[core.EPSS_URL] = 200
+    cfg = config(tmp_path, ids=("a",))
+    for _ in range(3):
+        assert run(cfg, net, clock) == 0
+        clock.advance(900)
+    assert sum(url.startswith(core.EPSS_URL) for url in net.calls) == 1 and looked_up(net) == []
+
+
 def test_a_failed_lookup_keeps_the_older_evidence_and_its_time(tmp_path):
     cve = "CVE-2099-0001"
     prepare(tmp_path, watch={cve: aged(1, cvss=7.5)})

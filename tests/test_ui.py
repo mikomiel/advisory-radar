@@ -491,6 +491,32 @@ def test_a_suppressed_and_a_backlog_advisory_show_title_link_and_reason(tmp_path
     assert state["unsent"] == [] and len(state["seen"]) == 2
 
 
+@pytest.mark.parametrize("outcome", ["suppressed", "backlog"])
+def test_an_advisory_that_was_not_sent_at_first_does_not_deny_a_later_notification(tmp_path, outcome):
+    cve, alias = "CVE-2099-0001", "GHSA-aaaa-bbbb-cccc"
+    state = core.new_state()
+    core._unsent(state, [cve, alias], core.Item("g", "Widget", "", "", NOW, (cve,)), outcome, "below CVSS 4", NOW - 60)
+    client, token, runtime = make_client(tmp_path, state=state)
+    sign_in(client, token)
+    before = advisory_text(client, cve)
+    assert "first seen, it was judged and no message was delivered" in before and "listed below" not in before
+    state["deliveries"] = {"e": {"at": NOW, "outcome": "delivered", "kind": "escalation", "ids": [cve], "cves": [cve]}}
+    runtime.cfg.store().save(state)
+    after = advisory_text(client, cve)
+    assert "What happened later is listed below." in after and "escalation" in after
+    assert "When this advisory was first seen" in advisory_text(client, alias), "true for each id of the advisory"
+
+
+def test_a_score_that_only_an_osv_label_gives_is_shown_as_approximate(tmp_path):
+    cve = "CVE-2099-0001"
+    state = core.new_state()
+    state["seen"] = {cve: seen(NOW)}
+    state["cache"] = {cve: {"at": NOW, "cvss": None}, "GHSA-aaaa-bbbb-cccc": {"at": NOW, "cves": [cve], "cvss": 3.9}}
+    client, token, _ = make_client(tmp_path, state=state)
+    sign_in(client, token)
+    assert "<dt>CVSS score used</dt><dd>3.9 (OSV label, approximate)</dd>" in advisory_text(client, cve)
+
+
 def test_the_advisory_page_shows_what_each_provider_measured(tmp_path):
     cve, vector = "CVE-2099-0001", "CVSS:3.1/AV:N"
     state = core.new_state()

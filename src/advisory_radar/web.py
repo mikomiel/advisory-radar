@@ -1544,6 +1544,11 @@ def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
         advisories = [
             other for other in cache.values() if isinstance(other, dict) and cve in _stored_strings(other.get("cves"))
         ]
+        # A CVE without a score of its own is judged on the label of such an advisory (``core.level_of``).
+        used = score(entry.get("cvss"))
+        labels = [value for other in advisories if score(value := other.get("cvss")) != unknown]
+        if used == unknown and labels:
+            used = f"{score(max(labels))} (OSV label, approximate)"
         cwes = [cwe for source in (entry, *advisories) for cwe in _stored_strings(held(source).get("cwe"))]
         rows = "".join(
             f"<tr><td>{esc(row[0])}</td><td>{esc(row[1]) or unknown}</td><td>{score(row[2])}</td>"
@@ -1558,7 +1563,7 @@ def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
             + _facts(
                 [
                     ("Measured (UTC)", esc(_when(entry.get("at"))) or unknown),
-                    ("CVSS score used", score(entry.get("cvss"))),
+                    ("CVSS score used", used),
                     ("Exploitation (SSVC)", esc(ssvc.get("Exploitation") or entry.get("ssvc") or "") or unknown),
                     ("Automatable (SSVC)", esc(ssvc.get("Automatable") or "") or unknown),
                     ("Technical impact (SSVC)", esc(ssvc.get("Technical Impact") or "") or unknown),
@@ -1613,15 +1618,22 @@ def _seen_advisory(
     history = _notification_history(events, exclude=reference if isinstance(reference, str) else None)
     if unsent is not None and outcome in ("suppressed", "backlog"):
         facts += [
-            ("Why it was not sent", esc(_field(unsent.get("reason"))) or "<span class='muted'>not recorded</span>"),
+            (
+                "Why it was not sent then",
+                esc(_field(unsent.get("reason"))) or "<span class='muted'>not recorded</span>",
+            ),
             ("Identifiers", _identifier_list(unsent.get("ids"))),
             *([evidence] if evidence else []),
             ("Advisory", _external_link(unsent.get("link")) or "<span class='muted'>not recorded</span>"),
         ]
         return (
             f"<p class='lead'><b>{esc(_field(unsent.get('title')))}</b></p>"
-            "<p>This advisory was judged and no message was delivered for it, so a tag and a message text were not "
-            "recorded.</p>" + _facts(facts) + measured + history + back
+            "<p>When this advisory was first seen, it was judged and no message was delivered for it, so a tag and a "
+            f"message text were not recorded.{' What happened later is listed below.' if events else ''}</p>"
+            + _facts(facts)
+            + measured
+            + history
+            + back
         )
     if not any(key in record for key in ("tag", "source", "title", "levels", "scores", "delivered_to")):
         explanation = (

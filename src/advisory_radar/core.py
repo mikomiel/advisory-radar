@@ -2890,7 +2890,9 @@ def reevaluate(
             if cve in deferred
             else enrichment.FAILED
         )
-        # An extra lookup that never began is not outstanding work: the CVE keeps its place and its daily clock.
+        # An extra lookup that never began is not outstanding work: the CVE keeps its place and its daily clock. The
+        # shared EPSS request is the start of the lookup of each CVE it names, so when it spends the share they have
+        # had their turn. Otherwise a slow EPSS would take the share again in every pass.
         if not (unscored and result == enrichment.DEFERRED):
             enrichment.record(watch[cve], result, now)
         if outcomes is not None:

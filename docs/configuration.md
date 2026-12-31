@@ -910,7 +910,7 @@ and `/metrics` has them as `advisory_radar_enrichment_cves{state}`
 | `measured` | nothing is known to be outstanding | no `enrich` record, `kev_only` false |
 | `kev_only` | never measured; only the KEV catalogue has been read against it | `kev_only` true in the watch entry |
 | `deferred` | a lookup was due and the pass's time budget or its NVD allowance ended it, before or after its request began; it is not counted as a try | `enrich` record: `state`, `since`, `tries`, `at` (when it last took its turn: a failed lookup, or one the budget cut) |
-| `failed` | a request was made and a provider did not answer in full | the same record; it is asked again after one day, or after 2 hours while the CVE is new and has no score ([below](#a-cve-without-a-score)) |
+| `failed` | a request was made and a provider did not answer in full | the same record; it is asked again after one day, or after 2 hours while the CVE is new and has no score, unless it is still `kev_only` ([below](#a-cve-without-a-score)) |
 
 The oldest wait, shown as "Oldest outstanding enrichment" and as `advisory_radar_enrichment_oldest_age_seconds`, is
 counted from the message that named the CVE for a capped one, and from its first deferred or failed lookup for any
@@ -969,6 +969,8 @@ whatever its state. The dashboard states both numbers beside the counts.
 A watched CVE is measured again once a day. A CVE that has no CVSS score yet is measured again every 2 hours for the
 first 3 days after its message, because the score is often published after the advisory. After 3 days, or once it has
 a score, it follows the daily clock. A lookup that failed gives no score, so it does not end the 2-hour clock.
+A capped CVE that was never measured (`kev_only`) is not part of this: the drain asks for it, and again one day after
+a failed lookup.
 
 These lookups run last, after the new items are classified, and only with the room the table above gives them. An
 escalation that was dropped comes back on the daily clock, not after 2 hours. When more CVEs
@@ -989,8 +991,11 @@ The advisory page (`/advisories/<id>`) lists what each provider said about a CVE
   first seen after that read is `not measured`
 - the CWE ids, and the affected versions as the CNA wrote them
 
-`not measured` means that no value is known. It never means a low value. No rule reads these details: the levels are
-decided as described under [Risk thresholds](#risk-thresholds).
+`CVSS score used` is the score of CVE.org or NVD. Without one it is the severity label of an OSV advisory that names
+the CVE, marked as approximate.
+
+`not measured` means that no value is known. It never means a low value. The page only shows these
+values; [Risk thresholds](#risk-thresholds) describes how a level is decided.
 
 The values come from the last lookup that every provider answered in full. A later lookup that fails keeps them and
 their time. They are kept while the CVE is watched or its message is queued. State from an earlier release has no such
