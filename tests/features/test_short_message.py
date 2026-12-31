@@ -237,7 +237,6 @@ def every_message(**options):
             yield escalation("critical", found, "kev", before=before, **options)
             if before in ("suppressed", "low_impact"):  # What a rise to warning can start from.
                 yield escalation("warning", found, None, before=before, kev=None, **options)
-    yield escalation("warning", UNREAD, None, before="panel", unmeasured={longest: UNREAD, **MANY}, **options)
 
 
 @pytest.mark.parametrize("link", [LINK, LONG_LINK], ids=["link", "long-link"])

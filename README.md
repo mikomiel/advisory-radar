@@ -20,7 +20,8 @@ deduplicated alert per new advisory to the channels you choose.
   an unmeasured severity is never suppressed.
 - Sends critical advisories and keeps warnings in the panel until they become critical;
   `warnings: immediately` sends them too ([warnings](docs/configuration.md#warnings)). About half
-  of the CVEs that KEV gained in 2026 are only in the panel until exploitation is confirmed.
+  of the CVEs that KEV gained in 2026 are only in the panel until exploitation is confirmed. A CVE that nobody ever scores
+  sends no message by default: it is visible in the panel, and is sent when KEV lists it.
 - Delivers to Discord, Slack, Matrix (client-server API or Hookshot), ntfy, Pushover, Gotify, Apprise, signed generic webhooks
   and SMTP, with routing groups, digests and quiet hours for non-critical mail.
 - Serves a server-rendered UI and REST API: alert history with URL filters, a

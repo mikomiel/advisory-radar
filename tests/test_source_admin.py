@@ -9,6 +9,7 @@ configure or cannot see failing is the same failure.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import urllib.request
@@ -21,7 +22,7 @@ from fastapi.testclient import TestClient
 
 from advisory_radar import core, pipeline
 from advisory_radar.config import ConfigError, Thresholds, load_config, load_document
-from advisory_radar.http import _host_of, private_destination, resolve_host, urllib_http
+from advisory_radar.http import RedactFilter, _host_of, private_destination, resolve_host, urllib_http
 from advisory_radar.runtime import Runtime
 from advisory_radar.settings import SETTINGS_LOCK, save_settings, settings_path, validate_settings
 from advisory_radar.state import save_state, state_lock
@@ -40,6 +41,16 @@ CSRF_RE = re.compile(r'name="csrf" value="([0-9a-f]{64})"')
 FINGERPRINT_RE = re.compile(r"name='fingerprint' value='([0-9a-f]{64})'")
 REVISION_RE = re.compile(r"name='revision' value='(\d+)'")
 TOKEN = "secret-token-0123456789abcdef"
+
+
+@pytest.fixture(autouse=True)
+def _detach_log_redaction():
+    """A runtime installs a log filter; one test's secrets must not redact the next test's output."""
+    yield
+    log = logging.getLogger("advisory_radar")
+    for installed in list(log.filters):
+        if isinstance(installed, RedactFilter):
+            log.removeFilter(installed)
 
 
 def fake_http(method: str, url: str, headers, body) -> tuple[int, dict[str, str], bytes]:

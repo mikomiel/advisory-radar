@@ -1406,12 +1406,12 @@ def test_the_escalation_preview_needs_exactly_one_cve_id(tmp_path):
         assert "exactly one CVE" in page.split("<h2>Result</h2>")[1], ids
 
     # One CVE id decides. It may be written in either case or twice, and another id typed beside it never reaches
-    # an escalation: a new advisory with the same ids would match the GHSA rule, an escalation does not.
+    # an escalation. For a new advisory a pass reads the record of that id, so the page predicts nothing.
     expected = ("default", ["ops"])
     for ids in ("CVE-2026-1234", "cve-2026-1234 GHSA-aaaa-bbbb-cccc", "CVE-2026-1234, cve-2026-1234"):
         assert previewed_route(client.get("/thresholds", params={**query, "ids": ids}).text) == expected, ids
     advisory = client.get("/thresholds", params={**query, "kind": "", "ids": "CVE-2026-1234 GHSA-aaaa-bbbb-cccc"})
-    assert previewed_route(advisory.text) == ("route 1", ["phone"])
+    assert "Routing:" not in advisory.text and "cannot be predicted for these ids" in advisory.text
 
 
 def test_the_escalation_preview_will_not_predict_a_kev_rule_against_an_unknown_catalogue(tmp_path):

@@ -20,8 +20,10 @@ turns critical, and never re-sends what you already received.
   only [the vendor or the CVE record states it](configuration.md#what-a-text-states), and records what
   can only stop a service, or has a low impact, without a message; `level_rule: cvss` decides by the score
 - [Warnings](configuration.md#warnings) stay in the panel, with their reason, and send one message when they become
-  critical; `warnings: immediately` sends each of them. A warning that nothing can measure again is always sent
-- A change of `warnings` or of the level rule applies to the next pass and sends nothing by itself
+  critical; `warnings: immediately` sends each of them. A warning that nothing can measure again is always sent.
+  A CVE that nobody ever scores sends no message by default: it is visible in the panel, and is sent when KEV lists it
+- The level rule, the login setting and `warnings` can be chosen on `/config` or written in `config.yml`; a change
+  applies to the next pass and sends nothing by itself
 - Severity decision per CVE with a 14-day re-evaluation window and one escalation per level. A new CVE
   without a score is measured again [every 2 hours for 3 days](configuration.md#a-cve-without-a-score),
   then daily. After the

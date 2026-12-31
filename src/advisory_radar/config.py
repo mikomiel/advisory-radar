@@ -790,6 +790,8 @@ def load_document(path: Path, *, settings: dict | None = None) -> dict:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise ConfigError(f"cannot read {path}: {exc}") from exc
+    except UnicodeDecodeError:
+        raise ConfigError(f"cannot read {path}: the file is not UTF-8 text") from None
     if not isinstance(document, dict):
         raise ConfigError(f"{path} is not a mapping")
     if settings is not None:
@@ -800,7 +802,7 @@ def load_document(path: Path, *, settings: dict | None = None) -> dict:
 
 
 def _merge_settings(document: dict, settings: dict) -> None:
-    """Overlay the ten writable keys onto the raw YAML document, in place."""
+    """Overlay the thirteen writable keys onto the raw YAML document, in place."""
     from .settings import validate_settings  # lazy: settings.py imports ConfigError from this module
 
     validate_settings(settings)
@@ -849,6 +851,9 @@ def _merge_settings(document: dict, settings: dict) -> None:
         document["poll_interval"] = settings["poll_interval"]
     if "hidden_source_hosts" in settings:
         document["hidden_source_hosts"] = settings["hidden_source_hosts"]
+    for key in ("level_rule", "include_login_required", "warnings"):
+        if key in settings:
+            document[key] = settings[key]
     if "digest" in settings:
         # A plain replacement: the form renders the saved policy, so an unticked box must turn a YAML digest off.
         document["digest"] = settings["digest"]
@@ -1277,7 +1282,9 @@ def config_from_document(
     )
     web_host = str(web.get("host", "0.0.0.0"))
     web_port = _int_option(web.get("port", 8080), "web.port", 1, 65535)
-    state_path = Path(document.get("state_path", "data/state.json"))
+    raw_state_path = document.get("state_path", "data/state.json")
+    _require(isinstance(raw_state_path, str), f"state_path must be a path, got {type(raw_state_path).__name__}")
+    state_path = Path(raw_state_path)
     _require(
         state_path.name != "kev.json",
         "state_path must not be named kev.json: that is the KEV cache's filename beside the state file",

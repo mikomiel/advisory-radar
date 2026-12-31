@@ -124,8 +124,11 @@ level_rule: takeover           # or cvss, the rule of earlier releases
 include_login_required: false  # true: a takeover that needs a login can be critical too
 ```
 
-Both keys are global and are read from `config.yml` only. `/config` and `/thresholds` show the rule in force, and
-`advisory-radar check` prints it.
+Both keys are global. Write them in `config.yml`, or choose them in the Risk thresholds section of `/config`, which
+saves them to the [settings overlay](#settings-without-a-restart) over the YAML value. *Use the YAML value* removes the
+saved key. `/config` shows the value in force and whether it comes from the panel, from `config.yml` or is the default.
+`/thresholds` shows the rule in force, and `advisory-radar check` prints it. A source's own `thresholds` block cannot
+carry these keys.
 
 Under `takeover` the first row that matches decides:
 
@@ -173,12 +176,16 @@ The exceptions are news: KEV, active exploitation, a first score that makes the 
 facts that changed in the same look when both rules report the change. A change that the new rule does not send, such as
 a higher score for denial of service only, is only recorded. After that, new evidence under the same rule, such as a
 first score or a new vector, raises a CVE once. After an upgrade the dashboard shows a notice while a CVE that the old
-rule judged is still watched, for 14 days as a rule. It goes away at once when `config.yml` states `level_rule`.
+rule judged is still watched, for 14 days as a rule. It goes away at once when `level_rule` is stated in `config.yml`
+or set on `/config`.
 
-**Going back to an earlier release.** It refuses these two keys, so remove them from `config.yml` first. It reads the
-rule recorded with a watched CVE as its default thresholds. With default thresholds it can therefore send a warning for
-a watched CVE that this rule suppressed and its own rule would have sent. It ignores what a text
-[states](#what-a-text-states): a queued message is delivered as it was written.
+**Going back to an earlier release.** It refuses these two keys, so remove them from `config.yml` first. It also does
+not start while the settings overlay holds one of them, or `warnings`: it logs `settings: unknown overlay keys [...]`.
+Before you change the release, choose *Use the YAML value* for all three on `/config` and save. If the older release is
+already installed, delete those keys from the `settings` object in `settings.json`. It reads the rule recorded with a
+watched CVE as its default thresholds. With default thresholds it can therefore send a warning for a watched CVE that
+this rule suppressed and its own rule would have sent. It ignores
+what a text [states](#what-a-text-states): a queued message is delivered as it was written.
 
 ### What a text states
 
@@ -220,7 +227,8 @@ an installation that existed before the key:
 warnings: panel        # or immediately: every warning sends a message, as in earlier releases
 ```
 
-The key is global and is read from `config.yml` only. `/config` and `/thresholds` show the value in force.
+The key is global. Write it in `config.yml`, or choose it on `/config`, which saves it to the
+[settings overlay](#settings-without-a-restart) over the YAML value. `/config` and `/thresholds` show the value in force.
 `level_rule: cvss` with `warnings: immediately` gives the levels and the delivery of earlier releases. The wording stays
 [the short message](#what-a-message-says).
 
@@ -229,8 +237,9 @@ of the last 7 days. The advisory page shows the title, the link, the reason (for
 only` or `not scored yet`), the CVSS vector and the time. The CVE is watched as before. When it becomes critical, it
 sends one message, which says that the CVE was recorded in the panel and not sent.
 [After the window](#after-the-window-late-kev-additions) an addition to KEV still sends one. A CVE that rises from
-suppressed to warning is recorded in the panel too. In an advisory with several CVEs, one that is suppressed itself is
-recorded as suppressed, with its own reason.
+suppressed to warning is recorded in the panel too. If a delivered message had already named it as suppressed, it keeps
+the state `delivered`, and only its own page shows the rise. In an advisory with several CVEs, one that is suppressed itself is
+recorded as suppressed, with its own reason, also when a GHSA beside it gave no answer.
 
 **What is still sent.**
 
@@ -238,12 +247,11 @@ recorded as suppressed, with its own reason.
 - an Adobe Commerce bulletin
 - a warning that nothing can measure again: an advisory without a CVE id and without a severity, one whose page with the
   CVE list stayed unreadable, one that names several GHSA ids of which one gave no answer, and one that only names CVEs
-  that are on record and no longer watched
-- one warning for an advisory whose CVEs still have no confirmed score when they leave the watch, after 14 days, or
-  after 30 days while a lookup is outstanding. A score from a lookup that failed in part is not confirmed. It names the
-  CVEs that leave together. A CVE of the same advisory that leaves later gets its own warning. A pass queues at most two
-  of these, and none while five messages wait in the queue. The others stay watched until their turn. When KEV gains a
-  CVE while this warning still waits in the queue, the critical message takes its place.
+  that are on record and have no daily evaluation left
+
+**A CVE that nobody ever scores sends no message by default.** Its watch ends after 14 days, or after 30 days while a
+lookup is outstanding. It stays visible in the panel, and the page keeps its reason for 90 days. When KEV lists it later,
+one critical message is sent.
 
 **The trade-off.** About half of the CVEs that the KEV catalogue gained in 2026 do not match the level rule from their
 score alone. Under `panel` you see those only in the panel until their exploitation is confirmed. Read the panel
@@ -251,14 +259,14 @@ regularly, or use `immediately`, if you need them earlier.
 
 A change of the setting sends nothing by itself, in either direction. The warnings already in the panel stay there, and
 a warning that was already queued, held or parked is delivered as before. A change applies to the next pass. After an
-upgrade the dashboard notice names this key too, until it is stated in `config.yml`, or the last CVE
+upgrade the dashboard notice names this key too, until it is stated in `config.yml` or set on `/config`, or the last CVE
 from before the upgrade leaves the watch.
 
-**Going back to an earlier release.** It refuses the key, so remove it from `config.yml` first. It reads the state: it
+**Going back to an earlier release.** It refuses the key, so remove it from `config.yml` first, and from the settings
+overlay as described under [Level rule](#level-rule). It reads the state: it
 shows the word `panel` as the outcome, and it does not send the warnings in the panel as a backlog. A CVE in the panel
 that becomes critical by its own rule is sent, with the text "recorded as LOW and not sent" (after the window:
-"recorded"). A CVE that never gets a score is no longer reported at the end of its watch. What it can send for a
-suppressed CVE is described under [Level rule](#level-rule).
+"recorded"). What it can send for a suppressed CVE is described under [Level rule](#level-rule).
 
 ## Risk thresholds
 
@@ -318,7 +326,7 @@ what you were actually told
 apart from what the numbers now say, so a KEV hit or a CISA active flag that arrives later
 still escalates — that is evidence, not a rule. A CVE that is only in the panel has one more exception: if its
 first score, or facts that are critical under the old numbers too, arrive in the same evaluation as the
-change, its one message is sent.
+change or later, its one message is sent.
 
 An escalation counts as told only when a channel accepted it. If the message is dropped
 instead, the entry keeps the level you were last told, so the next daily re-evaluation queues
@@ -340,8 +348,12 @@ entry. Neither lowers what the numbers in force make of the CVE.
 it was judged on, and which route and notifiers would receive it. It
 judges the advisory with the previewed source's own block when it has one, says which numbers
 it used, and reads the live configuration without writing anything, so the link can be shared.
-Under `takeover` it judges that one vector and assumes that no other provider gave one, and that
-CISA gave no Automatable or Technical Impact value.
+Under `takeover` it also takes CISA's Automatable and Technical Impact values, judges that one
+vector (CVSS 3.x or 4.0) and assumes that no other provider gave one. Tick *a lookup failed* to preview a CVE that could
+not be measured completely. The login setting is the one in force, not an input of the page.
+The page previews one CVE: give its id, or no id. For a GHSA id, a vendor id or several CVE ids it says that the level and
+the route cannot be predicted. A pass reads the records of those ids and rates each CVE by its own numbers, and the page
+looks nothing up.
 A route that matches on identifiers needs them: without one the page says the destination
 cannot be predicted rather than guessing. A numeric or `kev` predicate needs the advisory's
 CVE id for the same reason: the classifier records a score per CVE it judged, so an
@@ -780,10 +792,11 @@ is the data volume, so `/data/inventory` is a directory of that volume. Without 
 
 ## Settings without a restart
 
-The `/config` page changes ten things without editing the YAML or restarting the
+The `/config` page changes thirteen things without editing the YAML or restarting the
 container: `notifiers`, each source's `enabled` flag, watch `tag`, threshold block and poll
 `interval`, the sources the overlay itself adds, `poll_interval`, `hidden_source_hosts`, the routing
-`routes`/`default` block, the risk thresholds, the delivery `digest` switch and its `quiet_hours`
+`routes`/`default` block, the risk thresholds, the [level rule](#level-rule) with `include_login_required`,
+[`warnings`](#warnings), the delivery `digest` switch and its `quiet_hours`
 window. The notifier form manages the whole list — that is how a channel is added, edited or
 disabled — and while the overlay holds a notifier list, that list
 replaces the YAML's membership and ordinary fields; a notifier's `headers` and YAML-owned
@@ -863,7 +876,7 @@ name, and the overlay can name no others:
 overlay_references: [DISCORD_WEBHOOK_URL, FEED_TOKEN]   # YAML-only; absent or empty means none
 ```
 
-- The key is YAML-only. It is not one of the ten overlay keys, so no form can widen it, and a
+- The key is YAML-only. It is not one of the thirteen overlay keys, so no form can widen it, and a
   value that is not a list of upper-case variable names is a configuration error. `X` and
   `X_FILE` are one family: listing either allows both spellings.
 - Every string of the overlay is checked, not only the credential keys, because a reference in a
@@ -1160,8 +1173,7 @@ for that lookup.
 **The window.** A watched CVE is re-evaluated for 14 days after its message. While its enrichment is outstanding
 (`kev_only`, `deferred` or `failed`) it is kept for up to 30 days instead, so a CVE the passes could not measure in
 time is not dropped unmeasured. It goes back to the 14-day rule once it is measured, and it is dropped at 30 days
-whatever its state, except while its last warning waits for its turn (see `warnings`). The dashboard states
-both numbers beside the counts.
+whatever its state. The dashboard states both numbers beside the counts.
 
 ### A CVE without a score
 
