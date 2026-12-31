@@ -3887,15 +3887,18 @@ def create_app(
         canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    def stale_form(request: Request, form: dict, document: dict):
+    def stale_form(request: Request, form: dict, document: dict, revision: int | None = None):
         """Refuse a form rendered against a different configuration.
 
         A second tab would rewrite the whole section from its own rows: the fingerprint it carries covers both
         the saved overlay and the YAML the rows came from, so any change is a refusal rather than a silent loss.
         This is the broader check -- it also catches a YAML edit, which moves no overlay revision; the revision
-        the form carries is the cross-process guarantee, enforced where the write happens.
+        the form carries is the cross-process guarantee, enforced where the write happens. A caller that writes
+        nothing and draws the form again passes the ``revision`` it read, and a form that carries another one is
+        refused too.
         """
-        if first(form, "fingerprint") == form_fingerprint(document):
+        moved = revision is not None and "revision" in form and first(form, "revision").strip() != str(revision)
+        if first(form, "fingerprint") == form_fingerprint(document) and not moved:
             return None
         return page(
             "Not saved",
@@ -4719,7 +4722,12 @@ def create_app(
         )
 
     def commit_overlay(
-        request: Request, overlay: dict, *, notice: str = "", refuse: Callable[[str], HTMLResponse] | None = None
+        request: Request,
+        overlay: dict,
+        *,
+        notice: str = "",
+        refuse: Callable[[str], HTMLResponse] | None = None,
+        check: Callable[[list[str]], str] | None = None,
     ):
         """Validate, build, save and apply one overlay; nothing is written when any step refuses.
 
@@ -4732,7 +4740,9 @@ def create_app(
         an OPML import counted what it added and skipped -- into a rendered page; every other caller keeps
         the redirect that leaves a reloadable form. ``refuse`` takes the redacted reason an overlay was refused
         for -- validation, a build, or the file's own rules -- and draws the page the caller wants instead of the
-        bare "Not saved" one, so a form can give itself back with what was typed.
+        bare "Not saved" one, so a form can give itself back with what was typed. ``check`` goes with it: it gets the
+        secrets of the live and of the new configuration right before the write and returns why the overlay must not
+        be written, or an empty string.
         """
         if runtime.config_path is None or runtime.overlay_path is None:
             return page(
@@ -4763,7 +4773,7 @@ def create_app(
         except (ConfigError, ValueError, KeyError) as exc:
             # Redacted before rendering: a builder error can carry a value expanded from the environment.
             if refuse is not None:
-                return refuse(pipeline.redact(str(exc), values))
+                return refuse((check(values) if check else "") or pipeline.redact(str(exc), values))
             message = esc(pipeline.redact(str(exc), values))
             return page(
                 "Not saved",
@@ -4772,6 +4782,8 @@ def create_app(
                 actions=sign_out_form(request),
                 status_code=400,
             )
+        if refuse is not None and check is not None and (reason := check(values)):
+            return refuse(reason)
         try:
             stored = save_settings(runtime.overlay_path, overlay, now=int(clock()), expected_revision=expected_revision)
         except StaleSettings:
@@ -5348,11 +5360,17 @@ def create_app(
                 missing = missing if updated["enabled"] else []
                 if missing:
                     return refuse_notifier(request, form, f"{identifier} ({spec.kind}) needs {', '.join(missing)}.")
-                if spec.kind == "ntfy":
+                # Judge what the loader will see: the merge carries a YAML credential dropped above back in.
+                merged = {**{key: entry[key] for key in spec.secret_keys if key in entry}, **updated}
+                credentials = ("token", "username", "password")
+                # The loader does not build a disabled entry, so one this save leaves as it was is not judged.
+                if spec.kind == "ntfy" and (
+                    updated["enabled"] or any(merged.get(key) != entry.get(key) for key in credentials)
+                ):
                     has_token, has_username, has_password = (
-                        updated.get(key) is not None
-                        and (bool(updated[key].strip()) if isinstance(updated[key], str) else True)
-                        for key in ("token", "username", "password")
+                        merged.get(key) is not None
+                        and (bool(merged[key].strip()) if isinstance(merged[key], str) else True)
+                        for key in credentials
                     )
                     if has_token and (has_username or has_password):
                         return refuse_notifier(
@@ -5398,16 +5416,35 @@ def create_app(
         configured = base.get("routes")
         rows = max(ROUTE_FORM_ROWS, len(configured)) if isinstance(configured, list) else ROUTE_FORM_ROWS
         routes = []
+        drawn = []  # every row in its place, so that a refused form keeps each row beside its stored rule
+        secrets = secret_values(runtime.cfg)
+        saved = overlay.get("routes")
+        placeholders = set()  # the ones that stand for no value the form knows
+        entered: list[tuple[int, dict, str, str]] = []  # every text the settings file does not have yet
         for index in range(1, rows + 1):
             prefix = f"route:{index}"
             match = {}
+            stored = configured[index - 1] if isinstance(configured, list) and index <= len(configured) else None
+            stored = stored.get("match") if isinstance(stored, dict) else None
+            stored = stored if isinstance(stored, dict) else {}
+            # The inputs show redacted text. An untouched one keeps a value that the settings file already has.
+            for key in ("source", "product", "ids", "min_cvss", "epss_gte"):
+                value = first(form, f"{prefix}:{key}").strip()
+                written = str(stored.get(key, ""))
+                shown = pipeline.redact(written, secrets)
+                if saved is not None and value and value in (shown.strip(), written):
+                    match[key] = stored[key]
+                elif value:
+                    entered.append((index, match, key, value))
+                    if value != written and "[redacted]" in value:
+                        placeholders.add((index, key))
             for key in ("source", "tag", "product", "ids"):
                 value = first(form, f"{prefix}:{key}").strip()
                 if value:
-                    match[key] = value
+                    match.setdefault(key, value)
             for key in ("min_cvss", "epss_gte"):
                 value = first(form, f"{prefix}:{key}").strip()
-                if not value:
+                if not value or key in match:
                     continue
                 try:
                     match[key] = float(value)
@@ -5427,9 +5464,9 @@ def create_app(
             if inv:
                 match["inventory"] = inv
             selected = [value for value in form.get(f"{prefix}:notifiers", []) if value]
-            if not match and not selected:
-                continue  # an entirely empty row is not a rule
-            routes.append({"match": match, "notifiers": selected})
+            drawn.append({"match": match, "notifiers": selected})
+            if match or selected:  # an entirely empty row is not a rule
+                routes.append(drawn[-1])
         default = [value for value in form.get("default", []) if value]
         if default and not routes:
             return page(
@@ -5450,13 +5487,27 @@ def create_app(
         else:
             overlay.pop("routes", None)
             overlay.pop("default", None)
-        return commit_overlay(
-            request,
-            overlay,
-            refuse=lambda m: render_config(
-                request, draft_section="routes", draft_routes=(routes, default), problem=m, status_code=400
-            ),
-        )
+
+        def check(secrets: list[str]) -> str:
+            """Refuse a credential, typed or of the YAML: the settings file must not get one, nor the page show it."""
+            # Also the values from before a reload: a rotated credential that the YAML still spells out is one.
+            known = RedactFilter((*secrets, *runtime._redactor.raw)).secrets
+            reason = ""
+            for index, match, key, value in entered:
+                if (index, key) in placeholders or any(secret in value for secret in known):
+                    match[key] = pipeline.redact(value, known)
+                    reason = reason or (
+                        f"routes[{index}]: match.{key} holds a configured secret, or [redacted] in place of one; "
+                        "use another value, or change the routes in the YAML"
+                    )
+            return reason
+
+        def refuse(message: str) -> HTMLResponse:
+            return render_config(
+                request, draft_section="routes", draft_routes=(drawn, default), problem=message, status_code=400
+            )
+
+        return commit_overlay(request, overlay, refuse=refuse, check=check)
 
     @app.post("/reload", dependencies=[Depends(require_csrf)])
     def reload_configuration(request: Request):
@@ -5509,10 +5560,12 @@ def create_app(
 
         ``add_notifier`` and ``add_source`` name the type whose form is open; an unknown name opens none and is
         never echoed. ``draft`` is a refused submission of the form in ``draft_section`` and ``problem`` says why
-        it was refused: the page is drawn again, with the state the forms carry as it is now, and that form shows
-        what was typed. What it shows is only ever what was typed (a reference stays a reference), and a
-        credential position gets back a whole reference or nothing. ``result`` is a notice already rendered, such
-        as what a test of an unsaved source answered, shown above the sections.
+        it was refused: the page is drawn again and that form shows what was typed. When the configuration that
+        this page reads is not the one that form was rendered from, the answer is the stale-form refusal instead: a
+        draft beside the state of a save it never saw could overwrite that save. What it shows is only ever what
+        was typed (a reference stays a reference), and a credential position gets back a whole reference or nothing.
+        ``result`` is a notice already rendered, such as what a test of an unsaved source answered, shown above the
+        sections.
         """
         if not require_auth(request):
             return RedirectResponse("/login", status_code=303)
@@ -5555,6 +5608,13 @@ def create_app(
         # must stay visible and editable, and saving another section must not drop it.
         with SETTINGS_LOCK:
             document, form_error = form_document(dict(saved_document["settings"]))
+        if problem:
+            # Another process can save after the handler's own check. This compares the draft with the very read
+            # the hidden form state below comes from, so the page never joins a draft with a save it did not see. A
+            # save after this read is like one after the answer: the write refuses the form by its revision.
+            stale = stale_form(request, form_body(request), document, saved_revision)
+            if stale is not None:
+                return stale
         if form_error and not overlay_error:
             overlay_error = form_error
         sources = document.get("sources")
