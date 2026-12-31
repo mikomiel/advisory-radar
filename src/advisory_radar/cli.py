@@ -1,5 +1,5 @@
-"""Command line: run | once | dry-run | test-notify | release-parked | drop-parked | sources | healthcheck | check
-| check-update.
+"""Command line: run | once | dry-run | test-notify | release-parked | drop-parked | accept-gap | sources | healthcheck
+| check | check-update.
 """
 
 from __future__ import annotations
@@ -79,6 +79,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("test-notify", help="send one test message through every notifier")
     sub.add_parser("release-parked", help="queue the parked messages again and exit")
     sub.add_parser("drop-parked", help="record the parked messages as handled and discard them")
+    accept = sub.add_parser("accept-gap", help="accept what one source's window gap lost, so it is read again")
+    accept.add_argument("id", help="the id of the configured source")
     migrate = sub.add_parser("migrate", help="copy the state document from the configured store to another one")
     # Both spellings of the global option work for this command, and a default here would overwrite a
     # ``--config`` given before the subcommand: SUPPRESS leaves the namespace as the global parser set it.
@@ -344,6 +346,31 @@ def _test_source(cfg: Config, args: argparse.Namespace, http: Http, environment:
     return 1 if window.truncated or window.problems else 0
 
 
+def _accept_gap(args: argparse.Namespace, environment: Mapping[str, str], *, now: int) -> int:
+    """State-only, like the parked commands; the overlay is read because a source may be declared only there."""
+    try:
+        cfg, _, _ = read_config(args.config, environment, lenient=True)
+    except (ConfigError, SourceError) as exc:
+        LOG.error("config: %s", exc)
+        return 1
+    redactor = pipeline.attach_redaction(secret_values(cfg))
+    store = cfg.store()
+    try:
+        if args.id not in cfg.declared_source_ids:
+            LOG.error("accept-gap: no configured source has id %r", args.id)
+            return 1
+        with store.lock():
+            if pipeline.accept_gap(store, args.id, now):
+                return 0
+        LOG.error("accept-gap: source %r is not in a window gap; nothing was changed", args.id)
+        return 1
+    except (SourceError, StoreUnavailable) as exc:
+        LOG.error("%s; nothing was changed", exc)
+        return 1
+    finally:
+        LOG.removeFilter(redactor)
+
+
 def _reload_blocking(runtime: Runtime) -> None:
     """The SIGHUP action: rebuild off to the side and swap under the lock.
 
@@ -541,6 +568,8 @@ def main(
             return 1
         finally:
             LOG.removeFilter(redactor)
+    if args.command == "accept-gap":
+        return _accept_gap(args, environment, now=int(clock()))
     if args.command == "sources":
         # `sources test` builds only the source it tests: an unrelated plugin with a missing
         # credential or an unbuildable field must not block inspecting one feed.
