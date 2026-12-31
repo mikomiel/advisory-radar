@@ -1629,53 +1629,25 @@ def _outcome_tone(outcome: str) -> str:
 
 #: Measured values are shown for this many CVEs of an advisory that is not itself a CVE; each CVE has its own page.
 _MEASURED_CVES = 5
+_ESTIMATE = "Model estimate, not a measured score"
 
 
-def _estimates(state: Mapping) -> dict[str, tuple[str, str]]:
-    """CVE -> (label, escaped text) of the newest decision-model estimate on record (``core.add_estimate``).
-
-    It is current only while the CVE is watched or queued and has no score, not even the severity of a GHSA. Otherwise a
-    score is known or nobody looks for one any more, so the label says that the estimate is an earlier one.
-    """
-
-    def records(key: str) -> list:
-        held = state.get(key)
-        return list(held.values() if isinstance(held, dict) else held if isinstance(held, list) else ())
-
-    queued = records("pending") + records("parked")
-    found: dict[str, dict] = {}
-    for record in (*records("unsent"), *records("deliveries"), *queued):
-        held = record.get("estimate") if isinstance(record, dict) else None
-        cve = held.get("cve") if isinstance(held, dict) else None
-        if not isinstance(cve, str) or not isinstance(held.get("answers"), dict):
-            continue
-        if cve not in found or _number(held.get("at"), 0) >= _number(found[cve].get("at"), 0):
-            found[cve] = held
-    waiting = {cve for entry in queued if isinstance(entry, dict) for cve in _stored_strings(entry.get("cves"))}
+def _estimate(state: Mapping, cve: str) -> str:
+    """What a decision model made of the description of a watched CVE, escaped; empty once the CVE has any score."""
     watch, cache = (value if isinstance(value, dict) else {} for value in (state.get("watch"), state.get("cache")))
-    # The severity of a GHSA counts for every CVE that it aliases.
-    advisories = [entry for entry in cache.values() if isinstance(entry, dict) and entry.get("cves")]
-    shown = {}
-    for cve, held in found.items():
-        facts = decide.words(core.DEFAULT_LANGUAGE, held["answers"])
-        if not facts:
-            continue
-        # A lookup that failed in part updates neither, so either one can be the first to know a score.
-        scored = any(
-            isinstance(entry, dict) and core._number(entry.get(key)) is not None
-            for entry, key in (
-                (cache.get(cve), "cvss"),
-                (watch.get(cve), "cvss"),
-                *((entry, "cvss") for entry in advisories if cve in _stored_strings(entry["cves"])),
-            )
-        )
-        current = not scored and (cve in watch or cve in waiting)
-        shown[cve] = (
-            "Model estimate, not a measured score" if current else "Earlier model estimate, may be out of date",
-            f"{esc(facts)} <span class='muted small'>(model {esc(_field(held.get('model')))}, "
-            f"{esc(_day_text(held.get('at')))})</span>",
-        )
-    return shown
+    entry = watch.get(cve)
+    held = entry.get("estimate") if isinstance(entry, dict) else None
+    if not isinstance(held, dict) or not isinstance(held.get("answers"), dict):
+        return ""
+    # A lookup that failed in part updates neither, so either one can be the first to know a score. The severity of a
+    # GHSA counts for every CVE that it aliases.
+    advisories = [row for row in cache.values() if isinstance(row, dict) and cve in _stored_strings(row.get("cves"))]
+    for row in (entry, cache.get(cve), *advisories):
+        if isinstance(row, dict) and core._number(row.get("cvss")) is not None:
+            return ""
+    facts = decide.words(held["answers"])
+    source = f"(model {esc(_field(held.get('model')))}, {esc(_day_text(held.get('at')))})"
+    return f"{esc(facts)} <span class='muted small'>{source}</span>" if facts else ""
 
 
 def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
@@ -1699,7 +1671,6 @@ def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
         found = held(entry).get("cvss")
         return found if isinstance(found, list) else []
 
-    estimates = _estimates(state)
     blocks = []
     for cve in cves[:_MEASURED_CVES]:
         entry = cache.get(cve)
@@ -1739,7 +1710,7 @@ def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
                 [
                     ("Measured (UTC)", esc(_when(entry.get("at"))) or unknown),
                     ("CVSS score used", used),
-                    *([estimates[cve]] if cve in estimates else []),
+                    *([(_ESTIMATE, estimate)] if (estimate := _estimate(state, cve)) else []),
                     ("Exploitation (SSVC)", esc(ssvc.get("Exploitation") or entry.get("ssvc") or "") or unknown),
                     ("Automatable (SSVC)", esc(ssvc.get("Automatable") or "") or unknown),
                     ("Technical impact (SSVC)", esc(ssvc.get("Technical Impact") or "") or unknown),
@@ -3829,7 +3800,6 @@ def create_app(
         # Only an identifier the advisory page can resolve is linked: a carried item's other ids have no
         # record yet, and a link to a 404 is worse than the identifier as text.
         detail_ids = {row["identifier"] for row in rows if row.get("detail")}
-        estimates = _estimates(state)
         matched = [((row["at"], row["identifier"]), row) for row in rows if _matches_inbox(row, filters, since, until)]
         window, previous, following = _alert_page(matched, cursor, before)
 
@@ -3890,8 +3860,8 @@ def create_app(
                 if title and row.get("link")
                 else (esc(title) if title else "<span class='muted'>—</span>")
             )
-            if identifier in estimates:
-                title_cell += f"<br><span class='muted small'>{': '.join(estimates[identifier])}</span>"
+            if estimate := _estimate(state, identifier):
+                title_cell += f"<br><span class='muted small'>{_ESTIMATE}: {estimate}</span>"
             return (
                 f"<tr><td class='nowrap'>{advisory}{related}{also}</td>"
                 f"<td>{_badge(state_name, _inbox_tone(state_name))}<br>"

@@ -592,11 +592,11 @@ description of such a CVE and answer four fixed questions: from where it can be 
 whether a login or a user action is needed. The answers are a label for the reader:
 
 ```
-Model estimate, not a measured score: reachable over the network; code execution; no login; no user action. Model: my-model
+Model estimate, not a measured score: reachable over the network; code execution; no login; no user action (model my-model, 2099-05-14)
 ```
 
-**The label changes nothing else.** The level, the route, the order, quiet hours, the digest and what is sent stay as
-they are without it. Nobody has measured yet how good these answers are on CVE texts
+**The label is in the panel only.** It is on the advisory page and in `/inbox`, never in a message. What is sent, when
+and to whom stays as it is without a model. Nobody has measured yet how good these answers are on CVE texts
 ([issue #283](https://github.com/mikomiel/advisory-radar/issues/283)). Read the label as a hint, not as a fact.
 
 The feature is off until `config.yml` has the key. The settings overlay cannot set it. Three examples; the model ids are
@@ -640,19 +640,15 @@ In a container, `localhost` is the container itself. Reach a server on the host 
 for example the service name in the Compose file.
 
 **When it is asked.** Once, when a new advisory is judged a warning, the CVE that decided has no CVSS and no severity
-label, its CVE.org record has an English description by the CNA, and the KEV catalogue was read and does not list it. A
-pass makes at most 5 calls, one try each, inside the [pass budget](#the-pass-budget), and stops after 2 failures in a
-row. A critical message never waits for the model: while one is queued, the model is asked after the delivery, so a
-warning that is sent in the same pass has no label. With no critical message in the queue, the calls come before the
-delivery, so the other messages of the pass wait for them: at most 5 times `timeout`, which is 50 seconds with the
-default and 150 seconds at most, and never past the end of the pass budget. As for every request, two waits are not cut:
-resolving the host name and sending the request. An advisory whose CVE was read in an earlier pass, because the time
-of that pass ran out, gets no label either: the description is not stored. A dry run asks nothing.
+label, its CVE.org record has an English description by the CNA, and the KEV catalogue was read and does not list it. The
+calls come after the delivery, so no message of the pass waits for the model. A pass makes at most 5 calls, one try each,
+inside the [pass budget](#the-pass-budget), and stops after 2 failures in a row. As for every request, two waits are not
+cut: resolving the host name and sending the request. An advisory gets no label when it is still in the queue after the
+delivery, for example in quiet hours, or when its CVE was read in an earlier pass because the time of that pass ran out:
+the description is not stored. A dry run asks nothing.
 
-**Where the label is.** On the advisory page and in `/inbox`, with the model id and the day. In a message, only when it
-fits into the five lines and 400 characters: first the model id is left out, then the label. An answer "the text does
-not say" is left out. When the CVE gets a score or the severity of a GHSA, or is no longer watched, the
-pages call the label an earlier estimate.
+**How long it is shown.** While the CVE is watched and has no score, with the model id and the day. It goes away when the
+CVE gets a score or the severity of a GHSA. An answer "the text does not say" is left out.
 
 **What leaves your network.** Only the CVE description, cut to 4000 characters and without CVE ids, and the fixed
 questions. Never feed text, titles, links, the watchlist, the inventory or host names. A description usually names its
@@ -1263,8 +1259,8 @@ State from an earlier release has no such details: they read `not measured` unti
 The text kept per CVE is bounded: 16 vectors, 16 CWE ids and 300 characters per text.
 
 In the state document, and so in `/api/state`, these are additive keys: `evidence` in an entry of `cache`,
-`estimate` in an entry of `unsent`, `pending`, `parked` or `deliveries` that a [decision model](#decision-model)
-labelled, `rule_changed` in an entry of `watch` that another level rule judged before, `vectors` in an entry of `unsent`,
+`estimate` in an entry of `watch` that a [decision model](#decision-model) labelled, `rule_changed` in one that
+another level rule judged before, `vectors` in an entry of `unsent`,
 `first_at` in an entry of `seen` that rose from suppressed to the panel (the time of the first sight), `panel_since`
 (the first pass under `warnings: panel`), and
 `kev_listed` (`at`, when the catalogue was read, and `listed`, each identifier on record with the day it was added).

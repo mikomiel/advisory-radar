@@ -2,7 +2,7 @@
 
 The label is text for the reader. It never changes a level, a route, the order of the queue or what is sent.
 The description is written by somebody else and can talk the model into any answer, so an answer is only ever one of
-the options below, printed with our own words (``messages``). What the model wrote is not printed, stored or logged.
+the options below, printed with our own words. What the model wrote is not printed, stored or logged.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ import re
 import urllib.parse
 from collections.abc import Callable, Mapping
 
-from . import messages
 from .config import DecisionModel
 from .http import Http, json_text, parse_json, request_ceiling
 
@@ -23,7 +22,7 @@ MAX_DESCRIPTION = 4000
 MAX_ANSWER_BYTES = 64 * 1024
 NOT_STATED = "not_stated"
 
-#: Question -> (what is asked, option -> what it means). ``messages`` has the words of every option but ``not_stated``.
+#: Question -> (what is asked, option -> what it means). ``_WORDS`` has the words of every option but ``not_stated``.
 QUESTIONS: dict[str, tuple[str, dict[str, str]]] = {
     "attack_vector": (
         "From where can an attacker exploit the vulnerability?",
@@ -53,6 +52,23 @@ QUESTIONS: dict[str, tuple[str, dict[str, str]]] = {
         "Must a user do something, for example open a file or a link?",
         {"yes": "Yes", "no": "No, the attack works without a user", NOT_STATED: "The text does not say"},
     ),
+}
+
+_WORDS = {
+    "attack_vector": {
+        "network": "reachable over the network",
+        "adjacent": "reachable from the local network",
+        "local": "needs local access",
+    },
+    "impact": {
+        "code_execution": "code execution",
+        "auth_bypass": "login bypass",
+        "privilege_escalation": "higher privileges",
+        "data_access": "access to data",
+        "denial_of_service": "denial of service",
+    },
+    "needs_login": {"yes": "needs a login", "no": "no login"},
+    "needs_user_action": {"yes": "needs user action", "no": "no user action"},
 }
 
 #: Any spelling, such as "CVE 2099-12345" or one with a non-breaking hyphen: up to 3 signs or spaces separate the parts.
@@ -165,12 +181,11 @@ def ask(
     return {name: option for name, option in chosen.items() if option != NOT_STATED}, ""
 
 
-def words(language: str, answers: Mapping) -> str:
+def words(answers: Mapping) -> str:
     """The answers in our own words; one that is not an option, as a damaged state can hold, is left out."""
+    chosen = ((name, answers.get(name)) for name in QUESTIONS)
     return "; ".join(
-        messages.text(language, f"estimate.{name}.{option}")
-        for name, (_, options) in QUESTIONS.items()
-        if isinstance(option := answers.get(name), str) and option in options and option != NOT_STATED
+        _WORDS[name][option] for name, option in chosen if isinstance(option, str) and option in _WORDS[name]
     )
 
 

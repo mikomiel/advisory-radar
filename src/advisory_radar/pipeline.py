@@ -362,13 +362,15 @@ def _source_windows(state: dict) -> dict:
 
 
 def _add_estimates(
-    cfg: Config, state: dict, wanted: Sequence[tuple[str, str, dict]], http: Http, remaining: Callable[[], float], now
+    cfg: Config, state: dict, wanted: Sequence[tuple[str, str]], http: Http, remaining: Callable[[], float], now: int
 ) -> None:
-    """Ask the decision model about this pass's warnings without a score; a failure changes no message and no state."""
-    unsent = {id(entry) for entry in state["pending"] if "first_attempt_at" not in entry}
-    due = [row for row in wanted if "body" not in row[2] or id(row[2]) in unsent]
+    """Ask the decision model about this pass's warnings without a score, and keep each answer with the watched CVE.
+
+    The delivery is over, so no message waits for it, and a failure changes no state.
+    """
+    due = [(state["watch"][cve], description) for cve, description in wanted if cve in state["watch"]]
     failures = 0
-    for cve, description, target in due[: decide.MAX_CALLS]:
+    for watched, description in due[: decide.MAX_CALLS]:
         if failures >= decide.MAX_FAILURES or remaining() <= 0:
             break
         answers, decide.last_error = decide.ask(cfg.decision_model, description, http, remaining)
@@ -376,7 +378,7 @@ def _add_estimates(
         if decide.last_error:
             LOG.warning("decision model: %s; the advisory has no estimate", decide.last_error)
         if answers:
-            core.add_estimate(target, cve, answers, cfg.decision_model.model, now, cfg.language)
+            watched["estimate"] = {"at": now, "model": cfg.decision_model.model, "answers": answers}
 
 
 def run_pass(
@@ -703,7 +705,7 @@ def _run_pass(
     # an identifier that a queued or parked message owns and will report itself.
     claimed_before = core._claimed(state)
     budget_carried = 0
-    unmeasured: list[tuple[str, str, dict]] | None = [] if cfg.decision_model else None
+    unmeasured: list[tuple[str, str]] | None = [] if cfg.decision_model else None
     for source, window in units:
         was_seeded = source.id in (state.get("seeded") or {})
         pending_before = len(state["pending"])
@@ -953,11 +955,6 @@ def _run_pass(
 
     if watching is not None:
         applicability.record_facts(state, intel.affected, now)
-    # All other work of the pass is done, so a model can defer none of it. While a critical message waits, the model is
-    # asked only after delivery, for the panel and for what is still queued.
-    ask_later = any(core._is_critical(entry) for entry in state["pending"])
-    if unmeasured and not ask_later:
-        _add_estimates(cfg, state, unmeasured, http, upstream.remaining, now)
     if state["pending"] and notifiers:
         for entry in state["pending"]:
             if not (entry.get("queued_at") or entry.get("first_attempt_at")):
@@ -997,7 +994,7 @@ def _run_pass(
             kev=kev,
             **language_kwargs,
         )
-    if unmeasured and ask_later:
+    if unmeasured:
         _add_estimates(cfg, state, unmeasured, http, upstream.remaining, now)
     newly_parked = len(state["parked"]) - parked_before
     sent = queued - len(state["pending"]) - newly_parked

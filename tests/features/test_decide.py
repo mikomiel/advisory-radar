@@ -14,19 +14,16 @@ from test_level_rule import NOW, RCE, client
 from advisory_radar import cli, core, decide, pipeline, watchlist
 from advisory_radar import http as http_module
 from advisory_radar.config import ConfigError, DecisionModel, load_config, secret_values
-from advisory_radar.messages import CATALOGUE
 from advisory_radar.sources import RssSource
 from advisory_radar.state import save_state
-from advisory_radar.web import _advisory_token, _estimates
+from advisory_radar.web import _advisory_token
 
-DAY = 86400
 CVE = "CVE-2099-0001"
 URL = "https://model.example.com"
 KEY = "synthetic-model-key"
 TEXT = "A flaw in the parser lets a remote attacker run code."
 NETWORK = {"attack_vector": "network", "impact": "code_execution", "needs_login": "no", "needs_user_action": "no"}
 SILENT = dict.fromkeys(NETWORK, "not_stated")
-LINE = "Model estimate, not a measured score: reachable over the network; code execution; no login; no user action"
 
 
 def jev(answers, **extra):
@@ -138,67 +135,30 @@ SEND = "warnings: immediately\n"
 # --- the label ---------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("extra", ["", SEND], ids=["panel", "sent"])
 @pytest.mark.parametrize(
     ("protocol", "answer"),
     [("systemone", jev(NETWORK)), ("systemone", basal(NETWORK)), ("openai-compatible", chat(NETWORK))],
     ids=["jev", "basal", "chat"],
 )
-def test_the_label_is_one_more_line_of_the_message_and_changes_nothing_else(tmp_path, protocol, answer):
-    [(title, body)], plain = run(tmp_path / "off", Net({CVE: None}), model=False, extra=SEND)
+def test_the_label_is_kept_with_the_watched_cve_and_changes_nothing_else(tmp_path, protocol, answer, extra):
+    sent, plain = run(tmp_path / "off", Net({CVE: None}), model=False, extra=extra)
     net = Net({CVE: None}, answer)
-    [(labelled_title, labelled)], state = run(tmp_path / "on", net, extra=SEND, protocol=protocol)
-    before, link = body.rsplit("  \n", 1)
-    assert labelled_title == title
-    assert labelled == f"{before}  \n{LINE}. Model: synthetic-1  \n{link}"
-    [event] = state["deliveries"].values()
-    estimate = event.pop("estimate")
-    assert estimate == {"at": NOW, "cve": CVE, "model": "synthetic-1", "answers": NETWORK}
-    # The id of a delivery is a digest of its content, so it is the one other thing that differs.
-    assert [event] == list(plain.pop("deliveries").values())
-    del state["deliveries"], state["seen"][CVE]["delivery"], plain["seen"][CVE]["delivery"]
+    labelled, state = run(tmp_path / "on", net, extra=extra, protocol=protocol)
+    assert labelled == sent and len(sent) == bool(extra)
+    assert state["watch"][CVE].pop("estimate") == {"at": NOW, "model": "synthetic-1", "answers": NETWORK}
     assert state == plain
 
 
-def test_a_warning_in_the_panel_keeps_the_label_in_its_note(tmp_path):
-    sent, plain = run(tmp_path / "off", Net({CVE: None}), model=False)
-    labelled, state = run(tmp_path / "on", Net({CVE: None}, jev(NETWORK)))
-    assert sent == labelled == []
-    assert state["unsent"][0].pop("estimate")["answers"] == NETWORK
-    assert state == plain
-
-
-def test_both_languages_and_what_the_text_does_not_say(tmp_path):
-    [(_, body)], _ = run(tmp_path / "pl", Net({CVE: None}, jev(NETWORK)), extra=SEND + "language: pl\n")
-    assert (
-        "Szacunek modelu, nie zmierzona ocena: atak przez sieć; wykonanie kodu; bez logowania; bez działania "
-        "użytkownika. Model: synthetic-1" in body
-    )
+def test_what_the_text_does_not_say_is_left_out(tmp_path):
     partly = {**SILENT, "impact": "denial_of_service"}
-    [(_, body)], _ = run(tmp_path / "part", Net({CVE: None}, jev(partly)), extra=SEND)
-    assert "not a measured score: denial of service. Model" in body
-    [(_, body)], state = run(tmp_path / "none", Net({CVE: None}, jev(SILENT)), extra=SEND)
-    assert "Model" not in body and "estimate" not in json.dumps(state)
-    for language in CATALOGUE:
-        for name, (_, options) in decide.QUESTIONS.items():
-            for option in set(options) - {decide.NOT_STATED}:
-                assert decide.words(language, {name: option})
-
-
-def test_the_label_gives_way_to_the_message():
-    def labelled(body, title="T", model="m" * 100):
-        entry = {"title": title, "body": body}
-        core.add_estimate(entry, CVE, NETWORK, model, NOW, "en")
-        assert entry["estimate"]["model"] == model, "the page has it whether or not the message has room"
-        return entry["body"]
-
-    link = "<https://vendor.example.com/a>"
-    assert labelled(f"\nOne  \n{link}") == f"\nOne  \n{LINE}. Model: {'m' * 100}  \n{link}"
-    assert labelled("\nOne") == f"\nOne  \n{LINE}. Model: {'m' * 100}"
-    middle = "x" * 200
-    assert labelled(f"\n{middle}  \n{link}") == f"\n{middle}  \n{LINE}  \n{link}", "the model id goes first"
-    for full in (f"\n{'x' * 330}  \n{link}", f"\n1  \n2  \n3  \n{link}"):
-        assert labelled(full) == full
-    assert "a\\_b\\*" in labelled("\nOne", model="a_b*")
+    _, state = run(tmp_path / "part", Net({CVE: None}, jev(partly)))
+    assert decide.words(state["watch"][CVE]["estimate"]["answers"]) == "denial of service"
+    _, state = run(tmp_path / "none", Net({CVE: None}, jev(SILENT)))
+    assert "estimate" not in json.dumps(state)
+    for name, (_, options) in decide.QUESTIONS.items():
+        for option in set(options) - {decide.NOT_STATED}:
+            assert decide.words({name: option})
 
 
 # --- failures ----------------------------------------------------------------------------------
@@ -250,8 +210,7 @@ def test_a_failure_leaves_the_pass_as_it_is_with_the_feature_off(tmp_path, proto
         on = Net({CVE: None, "CVE-2099-0002": (9.8, RCE)}, answer)
         assert run(tmp_path / f"on{name}", on, extra=extra, protocol=protocol) == (sent, plain)
         assert on.requests == off.requests and off.asked == []
-    # A critical message goes first, so the run that sends every warning has nothing left to label.
-    assert len(on.asked) == 1 and decide.last_error
+        assert len(on.asked) == 1 and decide.last_error
     assert KEY not in caplog.text and "IGNORE" not in caplog.text and "cannot help" not in caplog.text
 
 
@@ -385,7 +344,7 @@ def test_five_calls_at_most_and_none_after_two_failures_in_a_row(tmp_path):
     rows = {f"CVE-2099-{number:04}": None for number in range(1, 9)}
     net = Net(rows, jev(NETWORK))
     _, state = run(tmp_path / "five", net)
-    assert len(net.asked) == decide.MAX_CALLS == sum("estimate" in note for note in state["unsent"])
+    assert len(net.asked) == decide.MAX_CALLS == sum("estimate" in entry for entry in state["watch"].values())
     down = Net(rows, (500, {}, b""))
     run(tmp_path / "down", down)
     assert len(down.asked) == decide.MAX_FAILURES
@@ -411,82 +370,53 @@ def test_the_calls_stay_inside_the_timeout_and_the_pass_budget(tmp_path):
     assert ceilings == [10, 7], "the timeout, then what is left of 600 s, then no call"
 
 
-def test_a_critical_message_never_waits_for_the_model(tmp_path):
+def test_no_message_waits_for_the_model(tmp_path):
     rows = {CVE: None, "CVE-2099-0002": (9.8, RCE)}
-    net = Net(rows, jev(NETWORK))
-    _, state = run(tmp_path / "panel", net)
-    assert net.order == ["critical", "model"]
-    assert core.unsent_note(state, CVE)["estimate"]["answers"] == NETWORK
-    sending = Net(rows, jev(NETWORK))
-    sent, _ = run(tmp_path / "send", sending, extra=SEND)
-    assert sending.order == ["critical", "warning"] and "Model" not in str(sent), "it went without a label"
-    # A warning that the refused critical left untouched is still to be sent, so it can have one.
+    for name, extra, order in (("panel", "", ["critical"]), ("send", SEND, ["critical", "warning"])):
+        net = Net(rows, jev(NETWORK))
+        _, state = run(tmp_path / name, net, extra=extra)
+        assert net.order == [*order, "model"] and state["watch"][CVE]["estimate"]["answers"] == NETWORK
+    # A message that is still in the queue is not on record as watched, so there is nothing to label.
     refused = Net(rows, jev(NETWORK))
     _, state = run(tmp_path / "refused", refused, extra=SEND, status=500)
-    assert refused.order == ["critical", "model"]
-    assert [LINE in entry["body"] for entry in state["pending"]] == [
-        entry["tag"] == "warning" for entry in state["pending"]
-    ]
-    # A warning that the channel refused keeps its text for the next try.
-    tried = Net(rows, jev(NETWORK))
-    _, state = run(tmp_path / "tried", tried, extra=SEND, status={"critical": 200, "warning": 500})
-    [entry] = state["pending"]
-    assert entry["tag"] == "warning" and entry["first_attempt_at"] == NOW
-    assert tried.asked == [] and LINE not in entry["body"] and "estimate" not in entry
+    assert refused.asked == [] and len(state["pending"]) == 2
 
 
 # --- the pages ---------------------------------------------------------------------------------
 
 
-def test_the_pages_show_the_label_and_call_it_earlier_once_a_score_is_known(tmp_path):
+def test_the_pages_show_the_label_until_a_score_is_known(tmp_path):
     for name, extra in (("panel", ""), ("send", SEND)):
         folder = tmp_path / name
         _, state = run(folder, Net({CVE: None}, jev(NETWORK)), extra=extra)
         web = client(folder, state=state)
-        page = f"/advisories/{_advisory_token(CVE)}"
-        for path in (page, "/inbox"):
+        pages = (f"/advisories/{_advisory_token(CVE)}", "/inbox")
+        for path in pages:
             shown = web.get(path).text
             assert "Model estimate, not a measured score" in shown and "code execution; no login" in shown
-            assert "model synthetic-1, 2099-05-14" in shown and "Earlier model" not in shown
-        scored = copy.deepcopy(state)
+            assert "model synthetic-1, 2099-05-14" in shown
+        scored, watched, aliased, other = (copy.deepcopy(state) for _ in range(4))
         scored["cache"][CVE]["cvss"] = 6.5
-        watched = copy.deepcopy(state)
         watched["watch"][CVE]["cvss"] = 6.5
-        ended = {**copy.deepcopy(state), "watch": {}, "cache": {}}
         # The severity of a GHSA that arrived later is in its cached record.
-        aliased, other = (copy.deepcopy(state) for _ in range(2))
         advisory = {"at": NOW, "cves": [CVE], "cvss": 7.0, "complete": True, "withdrawn": False, "evidence": None}
         aliased["cache"]["GHSA-aaaa-bbbb-cccc"] = advisory
         other["cache"]["GHSA-aaaa-bbbb-cccc"] = {**advisory, "cves": ["CVE-2099-0002"]}
         other["cache"]["GHSA-dddd-eeee-ffff"] = {**advisory, "cvss": None}
-        save_state(folder / "state.json", other)
-        assert "Earlier model" not in web.get(page).text + web.get("/inbox").text
-        for later in (scored, watched, ended, aliased):
+        for later, visible in ((other, True), (scored, False), (watched, False), (aliased, False)):
             save_state(folder / "state.json", later)
-            for path in (page, "/inbox"):
-                shown = web.get(path).text
-                assert "Earlier model estimate, may be out of date" in shown and "not a measured score" not in shown
-
-
-def test_a_queued_label_is_current_and_the_newest_of_two_is_shown():
-    def held(at, impact):
-        return {"cves": [CVE], "estimate": {"at": at, "cve": CVE, "answers": {"impact": impact}}}
-
-    old, new = held(NOW - DAY, "data_access"), held(NOW, "code_execution")
-    for first, last in ((old, new), (new, old)):
-        label, text = _estimates({"unsent": [first], "pending": [last]})[CVE]
-        assert label == "Model estimate, not a measured score", "it is queued, though no longer watched"
-        assert text.startswith("code execution")
+            for path in pages:
+                assert ("Model estimate" in web.get(path).text) is visible
 
 
 @pytest.mark.parametrize(
     "damage",
-    [None, "x", [], {}, {"cve": [CVE]}, {"cve": CVE, "answers": "x"}, {"cve": CVE, "answers": {"impact": ["<b>"]}},
-     {"cve": CVE, "answers": {"impact": "<b>"}, "at": "x", "model": 3}],
+    [None, "x", [], {}, {"answers": "x"}, {"answers": {"impact": ["<b>"]}},
+     {"answers": {"impact": "<b>"}, "at": "x", "model": 3}],
 )  # fmt: skip
 def test_a_damaged_label_is_not_shown(tmp_path, damage):
     _, state = run(tmp_path, Net({CVE: None}, jev(NETWORK)))
-    state["unsent"][0]["estimate"] = damage
+    state["watch"][CVE]["estimate"] = damage
     answer = client(tmp_path, state=state).get("/inbox")
     assert answer.status_code == 200 and "odel estimate" not in answer.text
 

@@ -40,7 +40,7 @@ from collections.abc import Callable, Collection, Container, Iterable, Iterator,
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import adobe, decide, delivery, enrichment, messages, routing
+from . import adobe, delivery, enrichment, messages, routing
 from .config import ADOBE_SOURCE_ID, Thresholds
 from .feeds import FeedExport
 from .feeds import parse_feed as parse_greader
@@ -2282,25 +2282,6 @@ def render(
     return _fit(build, link)
 
 
-def add_estimate(target: dict, cve: str, answers: Mapping[str, str], model: str, now: int, language: str) -> None:
-    """Keep a model's label with a queued message or a panel note, and add its line to the message if there is room.
-
-    The message keeps every line it has: the label first loses the model id, and then it is left out.
-    """
-    target["estimate"] = {"at": now, "cve": cve, "model": model, "answers": dict(answers)}
-    if "body" not in target:
-        return
-    line = messages.text(language, "estimate.line", facts=decide.words(language, answers))
-    named = messages.text(language, "estimate.model", model=_inline(model))
-    lines = target["body"][1:].split(_BREAK)
-    at = len(lines) - lines[-1].startswith("<")  # The link stays last; feed text cannot start with a bare "<".
-    for label in (f"{line}. {named}", line):
-        body = "\n" + _BREAK.join([*lines[:at], label, *lines[at:]])
-        if len(target["title"]) + len(body) <= MESSAGE_CHARS and body.count("\n") < 5:
-            target["body"] = body
-            return
-
-
 # --------------------------------------------------------------------------
 # State
 
@@ -2396,8 +2377,6 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
     told = _kev_cves(entry)
     if told is not None:
         snapshot["kev_cves"] = told
-    if "estimate" in entry:
-        snapshot["estimate"] = entry["estimate"]
     return snapshot
 
 
@@ -3144,7 +3123,7 @@ def classify_new(
     last_ok: int = 0,
     out_of_time: Callable[[], bool] = _never,
     panel: bool = False,
-    unmeasured: list[tuple[str, str, dict]] | None = None,
+    unmeasured: list[tuple[str, str]] | None = None,
 ) -> list[Item]:
     """Queue the items nobody has seen, oldest first, until the delivery cap, the lookup budget or the pass budget.
 
@@ -3180,8 +3159,8 @@ def classify_new(
     ``panel`` is ``warnings: panel``: an item judged a warning is recorded with its reason instead of queued, unless
     nothing could ever measure it again (``_stays_measurable``).
 
-    ``unmeasured``, when given, receives (CVE, its description, the queued message or the panel note) of each warning
-    whose deciding CVE has no score, for ``decide``.
+    ``unmeasured``, when given, receives (CVE, its description) of each warning whose deciding CVE has no score, for
+    ``decide``.
 
     Returns the candidates left unclassified. The caller must carry them to the next pass: the feed window
     advances past them, so without that they can rotate out of the export unrecorded.
@@ -3538,8 +3517,7 @@ def classify_new(
             and decider.label is None
             and (description := intel.descriptions.get(decider.identifier))
         ):
-            kept = unsent_note(state, decider.identifier) if in_panel else queued
-            unmeasured.append((decider.identifier, description, kept))
+            unmeasured.append((decider.identifier, description))
         claimed.update(ids)
         LOG.info(
             "classified %s as %s%s",
