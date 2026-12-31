@@ -640,14 +640,14 @@ takes `${NAME}` or `${NAME_FILE}` (a notifier's also takes [the value itself](#s
 `headers`, is named as such. Every other key a configured entry carries stays as written when its
 row is saved.
 
-A refused save of the Sources or the Notifiers form gives the page back with that form as it was
+A refused save of the Sources, the Notifiers or the Routes form gives the page back with that form as it was
 typed, the reason, fresh form state and nothing written. So does a test of an unsaved source that
 fails or cannot start, except that it gives back only the new-source block: the rows are drawn
 from what is saved, because the test was not about them and the page may be older than a save.
 Plain fields come back as typed. A credential field comes back only when it holds a whole
 `${NAME}` reference: a literal secret is never shown again, and a reference is never
 replaced by the value it names. Where a notifier's credential may be typed, its field always comes back
-empty and the page asks for the value again. The Settings, Risk thresholds and Routes forms and the OPML
+empty and the page asks for the value again. The Settings and Risk thresholds forms and the OPML
 import are not catalogue-driven and still answer a refusal with a short page that keeps nothing of
 what was typed. A form that went stale is still refused with `409`, on the page it always had.
 

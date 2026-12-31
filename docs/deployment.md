@@ -374,10 +374,12 @@ does not list under overlay_references: ADVISORY_RADAR_STORED_SECRET`.
 1. Stop the service and copy the data volume or directory.
 2. Start the service again. On `/config`, take every notifier marked `stored secret` out of the routes and
    the default selection, then remove it. Entering a `${NAME}` reference in place of each stored value works
-   too. Disabling the notifier is not enough. Stop the service. Without the page, delete every entry of the
-   `notifiers` list in `settings.json` that contains `${ADVISORY_RADAR_STORED_SECRET}`, and its id in `routes`
-   and `default`, while the service is stopped; or restore a copy of the data from before the first stored
-   secret.
+   too. Disabling the notifier is not enough. Stop the service. Without the page, stop the service and delete
+   every entry of the `notifiers` list in `settings.json` that contains `${ADVISORY_RADAR_STORED_SECRET}`. Then
+   take its id out of the routing, in the file that holds it: `routes` and `default` are in `settings.json` after
+   a save of the Routes form, otherwise in `config.yml`. Delete a route that names no other notifier, because an
+   empty `notifiers` list is refused. An empty `default` is accepted and means every enabled notifier. Restoring
+   a copy of the data from before the first stored secret works too, if `config.yml` does not name the notifier.
 3. Delete `secrets.json`.
 4. Install the older release and run `advisory-radar check` before you start the service.
 5. Define the notifier again with `${NAME}` or `${NAME_FILE}`.
