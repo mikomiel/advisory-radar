@@ -51,6 +51,11 @@ _EN = {
     # The note under the severity line.
     "note.epss": "Likely exploitation (EPSS), unconfirmed.",
     "note.remote": "CVSS >= {cvss}, remote attack, no privileges, no user interaction (CVSS vector).",
+    # Both cases of the rule: a vector that says so, or CISA's SSVC values. No score, because it may be unmeasured.
+    "note.takeover": "Remote takeover risk: reachable over the network with no login and no user action, or rated "
+    "automatable with total impact by CISA (SSVC).",
+    "note.login": "Remote takeover risk for anyone with an account: reachable over the network with a login and no "
+    "other user's action.",
     "note.incomplete": "Incomplete severity data; treated as unknown.",
     "note.ghsa_decides": "An advisory in this item without a CVE id decides the severity.",
     "note.enrich_failed": "The CVE list could not be read from the source; severity unknown.",
@@ -59,8 +64,13 @@ _EN = {
     "change.ssvc": "Change: CISA recorded active exploitation (SSVC).",
     "change.epss": "Change: exploitation likelihood (EPSS) at or above {epss}; unconfirmed.",
     "change.remote": "Change: a CVSS >= {cvss} score appeared for a remote, unauthenticated, no-interaction attack.",
+    "change.takeover": "Change: now a remote takeover risk: reachable over the network with no login and no user "
+    "action, or rated automatable with total impact by CISA (SSVC).",
+    "change.login": "Change: now a remote takeover risk for anyone with an account: reachable over the network with a "
+    "login and no other user's action.",
     "escalation.heading": "{cve} now {level}",
     "escalation.before.suppressed": "recorded as LOW and not sent",
+    "escalation.before.low_impact": "recorded and not sent",
     "escalation.before.sent": "sent as a warning",
     "escalation.before.sent_critical": "sent as critical",
     "escalation.before.backlog": "recorded as older news and not sent",
@@ -135,6 +145,10 @@ _PL = {
     "judge.unscored": "{line} (+{count} CVE bez oceny)",
     "note.epss": "Prawdopodobne wykorzystanie (EPSS), niepotwierdzone.",
     "note.remote": "CVSS ≥ {cvss}, atak zdalny bez logowania i bez udziału użytkownika (wektor CVSS).",
+    "note.takeover": "Ryzyko zdalnego przejęcia: atak przez sieć bez logowania i bez udziału użytkownika albo ocena "
+    "CISA (SSVC): atak da się zautomatyzować, a skutek jest całkowity.",
+    "note.login": "Ryzyko zdalnego przejęcia przez każdego, kto ma konto: atak przez sieć po zalogowaniu, bez udziału "
+    "innego użytkownika.",
     "note.incomplete": "Niepełne dane o ważności; traktowane jako nieznane.",
     "note.ghsa_decides": "O ważności decyduje biuletyn w tej pozycji, który nie ma identyfikatora CVE.",
     "note.enrich_failed": "Nie udało się odczytać listy CVE ze źródła; ważność nieznana.",
@@ -144,8 +158,13 @@ _PL = {
     "change.remote": (
         "Zmiana: pojawiła się ocena CVSS ≥ {cvss} dla ataku zdalnego bez logowania i bez udziału użytkownika."
     ),
+    "change.takeover": "Zmiana: teraz to ryzyko zdalnego przejęcia: atak przez sieć bez logowania i bez udziału "
+    "użytkownika albo ocena CISA (SSVC): atak da się zautomatyzować, a skutek jest całkowity.",
+    "change.login": "Zmiana: teraz to ryzyko zdalnego przejęcia przez każdego, kto ma konto: atak przez sieć po "
+    "zalogowaniu, bez udziału innego użytkownika.",
     "escalation.heading": "{cve} teraz {level}",
     "escalation.before.suppressed": "zapisane z niską ważnością i niewysłane",
+    "escalation.before.low_impact": "zapisane i niewysłane",
     "escalation.before.sent": "wysłane jako ostrzeżenie",
     "escalation.before.sent_critical": "wysłane jako krytyczne",
     "escalation.before.backlog": "zapisane jako starsza wiadomość i niewysłane",

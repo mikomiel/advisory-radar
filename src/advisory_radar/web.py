@@ -28,7 +28,7 @@ import urllib.parse
 import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.message import Message
 from email.parser import HeaderParser
@@ -64,6 +64,7 @@ from .config import (
     THRESHOLD_KEYS,
     Config,
     ConfigError,
+    Thresholds,
     _bool_option,
     config_from_document,
     enabled_flag,
@@ -290,6 +291,27 @@ _RUN_NOTICES = {
     2: ("warning", "A pass is already running. Nothing was sent and nothing was changed."),
     -1: ("warning", "Running a pass is not available in this process."),
 }
+
+
+def _rule_notice(cfg: Config, state: Mapping) -> str:
+    """Says once after an upgrade that the level rule changed; empty on an installation that never had the old one.
+
+    The sign is a watch entry that the old rule judged, now or before its re-evaluation (``rule_changed``), so the
+    notice leaves with the last of them. Stating ``level_rule`` ends it at once.
+    """
+    watch = state.get("watch")
+    entries = [entry for entry in watch.values() if isinstance(entry, dict)] if isinstance(watch, dict) else []
+    if "level_rule" in cfg.raw or not any(
+        entry.get("rule_changed") is True or Thresholds.from_snapshot(entry.get("thresholds")).level_rule == "cvss"
+        for entry in entries
+    ):
+        return ""
+    return _notice(
+        "<strong>The rule that decides the level of an advisory changed.</strong> Critical now means a remote takeover "
+        "risk or known exploitation, and an advisory that can only stop a service, or has a low impact, is recorded "
+        "and not sent. What you were already told stays as it is. <code>level_rule: cvss</code> in config.yml restores "
+        "the old rule, and <code>level_rule: takeover</code> keeps the new one and hides this notice."
+    )
 
 
 def _run_notice(code: int | None) -> str:
@@ -1246,7 +1268,7 @@ def _transport_text(row: Mapping) -> str:
         "delivered": "accepted by a channel",
         "dropped": "dropped before delivery",
         "filtered": "out of scope",
-        "suppressed": "below the alert threshold",
+        "suppressed": "recorded, not sent",
         "backlog": "older than the backlog window",
         "alias": "an alias already recorded",
         "not-security": "not a security advisory",
@@ -3472,6 +3494,7 @@ def create_app(
                 )
                 for identifier, reason in runtime.cfg.missing_secrets.items()
             )
+            + _rule_notice(runtime.cfg, state)
             + "<div class='pass'>"
             + pass_line
             + f"<p class='muted small'>attempted {attempted_text} · completed {completed_text} · "
@@ -6254,6 +6277,30 @@ def create_app(
             for entry in sources
             if isinstance(entry, dict) and isinstance(entry.get("id"), str)
         )
+        rule = runtime.cfg.thresholds
+        if rule.level_rule == "takeover":
+            rule_text = (
+                "A CVE is <b>critical</b> when it is in KEV, when CISA records active exploitation or rates it "
+                "automatable with total impact, or when a CVSS vector with a score of "
+                f"{core.TAKEOVER_CVSS} or more says that it can be attacked over the network with no login and no user "
+                "action, with a high impact on confidentiality or integrity. That bar is fixed. The first two numbers "
+                "decide only together: a CVSS at or above the first with an EPSS score at or above the second is "
+                "critical too. A completely measured CVE is recorded and watched but never sent when no vector "
+                "states a high impact on confidentiality or integrity, CISA does not rate its technical impact total, "
+                "and either every vector could be read or the score is below the third number."
+            )
+            if rule.include_login_required:
+                rule_text += (
+                    " <code>include_login_required</code> is on: the same attack with a login is critical from a score "
+                    f"of {core.LOGIN_CVSS}."
+                )
+        else:
+            rule_text = (
+                "A CVE is <b>critical</b> when it is in KEV, when CISA records active "
+                "exploitation, or when its CVSS is at or above the first number with a remote, unauthenticated, "
+                "no-interaction vector, or an EPSS score at or above the second. A completely measured CVE below the "
+                "third is recorded and watched but never sent."
+            )
         source_threshold_table = (
             "<div class='scroll'><table><tr><th scope='col'>Source</th>"
             "<th scope='col'>Critical at CVSS</th><th scope='col'>Critical at EPSS</th>"
@@ -6383,10 +6430,9 @@ def create_app(
             "<input type='text' name='threshold:suppress_below_cvss' size='5' "
             f"value='{threshold_text('suppress_below_cvss')}'></label>"
             "</div>"
-            "<p class='muted small'>A CVE is <b>critical</b> when it is in KEV, when CISA records active "
-            "exploitation, or when its CVSS is at or above the first number with a remote, unauthenticated, "
-            "no-interaction vector, or an EPSS score at or above the second. A completely measured CVE below the "
-            "third is recorded and watched but never sent. An empty field uses the YAML value. A change applies "
+            f"<p class='muted small'>Level rule in force: <b>{esc(rule.level_rule)}</b> (<code>level_rule</code> in "
+            "config.yml; this page does not change it).</p>"
+            f"<p class='muted small'>{rule_text} An empty field uses the YAML value. A change applies "
             "to the next pass, and it re-baselines what is already watched instead of sending the backlog out."
             "</p>"
             "<h3>Per-source overrides</h3>"
@@ -7269,6 +7315,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="kind must be empty or escalation")
         escalation = kind == "escalation"
         remote = request.query_params.get("remote") == "1"
+        vector = (request.query_params.get("vector") or "").strip()
         source = (request.query_params.get("source") or "").strip()
         product = (request.query_params.get("product") or "").strip()
         # A rule can match on the advisory's identifiers, so they are an input of the routing answer, not a
@@ -7291,17 +7338,23 @@ def create_app(
         # The source decides which rules judge the item, exactly as the pass does: its own block if it states
         # one, the global block for a source that does not or an id this configuration does not define.
         thresholds = cfg.thresholds_for(source)
+        takeover = thresholds.level_rule == "takeover"
         if "preview" in request.query_params:
             facts = core.CveFacts(cvss, ssvc or None, epss, None, True, remote_unauth=remote)
-            level, reason = core.level_of(facts, kev_choice == "yes", kev_choice != "unknown", thresholds=thresholds)
+            if takeover:
+                # The typed score and vector are the one provider statement; without a vector it is an unreadable one.
+                stated = cvss is not None or vector
+                facts = replace(facts, evidence={"cvss": [["preview", "", cvss, vector]] if stated else []})
+            # An escalation never comes from an unread catalogue alone (``core.reevaluate``).
+            kev_known = kev_choice != "unknown" or (takeover and escalation)
+            level, reason = core.level_of(facts, kev_choice == "yes", kev_known, thresholds=thresholds)
             line = core.metrics_line(cvss, epss, None, ssvc or None, kev_choice == "yes")
             # An escalation says what changed since the first message, not why the CVE is critical.
             note = core.change_note(reason, thresholds) if escalation else core.reason_note(reason, thresholds)
             # ``core.reevaluate`` queues an escalation for a CVE that now judges critical, or warning with a measured
-            # score at or above the floor. For any other facts it records the verdict and sends nothing.
-            escalates = level == "critical" or (
-                level == "warning" and cvss is not None and cvss >= thresholds.suppress_below_cvss
-            )
+            # score at or above the floor or a high impact. For any other facts it records the verdict and sends
+            # nothing.
+            escalates = level == "critical" or (level == "warning" and core.warning_is_news(facts, thresholds))
             # An escalation is about one CVE, the one its watch entry is keyed by, and names no other identifier.
             escalated = sorted({identifier.upper() for identifier in identifiers if core.CVE_RE.fullmatch(identifier)})
             decisions = {
@@ -7311,9 +7364,27 @@ def create_app(
                 "no-interaction vector.",
                 "epss": f"CVSS is at or above {thresholds.critical_cvss} and EPSS is at or above "
                 f"{thresholds.critical_epss}.",
+                "takeover": "the vector says that it can be attacked over the network with no login and no user "
+                "action, with a high impact on confidentiality or integrity, and the score is at or above "
+                f"{core.TAKEOVER_CVSS}.",
+                "login": "the vector says that anyone with a login can attack it over the network, with a high impact "
+                f"on confidentiality or integrity, and the score is at or above {core.LOGIN_CVSS}.",
             }
             if reason in decisions:
                 why = decisions[reason]
+            elif takeover:
+                if escalation:
+                    outcome = (
+                        "but a CVE whose first message recorded it as suppressed is escalated as a warning"
+                        if escalates
+                        else "so no escalation is queued"
+                    )
+                elif level == "suppressed":
+                    outcome = "so it is recorded and watched and no message is sent"
+                else:
+                    outcome = "so it is sent as a warning"
+                detail = core.level_detail(facts, kev_known, thresholds=thresholds)
+                why = f"no critical rule matches ({detail}), {outcome}."
             elif escalation and not escalates:
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and the score is unknown or "
@@ -7506,6 +7577,26 @@ def create_app(
                 + "</p>"
                 + destination
             )
+        if takeover:
+            attack = (
+                f"<label>CVSS vector<input type='text' name='vector' size='44' value='{esc(vector)}' "
+                "placeholder='CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H'></label>"
+            )
+            assumed = (
+                "<p class='muted small'>The preview judges one vector and assumes that no other provider gave one and "
+                "that CISA gave no Automatable or Technical Impact value. A real CVE is judged by all of them.</p>"
+            )
+            if remote:
+                assumed += _notice(
+                    "The takeover rule does not read the <code>remote=1</code> of this link. Give the CVSS vector.",
+                    "warning",
+                )
+        else:
+            attack = (
+                "<label class='check'><input type='checkbox' name='remote' value='1'"
+                f"{' checked' if remote else ''}> remote, unauthenticated, no interaction</label>"
+            )
+            assumed = ""
         form = (
             "<form method='get' action='/thresholds'>"
             "<div class='fields'>"
@@ -7514,10 +7605,8 @@ def create_app(
             f"<label>KEV<select name='kev'>{choice('', 'not in KEV', kev_choice)}"
             f"{choice('yes', 'in KEV', kev_choice)}{choice('unknown', 'catalog unknown', kev_choice)}</select></label>"
             f"<label>SSVC<select name='ssvc'>{choice('', 'none', ssvc)}{choice('active', 'active', ssvc)}"
-            "</select></label>"
-            "<label class='check'><input type='checkbox' name='remote' value='1'"
-            f"{' checked' if remote else ''}> remote, unauthenticated, no interaction</label>"
-            "</div>"
+            f"</select></label>{attack}"
+            f"</div>{assumed}"
             "<div class='fields'>"
             f"<label>Message kind<select name='kind'>{choice('', 'New advisory', kind)}"
             f"{choice('escalation', 'Escalation', kind)}</select></label>"
@@ -7542,6 +7631,19 @@ def create_app(
             f"<b>{thresholds.critical_epss}</b>, suppressed below CVSS "
             f"<b>{thresholds.suppress_below_cvss}</b>"
         )
+        if takeover:
+            thresholds_now = (
+                "level rule <b>takeover</b>, critical for a remote takeover vector at CVSS "
+                f"<b>{core.TAKEOVER_CVSS}</b>, "
+                + (
+                    f"for one that needs a login at CVSS <b>{core.LOGIN_CVSS}</b>, "
+                    if thresholds.include_login_required
+                    else ""
+                )
+                + f"or at CVSS <b>{thresholds.critical_cvss}</b> with EPSS <b>{thresholds.critical_epss}</b>, "
+                "suppressed when no vector states a high impact on confidentiality or integrity, or below CVSS "
+                f"<b>{thresholds.suppress_below_cvss}</b> without one"
+            )
         # Naming the source's own block matters: the same advisory is critical under one and a warning under the
         # other, so a preview that did not say which numbers it used would be true only by accident.
         scope = (

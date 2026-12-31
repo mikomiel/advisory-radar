@@ -166,6 +166,11 @@ MAX_UNSENT_LINK = 300
 #: The newest notes kept, whatever their age: the first read of many long feeds must not multiply the state document.
 MAX_UNSENT = 5000
 
+#: The bars of the ``takeover`` rule (``critical_reason``). Constants, not settings: ``critical_cvss`` moves only the
+#: EPSS rule and the ``cvss`` rule.
+TAKEOVER_CVSS = 8.0
+LOGIN_CVSS = 9.0
+
 RANK = {"suppressed": 0, "warning": 1, "critical": 2}
 
 
@@ -482,9 +487,11 @@ class CveFacts:
     #: one that spends the budget counts for each of them. It is no failure of a provider, but unlike a lookup that
     #: never began it spent the budget, so a caller that orders its work must give it a turn.
     interrupted: bool = False
-    #: What the providers said, before it was reduced to the fields above (see ``cve_org_evidence``). No rule reads it
-    #: yet. ``None`` when nothing was looked up, or an earlier release cached the facts.
+    #: What the providers said, before it was reduced to the fields above (see ``cve_org_evidence``). The
+    #: ``takeover`` rule reads it. ``None`` when nothing was looked up, or an earlier release cached the facts.
     evidence: dict | None = None
+    #: The CVSS rows of the OSV advisories on record that alias the CVE: one more provider beside ``evidence``.
+    advisory_rows: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -495,6 +502,8 @@ class OsvFacts:
     #: OSV keeps serving a withdrawn record. The lifecycle is retained, but that record is not evidence of a
     #: current severity: it carries no ``cvss`` and makes no completeness claim.
     withdrawn: bool = False
+    #: The CVSS rows and CWE ids of the record, as in ``CveFacts.evidence``.
+    evidence: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -526,6 +535,81 @@ def remote_unauth(vector: object) -> bool:
     vector has no ``PR`` or ``UI`` token and never qualifies.
     """
     return isinstance(vector, str) and {"AV:N", "PR:N", "UI:N"} <= set(vector.split("/"))
+
+
+#: The metric tokens that say High (v2: Complete) confidentiality or integrity. Each name means this in every CVSS
+#: version that has it, so one set serves them all.
+_HIGH_IMPACT = frozenset({"C:H", "I:H", "VC:H", "VI:H", "SC:H", "SI:H", "C:C", "I:C"})
+_HIGH_AVAILABILITY = frozenset({"A:H", "VA:H", "SA:H"})
+#: Who can attack: the three metrics that must hold exactly these values.
+_TAKEOVER_REACH = frozenset({"AV:N", "PR:N", "UI:N"})
+_LOGIN_REACH = frozenset({"AV:N", "PR:L", "UI:N"})
+_V3_BASE = {"AV": "NALP", "AC": "LH", "PR": "NLH", "UI": "NR", "S": "UC", "C": "HLN", "I": "HLN", "A": "HLN"}
+_V4_BASE = {"AV": "NALP", "AC": "LH", "AT": "NP", "PR": "NLH", "UI": "NPA"} | dict.fromkeys(
+    ("VC", "VI", "VA", "SC", "SI", "SA"), "HLN"
+)
+#: The mandatory metrics, with their values, of each vector that can prove that an impact is not High.
+_BASE_METRICS = {"CVSS:3.0": _V3_BASE, "CVSS:3.1": _V3_BASE, "CVSS:4.0": _V4_BASE}
+
+
+@dataclass(frozen=True)
+class _Vector:
+    """One provider's CVSS row, read by exact metric tokens."""
+
+    score: float | None
+    tokens: frozenset[str]
+    #: The whole v3.x or v4.0 vector was understood. Only then does a token it lacks say anything: a truncated,
+    #: contradictory or v2 vector never proves a low impact.
+    readable: bool
+
+    @property
+    def high(self) -> bool:
+        return not self.tokens.isdisjoint(_HIGH_IMPACT)
+
+    @property
+    def reach(self) -> frozenset[str]:
+        """Its attack vector, privilege and interaction tokens; empty unless it states each of the three once."""
+        found = [token for token in self.tokens if token.partition(":")[0] in ("AV", "PR", "UI")]
+        clear = sorted(token.partition(":")[0] for token in found) == ["AV", "PR", "UI"]
+        return frozenset(found if clear else ())
+
+
+def _total_impact(facts: CveFacts) -> bool:
+    """Whether CISA rates the technical impact total: an attacker gets control, whatever the vectors say."""
+    ssvc = facts.evidence.get("ssvc") if isinstance(facts.evidence, dict) else None
+    return isinstance(ssvc, dict) and ssvc.get("Technical Impact") == "total"
+
+
+def _readable(vector: str) -> bool:
+    version, *tokens = vector.split("/")
+    base = _BASE_METRICS.get(version)
+    metrics = dict(token.split(":") for token in tokens if re.fullmatch(r"[A-Z]{1,3}:[A-Za-z]{1,6}", token))
+    return (
+        base is not None
+        and len(metrics) == len(tokens)  # no metric twice, and nothing that is not one
+        and all(name in metrics and metrics[name] in tuple(values) for name, values in base.items())
+    )
+
+
+def _cvss_rows(evidence: Mapping) -> list:
+    """The stored CVSS rows. The state is JSON a person can edit: a damaged list is one unreadable row, not none."""
+    rows = evidence.get("cvss", [])
+    return rows if isinstance(rows, list) else [None]
+
+
+def _vectors(facts: CveFacts) -> list[_Vector] | None:
+    """The CVSS rows on record for a CVE; None when an earlier release stored the facts without them."""
+    if not isinstance(facts.evidence, dict):
+        return None
+    found = []
+    for row in (*_cvss_rows(facts.evidence), *facts.advisory_rows):
+        _, _, score, text = row if isinstance(row, list) and len(row) == 4 else (None, None, None, None)
+        text = text if isinstance(text, str) else ""
+        score = _bounded(score, 0.0, 10.0)
+        found.append(_Vector(facts.cvss if score is None else score, frozenset(text.split("/")), _readable(text)))
+    if len(found) >= MAX_EVIDENCE_ROWS:  # The list was cut there, so what it does not say is unknown.
+        found.append(_Vector(None, frozenset(), False))
+    return found
 
 
 def _best(scores: Sequence[tuple[float, bool]]) -> tuple[float | None, bool]:
@@ -1003,6 +1087,16 @@ class Intel:
                     self._evidence.setdefault(row["cve"].upper(), {})["epss_date"] = day
         return scores
 
+    def _with_advisories(self, facts: dict[str, CveFacts]) -> dict[str, CveFacts]:
+        """``facts`` with ``advisory_rows`` filled from the OSV records in the cache."""
+        for entry in self._cache.values():
+            held = entry.get("evidence")
+            for cve in _stored_list(entry.get("cves")) if isinstance(held, dict) else ():
+                if cve in facts:
+                    fact = facts[cve]
+                    facts[cve] = replace(fact, advisory_rows=(*fact.advisory_rows, *_cvss_rows(held)))
+        return facts
+
     def cves(
         self,
         cves: Sequence[str],
@@ -1047,14 +1141,14 @@ class Intel:
                     evidence=entry.get("evidence"),
                 )
         if not missing:
-            return facts
+            return self._with_advisories(facts)
         if self.out_of_time():
             # Nothing is asked once the pass budget is spent. These are deferred, not failed: a caller that
             # schedules the next attempt must not count them as tried.
             for cve in missing:
                 facts[cve] = CveFacts(None, None, None, None, False)
                 deferred.add(cve)
-            return facts
+            return self._with_advisories(facts)
         self._evidence.clear()
         epss = self._epss(missing[:MAX_EPSS_IDS])
         # There was time left before that request, so a budget that is spent now was spent by it: it was cut, or it
@@ -1121,7 +1215,7 @@ class Intel:
                     "remote_unauth": remote,
                     "evidence": evidence,
                 }
-        return facts
+        return self._with_advisories(facts)
 
     def dsa_cves(self, dsa: str) -> tuple[str, ...] | None:
         """The CVE ids Debian's tracker lists for ``dsa``; ``None`` after any fault, which is logged.
@@ -1288,6 +1382,7 @@ class Intel:
                 entry["cvss"],
                 bool(entry.get("complete", True)),
                 bool(entry.get("withdrawn", False)),
+                entry.get("evidence"),
             )
         status, document = self._get(OSV_URL + ghsa)
         if status == 404:
@@ -1330,30 +1425,52 @@ class Intel:
             ),
             "cwe": _cwes(specific.get("cwe_ids")),
         }
+        kept = None if withdrawn else evidence  # A withdrawn record is no evidence of a current severity.
         self._cache[ghsa] = {
             "at": int(self._clock()),
             "cves": list(cves),
             "cvss": cvss,
             "complete": complete,
             "withdrawn": withdrawn,
-            # A withdrawn record is no evidence of a current severity.
-            "evidence": None if withdrawn else evidence,
+            "evidence": kept,
         }
-        return OsvFacts(cves, cvss, complete, withdrawn)
+        return OsvFacts(cves, cvss, complete, withdrawn, kept)
 
 
 # --------------------------------------------------------------------------
 # Routing
 
 
+#: Every reason ``critical_reason`` gives. An item with several critical CVEs shows the one whose reason comes first.
+CRITICAL_REASONS = ("kev", "ssvc", "takeover", "remote", "login", "epss")
+
+
 def critical_reason(facts: CveFacts, kev: bool, *, thresholds: Thresholds) -> str | None:
-    """``kev`` | ``ssvc`` | ``remote`` | ``epss`` (first match wins), else None."""
+    """One of ``CRITICAL_REASONS`` (first match wins), else None.
+
+    ``takeover`` and ``login`` belong to the ``takeover`` rule, ``remote`` to the ``cvss`` rule. ``remote`` also judges
+    facts that an earlier release stored without vectors.
+    """
     if kev:
         return "kev"
     if facts.ssvc == "active":
         return "ssvc"
+    vectors = _vectors(facts) if thresholds.level_rule == "takeover" else None
+    if vectors is not None:
+
+        def reached(reach: frozenset[str], bar: float) -> bool:
+            return any(v.high and v.reach == reach and v.score is not None and v.score >= bar for v in vectors)
+
+        ssvc = facts.evidence.get("ssvc")
+        ssvc = ssvc if isinstance(ssvc, dict) else {}
+        if reached(_TAKEOVER_REACH, TAKEOVER_CVSS) or (
+            ssvc.get("Automatable") == "yes" and ssvc.get("Technical Impact") == "total"
+        ):
+            return "takeover"
+        if thresholds.include_login_required and reached(_LOGIN_REACH, LOGIN_CVSS):
+            return "login"
     if facts.cvss is not None and facts.cvss >= thresholds.critical_cvss:
-        if facts.remote_unauth:
+        if facts.remote_unauth and vectors is None:
             return "remote"
         if facts.epss is not None and facts.epss >= thresholds.critical_epss:
             return "epss"
@@ -1379,8 +1496,8 @@ def reason_note(
     """
     if reason == "remote":
         return remote_note(thresholds, language=language)
-    if reason == "epss":
-        return messages.text(language, "note.epss")
+    if reason in ("takeover", "login", "epss"):
+        return messages.text(language, f"note.{reason}")
     return ""
 
 
@@ -1388,10 +1505,8 @@ def change_note(
     reason: str | None, thresholds: Thresholds = DEFAULT_THRESHOLDS, *, language: str = DEFAULT_LANGUAGE
 ) -> str:
     """The note an escalation carries: what changed since the first message, not why the CVE is critical."""
-    if reason == "kev":
-        return messages.text(language, "change.kev")
-    if reason == "ssvc":
-        return messages.text(language, "change.ssvc")
+    if reason in ("kev", "ssvc", "takeover", "login"):
+        return messages.text(language, f"change.{reason}")
     if reason == "epss":
         return messages.text(language, "change.epss", epss=thresholds.critical_epss)
     if reason == "remote":
@@ -1407,14 +1522,69 @@ def level_of(
     *,
     thresholds: Thresholds,
 ) -> tuple[str, str | None]:
-    """(``critical`` | ``warning`` | ``suppressed``, why critical). Unknown is a warning."""
+    """(``critical`` | ``warning`` | ``suppressed``, why critical). Unknown is a warning.
+
+    The ``takeover`` rule also suppresses a scored CVE, whatever its score, when every vector was read and none has a
+    High confidentiality or integrity impact. One with such an impact is never suppressed, however low its score.
+    """
     reason = critical_reason(facts, kev, thresholds=thresholds)
     if reason:
         return "critical", reason
     cvss = facts.cvss if facts.cvss is not None else fallback_cvss
-    if facts.complete and kev_known and cvss is not None and cvss < thresholds.suppress_below_cvss:
-        return "suppressed", None
-    return "warning", None
+    if not facts.complete or not kev_known or cvss is None:
+        return "warning", None
+    suppress = cvss < thresholds.suppress_below_cvss
+    if thresholds.level_rule == "takeover":
+        vectors = _vectors(facts) or []
+        harmless = facts.cvss is not None and bool(vectors) and all(v.readable for v in vectors)
+        suppress = (suppress or harmless) and not any(v.high for v in vectors) and not _total_impact(facts)
+    return ("suppressed" if suppress else "warning"), None
+
+
+def warning_is_news(facts: CveFacts, thresholds: Thresholds) -> bool:
+    """Whether a CVE that is a warning now can raise one that was recorded without a message.
+
+    A score at the floor is, and so is what keeps the ``takeover`` rule from suppressing a lower one. An unknown score
+    alone is not: the CVE was recorded on the score of an OSV advisory, and nothing changed.
+    """
+    if facts.cvss is not None and facts.cvss >= thresholds.suppress_below_cvss:
+        return True
+    return thresholds.level_rule == "takeover" and (any(v.high for v in _vectors(facts) or []) or _total_impact(facts))
+
+
+def level_detail(
+    facts: CveFacts, kev_known: bool, fallback_cvss: float | None = None, *, thresholds: Thresholds
+) -> str:
+    """Why the ``takeover`` rule did not make a CVE critical, in a few English words for the pages.
+
+    Of several vectors with a High impact, the one with the fewest obstacles speaks.
+    """
+    suppressed = level_of(facts, False, kev_known, fallback_cvss, thresholds=thresholds)[0] == "suppressed"
+    if not facts.complete:
+        return "not fully measured"
+    if facts.cvss is None and not suppressed:
+        return "not scored yet"
+    vectors = _vectors(facts) or []
+    reaches = [v.reach for v in vectors if v.high]
+    for tokens, text in (
+        (_TAKEOVER_REACH, f"score below {TAKEOVER_CVSS}"),
+        ({"AV:N", "UI:N"}, "needs a login"),
+        ({"AV:N", "PR:N"}, "needs user interaction"),
+        ({"AV:N"}, "needs a login and user interaction"),
+        ({"AV:A"}, "adjacent network only"),
+    ):
+        if any(tokens <= reach for reach in reaches):
+            return text
+    if any(reaches):
+        return "local access only"
+    if _total_impact(facts):
+        return "total impact by CISA, not known to be automatable"
+    if not kev_known:
+        return "KEV catalogue not read"
+    if vectors and all(v.readable for v in vectors):
+        denial = any(not v.tokens.isdisjoint(_HIGH_AVAILABILITY) for v in vectors)
+        return "denial of service only" if denial else "low impact"
+    return f"score below {thresholds.suppress_below_cvss:g}" if suppressed else "no readable CVSS vector"
 
 
 def metrics_line(
@@ -1455,6 +1625,32 @@ class Verdict:
     #: CVEs that were never enriched in this pass (past the lookup cap). They are watched for KEV only, which
     #: costs no request, so a later KEV addition still escalates them.
     skipped: tuple[str, ...] = ()
+    #: Why a suppressed item was not sent: its distinct ``level_detail`` texts. Empty under the ``cvss`` rule.
+    why: str = ""
+
+
+def _ghsa_level(
+    score: float, evidence: dict | None, complete: bool, kev_known: bool, thresholds: Thresholds
+) -> tuple[str, str | None, str]:
+    """(level, why critical, ``level_detail``) of a scored advisory without a CVE id, from its OSV label's score.
+
+    A record without a vector says nothing the ``takeover`` rule could read, so the numbers decide, as they do under
+    the ``cvss`` rule. A CRITICAL label whose vector cannot be read stays critical for the same reason.
+    """
+    facts = CveFacts(score, None, None, None, complete, evidence=evidence)
+    takeover = thresholds.level_rule == "takeover"
+    vectors = [v for v in _vectors(facts) or [] if v.tokens != {""}] if takeover else []
+    if score >= thresholds.critical_cvss and not any(v.readable for v in vectors):
+        return "critical", None, ""
+    if not vectors:
+        level = "suppressed" if complete and score < thresholds.suppress_below_cvss else "warning"
+        return level, None, f"score below {thresholds.suppress_below_cvss:g}" if takeover else ""
+    level, reason = level_of(facts, False, kev_known, thresholds=thresholds)
+    return level, reason, level_detail(facts, kev_known, thresholds=thresholds)
+
+
+def _joined(reasons: Iterable[str]) -> str:
+    return ", ".join(dict.fromkeys(reasons))
 
 
 def _cvss_floor(facts: CveFacts) -> float:
@@ -1471,6 +1667,7 @@ def judge(
     osv_fallbacks: Mapping[str, float] | None = None,
     independent_ghsa_cvss: float | None = None,
     osv_scores_are_aliased: bool = False,
+    independent_ghsas: Sequence[tuple[float, dict | None]] = (),
     *,
     thresholds: Thresholds,
     language: str = DEFAULT_LANGUAGE,
@@ -1481,7 +1678,21 @@ def judge(
     that advisory was never measured, so the item can be a warning or critical but never suppressed.
     ``language`` is the language of the verdict's own text (the severity line and the note); the tag and the
     levels are the same in every language.
+
+    ``independent_ghsas`` holds (label score, evidence) of each advisory without a CVE id. ``independent_ghsa_cvss``
+    alone is one such advisory without evidence.
     """
+    if not independent_ghsas and independent_ghsa_cvss is not None:
+        independent_ghsas = ((independent_ghsa_cvss, None),)
+    advisories = [
+        (score, *_ghsa_level(score, evidence, osv_complete, kev_known, thresholds))
+        for score, evidence in independent_ghsas
+    ]
+    # The advisory that decides is the one shown.
+    ghsa_score, ghsa_level, ghsa_reason, _ = max(
+        advisories, key=lambda found: (RANK[found[1]], found[0]), default=(None, "", None, "")
+    )
+    ghsa_why = [why for *_, why in advisories]
     incomplete_note = messages.text(language, "note.incomplete")
 
     def osv_line(score: float | None) -> str:
@@ -1489,19 +1700,14 @@ def judge(
         return metrics_line(score, None, None, None, False, approximate=True, language=language)
 
     if not cves:
-        if independent_ghsa_cvss is not None:
+        if ghsa_score is not None:
             # An alias-free advisory carries its own severity, whatever else the item mentions. Once it
             # exists, the aggregate score is not used: part of it may belong to an already-claimed CVE.
-            if independent_ghsa_cvss >= thresholds.critical_cvss:
-                return Verdict("critical", (), osv_line(independent_ghsa_cvss), "")
-            if osv_complete and independent_ghsa_cvss < thresholds.suppress_below_cvss:
-                return Verdict("suppressed", (), osv_line(independent_ghsa_cvss), "")
-            return Verdict(
-                "warning",
-                (),
-                osv_line(independent_ghsa_cvss),
-                "" if osv_complete else incomplete_note,
-            )
+            note = reason_note(ghsa_reason, thresholds, language=language)
+            if ghsa_level == "warning" and not osv_complete:
+                note = incomplete_note
+            why = _joined(ghsa_why) if ghsa_level == "suppressed" else ""
+            return Verdict(ghsa_level, (), osv_line(ghsa_score), note, why=why)
         if osv_scores_are_aliased:
             # Every scored advisory aliases a CVE that is not being judged here (it was already claimed), so
             # the OSV label is not independent evidence about this item: keep it visible as unknown.
@@ -1534,7 +1740,7 @@ def judge(
     skipped_cves = tuple(cve for cve, fact in facts.items() if fact.skipped)
     critical = [cve for cve in cves if judged[cve][0] == "critical"]
     if critical:
-        shown = min(critical, key=lambda cve: ("kev", "ssvc", "remote", "epss").index(judged[cve][1] or "epss"))
+        shown = min(critical, key=lambda cve: CRITICAL_REASONS.index(judged[cve][1] or "epss"))
         tag = "critical"
     else:
         shown = max(cves, key=lambda cve: _cvss_floor(facts[cve]))
@@ -1544,13 +1750,13 @@ def judge(
             tag = "warning"
             levels = tuple((cve, "warning") for cve, _ in levels)
     ghsa_decides = False
-    if independent_ghsa_cvss is not None:
+    if ghsa_score is not None:
         # An alias-free GHSA carries its own severity: a LOW CVE beside it must not hide it, and an aliased
         # GHSA (whose score is already represented by its CVE) must not override the CVE's own score.
-        if independent_ghsa_cvss >= thresholds.critical_cvss:
+        if ghsa_level == "critical":
             tag = "critical"
             ghsa_decides = True
-        elif tag == "suppressed" and independent_ghsa_cvss >= thresholds.suppress_below_cvss:
+        elif tag == "suppressed" and ghsa_level == "warning":
             # Both components are measured and both are LOW: keep the suppression. Only a second advisory
             # above the LOW floor is news.
             tag = "warning"
@@ -1571,7 +1777,7 @@ def judge(
     )
     if ghsa_decides:
         # The deciding evidence is the GHSA's OSV label, not the CVE we happen to show beside it.
-        line = messages.text(language, "judge.ghsa_severity", score=f"{independent_ghsa_cvss:g}", line=line)
+        line = messages.text(language, "judge.ghsa_severity", score=f"{ghsa_score:g}", line=line)
     if len(cves) > 1:
         line = messages.text(language, "judge.more_cves", cve=shown, line=line, count=len(cves) - 1)
     unscored = sum(1 for cve in cves if not facts[cve].complete)
@@ -1582,7 +1788,11 @@ def judge(
         note = messages.text(language, "note.ghsa_decides")
     if tag == "warning" and (not osv_complete or any(not facts[cve].complete for cve in cves)):
         note = incomplete_note
-    return Verdict(tag, levels, line, note, skipped_cves)
+    why = ""
+    if tag == "suppressed" and thresholds.level_rule == "takeover":
+        details = (level_detail(facts[cve], kev_known, fallbacks.get(cve), thresholds=thresholds) for cve in cves)
+        why = _joined([*details, *ghsa_why])
+    return Verdict(tag, levels, line, note, skipped_cves, why)
 
 
 # --------------------------------------------------------------------------
@@ -2153,7 +2363,8 @@ def _suppressed(
     # An identifier another message owns keeps that message's history: a suppressed message must not
     # record a co-named advisory as suppressed and make it look like this message judged it.
     own = [identifier for identifier in ids if identifier not in claimed]
-    _unsent(state, own, item, "suppressed", f"below CVSS {thresholds.suppress_below_cvss:g}: {verdict.line}", now)
+    why = verdict.why or f"below CVSS {thresholds.suppress_below_cvss:g}"
+    _unsent(state, own, item, "suppressed", f"{why}: {verdict.line}", now)
     for cve, level in verdict.levels:
         watch = {
             "since": now,
@@ -2651,9 +2862,8 @@ def classify_new(
         osv_complete = True
         #: CVE -> the score of the GHSA that aliases it, so one advisory's LOW cannot judge another's CVE.
         osv_fallbacks: dict[str, float] = {}
-        independent_ghsa_cvss: float | None = None
+        independent_ghsas: list[tuple[float, dict | None]] = []
         aliased_scored = False
-        independent_scored = False
         if len(ghsas) > MAX_ITEM_GHSA_LOOKUPS:
             osv_complete = False  # the rest were not looked up, so nothing here is a complete measurement
         for ghsa in ghsas[:MAX_ITEM_GHSA_LOOKUPS]:
@@ -2670,8 +2880,7 @@ def classify_new(
                         osv_fallbacks[alias] = max(osv_fallbacks.get(alias, 0.0), osv.cvss)
                 elif not claimed_advisory:
                     # An alias-free advisory is its own severity evidence.
-                    independent_scored = True
-                    independent_ghsa_cvss = max(independent_ghsa_cvss or 0.0, osv.cvss)
+                    independent_ghsas.append((osv.cvss, osv.evidence))
         vendor_ids = [identifier for identifier in explicit if identifier.startswith(("PSA-", "DSA-"))]
         # Every explicit identifier is an identity: an unclaimed GHSA must not be hidden behind a CVE that
         # an earlier message already claimed.
@@ -2711,8 +2920,8 @@ def classify_new(
             osv_cvss,
             osv_complete and not unenriched,
             osv_fallbacks=osv_fallbacks,
-            independent_ghsa_cvss=independent_ghsa_cvss,
-            osv_scores_are_aliased=aliased_scored and not independent_scored,
+            independent_ghsas=independent_ghsas,
+            osv_scores_are_aliased=aliased_scored and not independent_ghsas,
             thresholds=thresholds,
             language=language,
         )
@@ -2839,6 +3048,25 @@ def _score_is_new(entry: dict, thresholds: Thresholds) -> bool:
     return "cvss" in entry and (entry["cvss"] is None or entry["cvss"] < thresholds.critical_cvss)
 
 
+def _former_rule_alerts(entry: dict, facts: CveFacts, kev: bool, judged_by: Thresholds, *, first_score: bool) -> bool:
+    """True when the rule that judged a watched CVE so far would raise it on the facts of this look.
+
+    A rule changes everywhere at once, by an upgrade too, and the facts of a CVE can change in the same look. That
+    change is news, and the silent switch must not swallow it when the new rule reports it too: the caller sends only
+    what the new rule puts above the level that the reader knows. An unread KEV catalogue is no fact.
+    """
+    if facts.cvss is None:
+        return False
+    if first_score:
+        return True
+    level, reason = level_of(facts, kev, True, thresholds=judged_by)
+    if reason == "remote" and not _score_is_new(entry, judged_by):
+        level, _ = level_of(replace(facts, remote_unauth=False), kev, True, thresholds=judged_by)
+    if level == "warning" and not warning_is_news(facts, judged_by):
+        return False
+    return _rank(level) > max(_rank(entry.get("level")), _rank(entry.get("judged")))
+
+
 def _entry_thresholds(entry: dict, default: Thresholds, overrides: Mapping[str, Thresholds] | None) -> Thresholds:
     """The numbers that judge one watch entry: those of the source that queued it, or the global block.
 
@@ -2873,8 +3101,10 @@ def reevaluate(
     asked again sooner than daily. Each needs NVD, so that call comes after classification and takes at most
     ``enrichment.NVD_PER_PASS`` of the requests that are left: a new item never loses its measurement to them.
 
-    The remote-and-unauthenticated rule alone escalates only a CVE whose score was new (``_score_is_new``): a rule
-    that changed since the first message is not a change in the world. KEV, SSVC and EPSS escalate as before.
+    Under the ``cvss`` rule, the remote-and-unauthenticated test alone escalates only a CVE whose score was new
+    (``_score_is_new``): a rule that changed since the first message is not a change in the world. KEV, SSVC and EPSS
+    escalate as before. The ``takeover`` rule needs no such test: an entry records the rule that judged it, so a rise
+    under the same rule is new evidence.
 
     ``work`` is the capped CVEs the caller chose to measure now (``enrichment.select``), whatever their daily clock
     says; they are judged exactly like a due CVE, so one that turns out critical is escalated once. ``outcomes``
@@ -2918,6 +3148,9 @@ def reevaluate(
         ]
     if not (due or drain or quick or kev_only_due):
         return
+    # Read before the lookups replace the cache: the CVEs that no complete measurement gave a score so far.
+    cache = state.get("cache") or {}
+    unscored_before = {cve for cve in (*due, *drain, *quick) if (cache.get(cve) or watch[cve]).get("cvss", 0) is None}
     deferred: set[str] = set()
     facts = intel.cves(due, force=True, deferred=deferred) if due else {}
     if drain:
@@ -2968,27 +3201,42 @@ def reevaluate(
             continue
         entry["last_eval"] = now
         level, reason = level_of(current, cve in kev, kev_known, thresholds=entry_thresholds)
+        if (
+            entry_thresholds.level_rule == "takeover"
+            and level == "warning"
+            and not kev_known
+            and level_of(current, False, True, thresholds=entry_thresholds)[0] == "suppressed"
+        ):
+            continue  # Only the unread catalogue makes it a warning, and that is no news about the CVE.
         # Two levels, deliberately kept apart: ``level`` is what the reader was last told, and ``judged`` is what
         # the numbers in force now make of the CVE, whether or not anything was sent. A re-baseline raises only
         # the second, so it stays silent -- while later evidence (KEV, SSVC) can still escalate against the first.
         told = _rank(entry.get("level"))
         judged_by = Thresholds.from_snapshot(entry.get("thresholds"))
         entry["thresholds"] = entry_thresholds.snapshot()
+        if judged_by.level_rule != entry_thresholds.level_rule:
+            entry["rule_changed"] = True  # For the dashboard's notice; it leaves with the entry.
         evidence = reason in ("kev", "ssvc") and _rank(level) > told
-        if judged_by != entry_thresholds:
+        if judged_by.level_rule != entry_thresholds.level_rule and _former_rule_alerts(
+            entry, current, cve in kev, judged_by, first_score=level == "critical" and cve in unscored_before
+        ):
+            evidence = _rank(level) > told
+        # Compared as recorded: a setting that the rule in force does not read is no change of rules.
+        if judged_by.snapshot() != entry["thresholds"] and not evidence:
+            # A settings edit is not a change in the world, so it must not look like one. With evidence only the
+            # delivery raises ``judged``, so that a message that is dropped on its way is queued again.
             entry["judged"] = level
-            if not evidence:
-                # A settings edit is not a change in the world, so it must not look like one.
-                LOG.info("reevaluate: %s recorded as %s under changed thresholds; nothing sent", cve, level)
-                continue
-        held = reason == "remote" and not _score_is_new(entry, entry_thresholds)
+            LOG.info("reevaluate: %s recorded as %s under changed thresholds; nothing sent", cve, level)
+            continue
+        held = (
+            entry_thresholds.level_rule == "cvss" and reason == "remote" and not _score_is_new(entry, entry_thresholds)
+        )
         if held:  # Judge again without the remote rule, so EPSS can still escalate.
             level, reason = level_of(
                 replace(current, remote_unauth=False), cve in kev, kev_known, thresholds=entry_thresholds
             )
-        if level == "warning" and not (
-            current.cvss is not None and current.cvss >= entry_thresholds.suppress_below_cvss
-        ):
+            evidence = evidence and _rank(level) > told
+        if level == "warning" and not warning_is_news(current, entry_thresholds):
             continue  # Still unscored or LOW: not an escalation.
         if _rank(level) <= max(told, _rank(entry.get("judged"))) and not evidence:
             if held and entry["level"] != "critical":
@@ -3010,7 +3258,11 @@ def reevaluate(
             current,
             change_note(reason, entry_thresholds, language=language),
             now,
-            before="suppressed" if entry["level"] == "suppressed" else "sent",
+            before="sent"
+            if entry["level"] != "suppressed"
+            else "low_impact"
+            if entry_thresholds.level_rule == "takeover"
+            else "suppressed",
             since=entry["since"],
             title=entry["title"],
             link=entry["link"],
@@ -3202,6 +3454,8 @@ def sweep_kev(
         scores = first.get("scores")
         score = scores.get(cve) if isinstance(scores, dict) else watch.get("cvss")
         entry_thresholds = rules(cve, first)
+        if before == "suppressed" and entry_thresholds.level_rule == "takeover":
+            before = "low_impact"  # This rule suppresses by impact too, whatever the score.
         _queue_escalation(
             state,
             cve,
