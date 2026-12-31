@@ -102,6 +102,7 @@ def test_a_generated_delivery_has_the_keys_a_real_delivery_writes():
         "title": "WARNING: CVE-2026-1 in widget",
         "ids": ["CVE-2026-1"],
         "cves": ["CVE-2026-1"],
+        "kev_cves": [],
         "queued_at": 100,
     }
 

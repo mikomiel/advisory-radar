@@ -249,6 +249,40 @@ def test_kev_load_fresh_and_fallback():
         assert kev3 == kev and known3 is False
 
 
+def test_kev_days_are_cached_beside_the_ids_and_a_cache_without_them_is_fetched_whole(tmp_path):
+    import json
+
+    from advisory_radar.kev import KEV_CACHE_SCHEMA, load_kev
+    from advisory_radar.state import save_state
+
+    cache = tmp_path / "kev.json"
+    rows = [{"cveID": "cve-2099-1001", "dateAdded": "1970-01-11"}, {"cveID": "CVE-2099-1002", "dateAdded": "soon"}]
+    asked: list[dict] = []
+
+    def http(method, url, headers, body):
+        asked.append(headers)
+        if "If-None-Match" in headers:
+            return 304, {}, b""
+        return 200, {"ETag": "e1"}, json.dumps({"vulnerabilities": rows}).encode()
+
+    old = {"schema": KEV_CACHE_SCHEMA, "etag": "e0", "last_modified": "", "cves": ["CVE-2099-1001"]}
+    for damaged in ({}, {"added": ["x"]}, {"added": {"CVE-2099-1001": 7}}):
+        save_state(cache, {**old, **damaged})
+        added: dict[str, int] = {}
+        load_kev(http, cache, save=True, added=added)
+        assert "If-None-Match" not in asked[-1], "a 304 would leave the days unknown"
+        assert added == {"CVE-2099-1001": 10}, "a day that cannot be read is left out, not guessed"
+    document = json.loads(cache.read_text())
+    assert document["schema"] == KEV_CACHE_SCHEMA and document["cves"] == ["CVE-2099-1001", "CVE-2099-1002"]
+    added = {}
+    assert load_kev(http, cache, save=True, added=added) == (frozenset(document["cves"]), True)
+    assert asked[-1]["If-None-Match"] == "e1" and added == {"CVE-2099-1001": 10}
+    save_state(cache, old)
+    added = {}
+    assert load_kev(lambda *a: (304, {}, b""), cache, save=True, added=added)[1] is True
+    assert added == {}, "a 304 nobody asked for brings no days"
+
+
 class TestEnvDefaults:
     def test_expand_default_unset_empty_set_and_empty_default(self, tmp_path):
         from advisory_radar.config import _expand, config_from_document

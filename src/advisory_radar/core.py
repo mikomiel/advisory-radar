@@ -90,6 +90,11 @@ DAY = 86400
 CACHE_TTL = DAY
 REEVAL_INTERVAL = DAY
 REEVAL_WINDOW = 14 * DAY
+#: A KEV addition is reported for a CVE seen at any earlier time (``sweep_kev``) until it is this old.
+KEV_SWEEP_DAYS = 30
+#: Messages one pass may queue for such additions; the others stay candidates for the next pass. Below DELIVERY_CAP,
+#: so that a batch of additions leaves new items room to be classified.
+KEV_SWEEP_PER_PASS = 3
 SEED_WINDOW = DAY
 #: An item older than this at first sight is recorded as ``backlog``, not alerted (see ``classify_new``).
 BACKLOG_AGE = 7 * DAY
@@ -233,6 +238,8 @@ class Item:
     title_key: str = ""
     summary_key: str = ""
     text_fields: tuple[tuple[str, str], ...] = ()
+    #: Products are matched on the title alone: the summary, link and source of a KEV row name other products.
+    title_only: bool = False
 
 
 def _normalise_id(match: str) -> str:
@@ -357,12 +364,14 @@ def _matches_product(text: str, host: str, product) -> bool:
     return False
 
 
-def _match_text(item: Item) -> str:
-    """The text that product names are looked up in."""
+def _scope_of(item: Item) -> tuple[str, str]:
+    """The link host and the text that a product, wanted or excluded, is matched against."""
+    if getattr(item, "title_only", False):  # a parsed ``FeedEntry`` is filtered too and has no such field
+        return "", item.title
     text = f"{item.title} {item.summary} {item.source_title}"
     if match := DSA_RE.match(item.title):
         text += f" {match.group(2)} - security update"  # one form for aliases: some feeds write the title with "--"
-    return text
+    return _host(item.link), text
 
 
 def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
@@ -371,9 +380,15 @@ def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     The one implementation of a product match: ``passes_filter`` uses it for scope, and ``classify_new``
     records the result on the queued message so routing can match on it later.
     """
-    host = _host(item.link)
-    text = _match_text(item)
+    host, text = _scope_of(item)
     return tuple(sorted(product.id for product in policy.products if _matches_product(text, host, product)))
+
+
+def _names_excluded(text: str, host: str, policy: Policy) -> bool:
+    by_id = {product.id: product for product in policy.products}
+    # An exclusion may name a product the scope does not define.
+    excluded = (by_id.get(name) or Product(name, (), (), False) for name in policy.excluded_products)
+    return any(_matches_product(text, host, product) for product in excluded)
 
 
 def filter_reason(item: Item, policy: Policy) -> str:
@@ -386,15 +401,9 @@ def filter_reason(item: Item, policy: Policy) -> str:
     dropped, and nginx.org mixes news with security notes. The one implementation of the decision, so the
     page that explains a scope cannot disagree with the pass that applies it.
     """
-    host = _host(item.link)
-    text = _match_text(item)
-    by_id = {product.id: product for product in policy.products}
-    for excluded in policy.excluded_products:
-        product = by_id.get(excluded)
-        if product is None:  # an exclusion may name a product the scope does not define
-            product = Product(excluded, (), (), False)
-        if _matches_product(text, host, product):
-            return "excluded-product"
+    host, text = _scope_of(item)
+    if _names_excluded(text, host, policy):
+        return "excluded-product"
     if host == "lists.debian.org" or item.title.startswith("DSA-"):
         match = DSA_RE.match(item.title)
         if not match:
@@ -1634,13 +1643,37 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
         "outcome": outcome,
     }
     # The message's claim clock travels with the snapshot. A queue entry queued before ``queued_at`` existed
-    # still has its first attempt, and dropping that would hand its identifiers to a message queued later.
+    # still has its first attempt, and dropping that would hand its identifiers to a message queued later. Such a clock
+    # is later than the true one, and ``queued_late`` says so. So it does for an entry without ``kev_cves``: an earlier
+    # release queued it, and may have copied its clock from a later moment without a mark.
     for key in ("queued_at", "first_attempt_at"):
         stamp = entry.get(key)
         if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
             snapshot["queued_at"] = stamp
+            if key != "queued_at" or entry.get("queued_late") or "kev_cves" not in entry:
+                snapshot["queued_late"] = True
             break
+    told = _kev_cves(entry)
+    if told is not None:
+        snapshot["kev_cves"] = told
     return snapshot
+
+
+def _kev_cves(record: Mapping) -> list[str] | None:
+    """The CVEs a queue entry or a delivery snapshot reports as listed in KEV; None when an earlier release wrote it
+    and it does not say which.
+
+    ``kev_cves`` is written on a ``new`` message, which can name listed and unlisted CVEs. ``kev`` is about the whole
+    message, so it answers alone when it is not true or when the message names one CVE, as an escalation does.
+    """
+    if "kev_cves" in record:
+        return _stored_list(record["kev_cves"])
+    if "kev" not in record:
+        return None
+    cves = _stored_list(record.get("cves"))
+    if record["kev"] is not True:
+        return []
+    return cves if len(cves) == 1 else None
 
 
 def _snapshot_id(snapshot: dict) -> str:
@@ -1871,6 +1904,31 @@ def seen_claim_time(record: object, deliveries: object) -> int:
     return at if isinstance(at, int) and not isinstance(at, bool) else 0
 
 
+def _first_sight_is_exact(record: Mapping, deliveries: Mapping) -> bool:
+    """Whether :func:`seen_claim_time` is when the CVE was first seen, and not only a later moment.
+
+    A message queued by a release without ``queued_at`` left its first attempt, release or delivery time. Later releases
+    copied that without a mark, so only a snapshot that says what it told about KEV, as this version writes it, counts.
+    """
+    if record.get("outcome") not in ("delivered", "dropped"):
+        return True  # recorded when it was judged, without a message
+    snapshot = deliveries.get(record.get("delivery"))
+    return isinstance(snapshot, dict) and {"queued_at", "kev_cves"} <= set(snapshot) and "queued_late" not in snapshot
+
+
+def _left_scope(event: Mapping, policy: Policy | None) -> bool:
+    """Whether a delivered message is about a product that is now excluded or no longer in the watchlist.
+
+    Exclusions are matched as for a new item, on the ids it was matched by, its heading and its link.
+    """
+    if policy is None:
+        return False
+    matched = _stored_list(event.get("products"))
+    if _names_excluded(f"{' '.join(matched)} {event.get('source') or ''}", _host(event.get("link") or ""), policy):
+        return True
+    return bool(matched and policy.products) and not set(matched) & {product.id for product in policy.products}
+
+
 def _queue_time(entry: object) -> int:
     """When a queued message entered the queue, from the best clock the state recorded."""
     source = entry if isinstance(entry, dict) else {}
@@ -2069,6 +2127,15 @@ def _log_id(value: str) -> str:
     return log_safe(value)
 
 
+def _backlog_record(identifier: str, now: int, listed: frozenset[str]) -> dict:
+    """The ``seen`` record of history at first sight. ``kev`` marks a CVE that the KEV catalogue already listed then.
+
+    The catalogue dates an addition by the day only, so without the mark ``sweep_kev`` could not tell it from one made
+    later on the same day. An unreadable catalogue (an empty ``listed``) proves nothing and leaves no mark.
+    """
+    return {"at": now, "outcome": "backlog", **({"kev": True} if identifier in listed else {})}
+
+
 def _is_history(item: Item, now: int, last_ok: int, trusted: Collection[str]) -> bool:
     """Whether an item at first sight is old news: older than BACKLOG_AGE and not hidden by an outage.
 
@@ -2147,6 +2214,7 @@ def classify_new(
     advances past them, so without that they can rotate out of the export unrecorded.
     """
     seen: dict = state["seen"]
+    listed = kev if kev_known else frozenset()
     pending: list[dict] = state["pending"]
 
     def sendable(entry: dict) -> bool:
@@ -2181,7 +2249,7 @@ def classify_new(
             first_sight = item.explicit or (f"src:{item.guid}",)
             unclaimed = [identifier for identifier in first_sight if identifier not in claimed]
             for identifier in unclaimed:
-                seen[identifier] = {"at": now, "outcome": "backlog"}
+                seen[identifier] = _backlog_record(identifier, now, listed)
             claimed.update(unclaimed)
             backlog += bool(unclaimed)
             continue
@@ -2194,7 +2262,7 @@ def classify_new(
                 if _is_history(rest, now, last_ok, trusted):
                     unclaimed_rest = [identifier for identifier in first if identifier not in claimed]
                     for identifier in unclaimed_rest:
-                        seen[identifier] = {"at": now, "outcome": "backlog"}
+                        seen[identifier] = _backlog_record(identifier, now, listed)
                     claimed.update(unclaimed_rest)
                     backlog += bool(unclaimed_rest)
                     continue
@@ -2220,7 +2288,7 @@ def classify_new(
         if _is_history(item, now, last_ok, trusted):
             unclaimed = [identifier for identifier in first_sight if identifier not in claimed]
             for identifier in unclaimed:
-                seen[identifier] = {"at": now, "outcome": "backlog"}
+                seen[identifier] = _backlog_record(identifier, now, listed)
             claimed.update(unclaimed)
             backlog += bool(unclaimed)
             continue
@@ -2417,6 +2485,7 @@ def classify_new(
                 "scores": scores,
                 "epss": epss,
                 "kev": kev_membership,
+                "kev_cves": [cve for cve, _ in verdict.levels if cve in kev],
                 "thresholds": thresholds.snapshot(),
                 "source": heading,
                 "link": item.link,
@@ -2630,48 +2699,212 @@ def reevaluate(
             for queued in (*state["pending"], *state.get("parked", ()))
         ):
             continue
-        before = messages.text(
-            language, "escalation.before.suppressed" if entry["level"] == "suppressed" else "escalation.before.sent"
-        )
-        line = metrics_line(current.cvss, current.epss, current.percentile, current.ssvc, cve in kev, language=language)
-        note = change_note(reason, entry_thresholds, language=language)
-        title, body = render(
+        _queue_escalation(
+            state,
+            cve,
             level,
-            messages.text(language, "escalation.heading", cve=cve, level=messages.text(language, f"level.{level}")),
-            [cve],
-            line,
-            note,
-            entry["link"],
-            messages.text(
-                language, "escalation.excerpt", before=before, day=_day(entry["since"]), title=entry["title"]
-            ),
-            None,
-            feed_host,
-            action=messages.text(language, "action.escalation"),
+            current,
+            change_note(reason, entry_thresholds, language=language),
+            now,
+            before="suppressed" if entry["level"] == "suppressed" else "sent",
+            since=entry["since"],
+            title=entry["title"],
+            link=entry["link"],
+            kev=True if cve in kev else (False if kev_known else None),
+            thresholds=entry_thresholds,
+            feed_host=feed_host,
             language=language,
         )
-        # No source_id and no products: an escalation is not a feed item, so routing falls through a
-        # source/product rule to tag, ids or the default. Its measured score travels with it so a numeric
-        # predicate judges what the escalation message reports, and its KEV membership is the fact that decided it.
-        state["pending"].append(
-            {
-                "kind": "escalation",
-                "queued_at": now,
-                "fresh": [cve],
-                "tag": level,
-                "title": title,
-                "body": body,
-                "ids": [cve],
-                "cves": [cve],
-                "levels": {},
-                "scores": {cve: current.cvss},
-                "epss": {cve: current.epss},
-                "kev": True if cve in kev else (False if kev_known else None),
-                "source": entry["title"],
-                "link": entry["link"],
-                "thresholds": entry_thresholds.snapshot(),
-            }
+
+
+def _queue_escalation(
+    state: dict,
+    cve: str,
+    level: str,
+    facts: CveFacts,
+    note: str,
+    now: int,
+    *,
+    before: str,
+    since: int,
+    title: str,
+    link: str,
+    kev: bool | None,
+    thresholds: Thresholds,
+    feed_host: str,
+    language: str,
+) -> None:
+    """Queue the one message that tells a reader a CVE they may know about is now ``level``.
+
+    ``before`` (an ``escalation.before.*`` text), ``since``, ``title`` and ``link`` are what is on record of the first
+    message or, when none was sent, of the first sight.
+    """
+    heading, body = render(
+        level,
+        messages.text(language, "escalation.heading", cve=cve, level=messages.text(language, f"level.{level}")),
+        [cve],
+        metrics_line(facts.cvss, facts.epss, facts.percentile, facts.ssvc, kev is True, language=language),
+        note,
+        link,
+        messages.text(
+            language,
+            "escalation.excerpt",
+            before=messages.text(language, f"escalation.before.{before}"),
+            day=_day(since),
+            title=title,
+        ),
+        None,
+        feed_host,
+        action=messages.text(language, "action.escalation"),
+        language=language,
+    )
+    # No source_id and no products: an escalation is not a feed item, so routing falls through a
+    # source/product rule to tag, ids or the default. Its measured score travels with it so a numeric
+    # predicate judges what the escalation message reports, and its KEV membership is the fact that decided it.
+    state["pending"].append(
+        {
+            "kind": "escalation",
+            "queued_at": now,
+            "fresh": [cve],
+            "tag": level,
+            "title": heading,
+            "body": body,
+            "ids": [cve],
+            "cves": [cve],
+            "levels": {},
+            "scores": {cve: facts.cvss},
+            "epss": {cve: facts.epss},
+            "kev": kev,
+            "source": title,
+            "link": link,
+            "thresholds": thresholds.snapshot(),
+        }
+    )
+
+
+def adobe_kev_told(state: Mapping) -> set[str]:
+    """Every CVE that a message about an Adobe Commerce bulletin reported as listed in KEV, dropped ones included."""
+    adobe_state = state.get("adobe")
+    seen = adobe_state.get("seen") if isinstance(adobe_state, dict) else None
+    records = seen.values() if isinstance(seen, dict) else ()
+    return {cve for record in records if isinstance(record, dict) for cve in _stored_list(record.get("kev_told"))}
+
+
+def _kev_reported(state: Mapping) -> set[str]:
+    """Every CVE that a queued, parked or delivered message already names as listed in KEV."""
+    deliveries = state.get("deliveries")
+    events = deliveries.values() if isinstance(deliveries, dict) else ()
+    messages = (*state["pending"], *state.get("parked", ()), *events)
+    told = {cve for message in messages if isinstance(message, dict) for cve in _kev_cves(message) or ()}
+    return told | adobe_kev_told(state)  # a bulletin's message names no CVE in ``cves``
+
+
+def sweep_kev(
+    state: dict,
+    added: Mapping[str, int],
+    now: int,
+    *,
+    thresholds: Thresholds,
+    source_thresholds: Mapping[str, Thresholds] | None = None,
+    language: str = DEFAULT_LANGUAGE,
+    policy: Policy | None = None,
+    fresh: bool = False,
+    limit: int = KEV_SWEEP_PER_PASS,
+) -> list[str]:
+    """Queue one escalation for each CVE on record that was added to KEV on or after the day it was first seen.
+
+    ``reevaluate`` escalates only what is still watched, and only above the level the reader was told. This compares
+    ``added`` (``kev.load_kev``: CVE -> day) with ``state["seen"]``, which is never pruned, so an addition is reported
+    however long ago the CVE was seen, whether or not anything was sent for it then, and also when it was already sent
+    as critical for another reason. It costs no request, and an empty ``added`` queues nothing.
+
+    Nothing is marked when a message is queued. The delivery events are the record of what was told
+    (``_kev_reported``), and a message in the queue or the parked list still owes its own. A dropped message counts
+    too: the operator who dropped it has seen it. An event that an earlier release wrote does not say which CVEs it
+    named as listed, so it does not count: a second message costs less than a KEV addition nobody hears about. For the
+    same reason a CVE whose first sight is not known exactly (``_first_sight_is_exact``) is taken as seen before it.
+
+    ``policy`` is the scope in force: a CVE is left out when the products its message was matched by have left it. A CVE
+    on record without a message is kept, because nothing says which product it is about.
+
+    ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
+    when its CVE went on record after ``dateAdded``, or as already listed (``_backlog_record``).
+
+    At most ``limit`` messages are queued, and none while ``MAX_PARKED`` critical ones wait: those are never held for
+    quiet hours, so nothing is being delivered. The CVEs still owed after that are returned: the catalogue offers them
+    again in the next pass, except the ``fresh`` ones, which the caller must carry. A ``fresh`` CVE whose first message
+    is still queued or parked, and does not name KEV, is returned as well: its escalation follows that message.
+    """
+    deliveries = state.get("deliveries")
+    deliveries = deliveries if isinstance(deliveries, dict) else {}
+    waiting_entries = (*state["pending"], *state.get("parked", ()))
+    unsent = {identifier for entry in waiting_entries for identifier in entry["ids"]} if fresh else set()
+    owed: dict[str, int] = {}
+    held = set(_stored_list(state.get("kev_waiting")))  # the bound held these back: their time does not run out
+    for cve, day in added.items():
+        if not fresh and now // DAY - day > KEV_SWEEP_DAYS and cve not in held:
+            continue
+        record = state["seen"].get(cve)
+        if record is None and cve in unsent:
+            owed[cve] = day
+        if not isinstance(record, dict) or record.get("outcome") == "filtered":
+            continue
+        # The first sight is when the first message was queued: quiet hours may have held it past the addition.
+        late = record.get("kev") is not True and (
+            day >= seen_claim_time(record, deliveries) // DAY or not _first_sight_is_exact(record, deliveries)
         )
+        if (fresh or late) and not _left_scope(deliveries.get(record.get("delivery")) or {}, policy):
+            owed[cve] = day
+
+    def rules(cve: str, event: dict) -> Thresholds:
+        return _entry_thresholds(state["watch"].get(cve) or event, thresholds, source_thresholds)
+
+    for cve in owed.keys() & _kev_reported(state):
+        del owed[cve]
+    # Oldest addition first: it is the next one to leave the window.
+    ordered = sorted(owed, key=lambda cve: (owed[cve], cve))
+    room = max(0, MAX_PARKED - sum(entry.get("tag") == "critical" for entry in state["pending"]))
+    ready = [cve for cve in ordered if cve in state["seen"]][: min(limit, room)]
+    for cve in ready:
+        record = state["seen"][cve]
+        reference = record.get("delivery")
+        first = deliveries.get(reference) if isinstance(reference, str) else None
+        first = first if isinstance(first, dict) else {}
+        watch = state["watch"].get(cve) or {}
+        outcome = record.get("outcome")
+        if outcome == "delivered" and first:
+            # The message's own tag is its worst level, which may be another CVE's: it counts for a single CVE only.
+            levels = first.get("levels")
+            alone = first.get("tag") if _stored_list(first.get("cves")) == [cve] else None
+            level = levels.get(cve) if isinstance(levels, dict) and levels else alone
+            before = {"critical": "sent_critical", "warning": "sent", "suppressed": "suppressed"}.get(level, "recorded")
+        else:
+            before = outcome if outcome in ("suppressed", "backlog") else "recorded"
+        scores = first.get("scores")
+        score = scores.get(cve) if isinstance(scores, dict) else watch.get("cvss")
+        entry_thresholds = rules(cve, first)
+        _queue_escalation(
+            state,
+            cve,
+            "critical",
+            CveFacts(_number(score), None, None, None, False),
+            change_note("kev", entry_thresholds, language=language),
+            now,
+            before=before,
+            since=_event_at(record),
+            title=str(first.get("source") or watch.get("title") or cve),
+            link=str(first.get("link") or watch.get("link") or ""),
+            kev=True,
+            thresholds=entry_thresholds,
+            feed_host="",
+            language=language,
+        )
+    waiting = [cve for cve in ordered if cve not in ready]
+    if added and not fresh:  # an empty catalogue was not read, so it settles nothing
+        state["kev_waiting"] = waiting
+    if waiting:
+        LOG.info("kev: %d more late addition(s) wait for the next pass", len(waiting))
+    return waiting
 
 
 # --------------------------------------------------------------------------
@@ -2997,6 +3230,9 @@ def adobe_pass(
     fresh = outstanding[:MAX_ADOBE_NEW]
     followed = 0
     queued = 0
+    # Another bulletin can hold the same CVE, and the ``kev`` source reports one itself when this pass was off or failed
+    # for too long.
+    reported = _kev_reported(state)
     for bulletin in bulletins:
         record = seen.get(bulletin.apsb)
         if record is None:
@@ -3007,9 +3243,14 @@ def adobe_pass(
             if kev_known:
                 record["exploited"] = bool(listed)
             continue
-        if listed and not record["exploited"]:
-            state["pending"].append(_queued(_adobe_kev_message(bulletin, listed, language), now))
-            record["exploited"] = True
+        if not listed or record["exploited"]:
+            continue
+        news = [cve for cve in listed if cve not in reported]
+        reported.update(news)
+        record["kev_told"] = listed  # kept here, because the delivery events are pruned
+        if news:
+            state["pending"].append(_queued(_adobe_kev_message(bulletin, news, language), now))
+            record["exploited"] = True  # the ``kev`` source reports the CVEs that are added after this
             followed += 1
     for bulletin in fresh:
         detail = _adobe_detail(http, bulletin.apsb)
@@ -3048,6 +3289,8 @@ def adobe_pass(
             _queued(_adobe_new_message(bulletin, detail, exploited, language, kev_listed=kev_listed), now)
         )
         seen[bulletin.apsb] = {"cves": cves, "at": now, "exploited": exploited == "yes"}
+        if kev_listed:
+            seen[bulletin.apsb]["kev_told"] = [cve for cve in cves if cve in kev]
         queued += 1
     if retry:
         stored["retry"] = retry
@@ -3089,6 +3332,8 @@ def item_to_state(item: Item) -> dict:
         row["summary_key"] = item.summary_key
     if item.text_fields:
         row["text_fields"] = dict(item.text_fields)
+    if item.title_only:
+        row["title_only"] = True
     return row
 
 
@@ -3132,6 +3377,7 @@ def item_from_state(row: object) -> Item:
         str(data.get("source_title", "")),
         str(data.get("source_url", "")),
         **stored_text_keys(data),
+        title_only=data.get("title_only") is True,
     )
 
 
@@ -3152,12 +3398,14 @@ def deliver(
     quiet_hours: delivery.QuietHours | None = None,
     language: str = DEFAULT_LANGUAGE,
     inventory_status: Callable[[dict], str | None] | None = None,
+    kev: Collection[str] = frozenset(),
 ) -> bool:
     """Deliver up to DELIVERY_CAP pending messages; False on a failed pass.
 
     The window is the queue taken critical-first (:func:`_critical_first`): a stable sort, so each class keeps
     its queue order and a queue without a critical message is offered exactly as before. A critical advisory
-    therefore never waits behind a window's worth of warnings.
+    therefore never waits behind a window's worth of warnings. Inside each class, and in the order the window is
+    then sent, the messages that name a CVE in ``kev`` (the catalogue of this pass) go first (:func:`_kev_first`).
 
     The guarantee a failure may not break: a refused payload that carries no critical advisory never prevents a
     payload that carries a critical advisory from being tried in the same pass. A payload is what one POST
@@ -3219,6 +3467,7 @@ def deliver(
             default=default,
             enabled_ids=enabled_ids,
             inventory_status=inventory_status,
+            kev=kev,
         )
     else:
         delivered = _deliver_grouped(
@@ -3234,6 +3483,7 @@ def deliver(
             quiet_hours=quiet_hours,
             language=language,
             inventory_status=inventory_status,
+            kev=kev,
         )
     return delivered and parked
 
@@ -3259,6 +3509,19 @@ def _critical_first(entries: Sequence[dict]) -> list[dict]:
     return sorted(entries, key=lambda entry: not _is_critical(entry))
 
 
+def _kev_first(entries: Sequence[dict], kev: Collection[str]) -> list[dict]:
+    """The entries with those that name a KEV CVE first; stable, like :func:`_critical_first`.
+
+    Applied before the critical-first sort, it orders each class; applied to the window, it orders the sends. A warning
+    that waited while its CVE was listed thus goes out before the rest of the window, but takes no critical's place in
+    it.
+    """
+    return sorted(
+        entries,
+        key=lambda entry: not (entry.get("kev") is True or any(cve in kev for cve in _stored_list(entry.get("cves")))),
+    )
+
+
 def _worst_failure(statuses: Sequence[int]) -> int:
     """The status to record for an entry that did not reach every channel: the highest one that was not a success.
 
@@ -3282,6 +3545,7 @@ def _deliver_each(
     default: Sequence[str],
     enabled_ids: list[str],
     inventory_status: Callable[[dict], str | None] | None = None,
+    kev: Collection[str] = frozenset(),
 ) -> bool:
     """The pre-digest delivery loop, kept whole: one message at a time, each with its own routing and attempts.
 
@@ -3291,7 +3555,7 @@ def _deliver_each(
     only a critical one is tried (the rule of :func:`deliver`). A warning it skips is left as found.
     """
     failed = False
-    for entry in delivery_window(state, now):
+    for entry in delivery_window(state, now, kev=kev):
         if failed and not _is_critical(entry):
             continue  # not tried after a failure: no attempt, no first-attempt time, nothing written to it
         entry.setdefault("first_attempt_at", now)
@@ -3377,6 +3641,7 @@ def _deliver_grouped(
     quiet_hours: delivery.QuietHours | None,
     language: str,
     inventory_status: Callable[[dict], str | None] | None = None,
+    kev: Collection[str] = frozenset(),
 ) -> bool:
     """Deliver this pass's messages by routing group, batching each group through :func:`delivery.plan`.
 
@@ -3402,7 +3667,7 @@ def _deliver_grouped(
     cannot keep another group's critical from being tried.
     """
     failed = False
-    window = delivery_window(state, now, quiet_hours)
+    window = delivery_window(state, now, quiet_hours, kev)
     groups: dict[frozenset[str], list[dict]] = {}
     targets_by_group: dict[frozenset[str], list] = {}
     for entry in window:
@@ -3576,16 +3841,20 @@ def _exhausted(entry: Mapping) -> bool:
     return entry.get("attempts", 0) >= MAX_DELIVERY_ATTEMPTS
 
 
-def delivery_window(state: dict, now: int, quiet_hours: delivery.QuietHours | None = None) -> list[dict]:
-    """The queued messages a pass may send now, critical first and at most DELIVERY_CAP of them.
+def delivery_window(
+    state: dict, now: int, quiet_hours: delivery.QuietHours | None = None, kev: Collection[str] = ()
+) -> list[dict]:
+    """The queued messages a pass may send now, at most DELIVERY_CAP of them, in the order they are sent.
 
+    Critical messages get a place first; those that name a CVE in ``kev`` go first within a class and in the sending.
     The cap counts neither a held message nor one with no attempt left: both stay queued. ``dry-run`` prints this list.
     """
-    return [
+    window = [
         entry
-        for entry in _critical_first(state["pending"])
+        for entry in _critical_first(_kev_first(state["pending"], kev))
         if not _exhausted(entry) and not delivery.is_held(now, entry, quiet_hours)
     ][:DELIVERY_CAP]
+    return _kev_first(window, kev)
 
 
 def _park_exhausted(state: dict, now: int) -> bool:
@@ -3642,7 +3911,7 @@ def _released(entry: dict) -> dict:
         for key in ("first_attempt_at", "parked_at"):
             stamp = entry.get(key)
             if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
-                released["queued_at"] = stamp
+                released |= {"queued_at": stamp, "queued_late": True}
                 break
     return released
 
@@ -3760,13 +4029,14 @@ def _audit_ids(entry: dict) -> str:
     return ",".join(shown[:MAX_SHOWN_IDS]) or "no-id"
 
 
-def seed(state: dict, items: Sequence[Item], now: int) -> list[Item]:
+def seed(state: dict, items: Sequence[Item], now: int, listed: frozenset[str] = frozenset()) -> list[Item]:
     """First run: everything older than the seed window is recorded as ``backlog``; the rest is returned to be queued.
 
     A bootstrap reveals history, it never delivers it, so a fresh record says ``backlog`` -- the same outcome an
     old item seen for the first time gets during classification -- and carries no delivery reference. An
     identifier already recorded keeps its first record, including when another source's history names it: the
-    first record wins, as it does for every other write to ``seen``.
+    first record wins, as it does for every other write to ``seen``. ``listed`` is the KEV catalogue, empty when it
+    could not be read (``_backlog_record``).
     """
     claimed = _claimed(state)
     recent = []
@@ -3781,5 +4051,5 @@ def seed(state: dict, items: Sequence[Item], now: int) -> list[Item]:
             # delivery is what the operator is owed, and a backlog record here would swallow its event.
             if identifier in claimed:
                 continue
-            state["seen"].setdefault(identifier, {"at": now, "outcome": "backlog"})
+            state["seen"].setdefault(identifier, _backlog_record(identifier, now, listed))
     return recent
