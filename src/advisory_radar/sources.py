@@ -625,8 +625,10 @@ class KevReading:
     known: bool = False
     added: Mapping[str, int] = field(default_factory=dict)
     rows: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
-    #: CVEs another part of the pass reports when they enter KEV (the Adobe Commerce follow-up).
+    #: CVEs another part of the pass still owes a message when they enter KEV (the Adobe Commerce follow-up).
     covered: frozenset[str] = frozenset()
+    #: CVEs that such a follow-up has reported as listed.
+    told: frozenset[str] = frozenset()
     #: A read outside a pass: show the rows in scope of the last ``KEV_SWEEP_DAYS`` instead of starting a cursor.
     probe: bool = False
 
@@ -645,7 +647,9 @@ class KevSource:
     State, under ``state["kev"][id]``: ``day``, the day of the last read, and ``known``, the CVEs the catalogue then
     listed with a ``dateAdded`` of at most ``KEV_LATE_DAYS`` before it. A row is new when it is not older than that and
     not in ``known``, so a gap between two reads loses nothing. A row out of scope becomes known like any other, so a
-    product added later does not bring it back. The first read only records the cursor: its rows are never items, and
+    product added later does not bring it back. ``covered``, absent when empty, holds the new rows left to an Adobe
+    Commerce follow-up. Being owed is not being told: such a row is an item, whatever its age, once no follow-up is owed
+    for it and none has named it. The first read only records the cursor: its rows are never items, and
     their ids stay free for a vendor advisory. No row older than ``KEV_SWEEP_DAYS`` is reported.
     """
 
@@ -656,16 +660,18 @@ class KevSource:
         self.reading: KevReading | None = None
         self._cursor: dict | None = None
 
-    def _stored(self, state: dict) -> tuple[int, frozenset[str]] | None:
+    def _stored(self, state: dict) -> tuple[int, frozenset[str], frozenset[str]] | None:
         group = state.get("kev")
         stored = group.get(self.id) if isinstance(group, dict) else None
         if stored is None:
             return None
         day = stored.get("day") if isinstance(stored, dict) else None
-        known = stored.get("known") if isinstance(stored, dict) else None
-        if type(day) is not int or not isinstance(known, list) or any(not isinstance(cve, str) for cve in known):
+        lists = (stored.get("known"), stored.get("covered", [])) if isinstance(stored, dict) else (None, None)
+        if type(day) is not int or any(
+            not isinstance(cves, list) or any(not isinstance(cve, str) for cve in cves) for cves in lists
+        ):
             raise SourceError(f"the stored KEV cursor of {self.id} is invalid; not starting over")
-        return day, frozenset(known)
+        return day, frozenset(lists[0]), frozenset(lists[1])
 
     def fetch(self, http: Http, state: dict) -> SourceWindow:
         self._cursor = None
@@ -681,6 +687,7 @@ class KevSource:
         oldest = reading.today - KEV_SWEEP_DAYS
         undated = reading.cves - reading.added.keys()
         stored = self._stored(state)
+        held = stored[2] if stored is not None else frozenset()
         if stored is not None:
             # A clock that stepped back must not hide rows until it has caught up, hence the smaller of the two.
             last, known = min(stored[0], reading.today), stored[1]
@@ -696,19 +703,27 @@ class KevSource:
             problems.append(f"{len(undated)} row(s) carry no usable dateAdded, so a new one among them is not reported")
         items: list[Item] = []
         unread: set[str] = set()
+        left = set(held & undated)
         for cve, day in sorted(reading.added.items(), key=lambda pair: (pair[1], pair[0])):
-            if day < floor or cve in known or cve in reading.covered:
+            if day < oldest or cve in reading.told or (cve not in held and (day < floor or cve in known)):
                 continue
             row = reading.rows.get(cve, {})
             item = self._item(cve, day, row)
-            if passes_filter(item, reading.policy):
+            in_scope = passes_filter(item, reading.policy)
+            measured = in_scope or all(row.get(key, "").strip() for key in KEV_ROW_FIELDS[:3])
+            if cve in reading.covered:
+                if in_scope or not measured:
+                    left.add(cve)
+            elif in_scope:
                 items.append(item)
-            elif not all(row.get(key, "").strip() for key in KEV_ROW_FIELDS[:3]):
+            elif not measured:
                 # Out of scope is a measurement, and a row without its names was not measured: it stays unknown.
                 unread.add(cve)
                 problems.append(f"{cve}: the row lacks a vendor, product or vulnerability name")
         current = {cve for cve, day in reading.added.items() if day >= reading.today - KEV_LATE_DAYS}
         self._cursor = {"day": reading.today, "known": sorted((current - unread) | (known & undated))}
+        if left:
+            self._cursor["covered"] = sorted(left)
         return SourceWindow(self.id, tuple(items), False, _host(KEV_PAGE), tuple(problems))
 
     @staticmethod

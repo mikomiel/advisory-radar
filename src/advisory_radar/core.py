@@ -2772,7 +2772,10 @@ def sweep_kev(
         watch = state["watch"].get(cve) or {}
         outcome = record.get("outcome")
         if outcome == "delivered" and first:
-            before = "sent_critical" if _is_critical(first) else "sent"
+            # The message's own tag is its worst level, which may be another CVE's.
+            levels = first.get("levels")
+            level = levels.get(cve) if isinstance(levels, dict) and levels else first.get("tag")
+            before = {"critical": "sent_critical", "warning": "sent", "suppressed": "suppressed"}.get(level, "recorded")
         else:
             before = outcome if outcome in ("suppressed", "backlog") else "recorded"
         scores = first.get("scores")
@@ -3134,6 +3137,7 @@ def adobe_pass(
         if listed and not record["exploited"]:
             state["pending"].append(_queued(_adobe_kev_message(bulletin, listed, language), now))
             record["exploited"] = True
+            record["kev_told"] = listed  # what the follow-up names; the ``kev`` source reports the others
             followed += 1
     for bulletin in fresh:
         detail = _adobe_detail(http, bulletin.apsb)

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from advisory_radar import cli, core, enrichment
+from advisory_radar import adobe, cli, core, enrichment
 from advisory_radar.config import DEFAULT_THRESHOLDS, load_config
 from advisory_radar.state import save_state
 from advisory_radar.web import create_app
@@ -809,6 +809,26 @@ def test_a_kev_addition_long_after_the_watch_ended_is_reported_exactly_once(tmp_
 
 
 @pytest.mark.parametrize(
+    ("level", "quoted"),
+    [
+        ("critical", "sent as critical (2026-04-04)"),
+        ("warning", "sent as a warning (2026-04-04)"),
+        ("suppressed", "recorded as LOW and not sent (2026-04-04)"),
+        (None, "recorded (2026-04-04)"),
+    ],
+)
+def test_a_late_addition_quotes_the_level_of_its_own_cve_and_not_of_the_whole_message(tmp_path, level, quoted):
+    other = "CVE-2099-1002"
+    levels = {other: "critical"} | ({LATE: level} if level else {})
+    prepare(tmp_path, **on_record(200, tag="critical", ids=[other, LATE], cves=[other, LATE], levels=levels))
+    clock = Clock()
+    net = Listed(clock, **{LATE: 0})
+    assert run(config(tmp_path, ids=("a",)), net, clock) == 0
+    [post] = net.posts
+    assert f"Previously {quoted}" in post["body"].replace("\\", "")
+
+
+@pytest.mark.parametrize(
     ("record", "added"),
     [
         (on_record(200, "filtered"), 0),
@@ -1341,6 +1361,21 @@ def test_a_kev_row_waits_in_the_cache_for_a_source_that_was_not_due(tmp_path):
     assert net.kinds() == [("new", "critical", [LATE])]
 
 
+def test_an_unreadable_catalogue_fails_a_kev_source_that_is_not_due(tmp_path):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    cfg = replace(cfg, source_intervals={"cisa": 7 * DAY})
+    net.rows.append(kev_row(LATE, 0))
+    net.kev_status = 503
+    clock.advance(3600)
+    assert run(cfg, net, clock) == 1
+    health = stored(tmp_path)["source_health"]["cisa"]
+    assert health["ok"] is False and "KEV catalogue could not be read" in health["error"]
+    net.kev_status = 200
+    clock.advance(3600)
+    assert run(cfg, net, clock) == 0, "read on the next pass, not after the interval"
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
 def test_a_kev_cache_an_earlier_release_wrote_is_fetched_whole_for_the_source(tmp_path):
     cfg, net, clock = kev_setup(tmp_path, "Widget")
     net.rows.append(kev_row(LATE, 0))
@@ -1374,6 +1409,103 @@ def test_a_kev_row_is_left_to_the_adobe_pass_only_while_that_owes_a_message(
     net.rows.append(kev_row(LATE, 0))
     assert run(replace(cfg, adobe_commerce=enabled), net, clock) == 0
     assert len(net.posts) == sent
+
+
+class Bulletins:
+    """``net`` with an Adobe Commerce list that holds the given bulletins (id -> CVEs), or fails while it is None."""
+
+    def __init__(self, net: Catalogue, **listed: list[str]) -> None:
+        self.net = net
+        self.listed: dict[str, list[str]] | None = {name.replace("_", "-"): cves for name, cves in listed.items()}
+
+    def __call__(self, method, url, headers, body):
+        if url != adobe.CAAS_URL:
+            return self.net(method, url, headers, body)
+        if self.listed is None:
+            return 503, {}, b""
+        cards = [
+            {
+                "contentArea": {
+                    "detailText": adobe.COMMERCE_MNEMONIC,
+                    "title": name,
+                    "url": f"https://a.example/{name}",
+                },
+                "search": {"search": " ".join(cves)},
+            }
+            for name, cves in self.listed.items()
+        ]
+        return 200, {}, json.dumps({"cards": cards}).encode()
+
+
+def adobe_setup(tmp_path: Path):
+    """A ``kev`` source and the Adobe Commerce pass, with LATE in a bulletin on record as not exploited."""
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    cfg = replace(cfg, adobe_commerce=True)
+    http = Bulletins(net, APSB99_01=[LATE, "CVE-2099-1002"], APSB99_02=["CVE-2099-1003"])
+    assert run(cfg, http, clock) == 0
+    return cfg, net, http, clock
+
+
+@pytest.mark.parametrize("days", [1, 12])
+def test_a_kev_row_whose_adobe_follow_up_never_came_is_reported_by_the_source(tmp_path, days):
+    cfg, net, http, clock = adobe_setup(tmp_path)
+    listed, http.listed = http.listed, None
+    net.rows.append(kev_row(LATE, 0))
+    for _ in range(days):
+        assert run(cfg, http, clock) == 1, "the Adobe list cannot be read"
+        clock.advance(DAY)
+    assert net.posts == []
+    http.listed = {"APSB99-02": listed["APSB99-02"]}  # the bulletin left the list before a follow-up was queued
+    for _ in range(3):
+        assert run(cfg, http, clock) == 0
+        clock.advance(DAY)
+    assert net.kinds() == [("new", "critical", [LATE])]
+    assert "covered" not in stored(tmp_path)["kev"]["cisa"]
+
+
+def test_a_kev_row_held_when_the_adobe_pass_is_switched_off_is_reported(tmp_path):
+    cfg, net, http, clock = adobe_setup(tmp_path)
+    http.listed = None
+    net.rows.append(kev_row(LATE, 0))
+    assert run(cfg, http, clock) == 1
+    for _ in range(3):
+        assert run(replace(cfg, adobe_commerce=False), http, clock) == 0
+    assert net.kinds() == [("new", "critical", [LATE])]
+
+
+@pytest.mark.parametrize("days", [0, 1, 12])
+def test_a_kev_row_the_adobe_follow_up_reported_is_not_sent_again(tmp_path, days):
+    cfg, net, http, clock = adobe_setup(tmp_path)
+    listed, http.listed = http.listed, None
+    net.rows.append(kev_row(LATE, 0))
+    for _ in range(days):
+        assert run(cfg, http, clock) == 1
+        clock.advance(DAY)
+    http.listed = listed
+    assert run(cfg, http, clock) == 0
+    http.listed = {"APSB99-02": listed["APSB99-02"]}
+    for _ in range(3):
+        assert run(cfg, http, clock) == 0
+        clock.advance(DAY)
+    assert net.kinds() == [("adobe-kev", "critical", ["APSB99-01"])]
+    # The follow-up named one CVE. Another of the same bulletin that is listed later is the source's to report.
+    net.rows.append(kev_row("CVE-2099-1002", -days))
+    assert run(cfg, http, clock) == 0
+    assert net.kinds()[1:] == [("new", "critical", ["CVE-2099-1002"])]
+
+
+def test_a_held_kev_row_is_reported_although_another_bulletin_with_its_cve_was_exploited_before(tmp_path):
+    cfg, net, http, clock = adobe_setup(tmp_path)
+    http.listed["APSB99-02"].append(LATE)
+    net.rows.append(kev_row("CVE-2099-1003", 0))
+    assert run(cfg, http, clock) == 0  # APSB99-02 is told for its other CVE
+    listed, http.listed = http.listed, None
+    net.rows.append(kev_row(LATE, 0))
+    assert run(cfg, http, clock) == 1
+    http.listed = {"APSB99-02": listed["APSB99-02"]}
+    for _ in range(2):
+        assert run(cfg, http, clock) == 0
+    assert net.kinds() == [("adobe-kev", "critical", ["APSB99-02"]), ("new", "critical", [LATE])]
 
 
 def test_a_product_added_after_the_source_was_off_brings_back_no_row(tmp_path):

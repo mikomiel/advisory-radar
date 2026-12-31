@@ -373,6 +373,9 @@ sources:
 While a `kev` source is active, `kev.json` also keeps the names and texts of the rows of the last 30
 days.
 
+An `interval` delays only the report of new rows. Every pass still reads the catalogue, so one that cannot
+be read turns the source down in that pass, and the next pass tries again.
+
 **What an item says.** One row is one item. The title is the vendor, the product and the vulnerability
 name, the link is the CVE record on cve.org, the date is `dateAdded`, and the summary is CISA's
 description and required action. The item is critical because the CVE is in KEV.
@@ -401,6 +404,8 @@ pass, the feed's item is sent. When the row came first, a later advisory that na
 duplicate. An advisory that also names an identifier not on record, such as a GHSA id, is still sent, as
 for every source. With `adobe_commerce: true`, a CVE
 of a bulletin that is not yet reported as exploited is left to the KEV follow-up of that bulletin.
+When that follow-up can no longer come, because the bulletin left Adobe's list first or `adobe_commerce`
+was switched off, the source reports the row itself, until the row is 30 days old.
 
 **What fails.** When the catalogue cannot be read, the source is down in `/sources`, in
 `advisory_radar_source_up` and in the exit code of the pass, also when a cached copy exists. The next good

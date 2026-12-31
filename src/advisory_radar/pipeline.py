@@ -247,8 +247,8 @@ def _namespaced(item: core.Item, source_id: str) -> core.Item:
     return replace(item, guid=f"{source_id}:{item.guid}")
 
 
-def _adobe_follows(state: dict) -> frozenset[str]:
-    """The CVEs for which the Adobe Commerce pass still owes a message when one enters KEV.
+def _adobe_follows(state: dict) -> tuple[frozenset[str], frozenset[str]]:
+    """The CVEs for which the Adobe Commerce pass still owes a message when one enters KEV, and those it reported so.
 
     It writes one follow-up per bulletin: only while the bulletin is in Adobe's list and is on record as not exploited.
     """
@@ -256,13 +256,17 @@ def _adobe_follows(state: dict) -> frozenset[str]:
     adobe = adobe if isinstance(adobe, dict) else {}
     seen, window = adobe.get("seen"), adobe.get("window")
     if not isinstance(seen, dict) or not isinstance(window, list):
-        return frozenset()
-    return frozenset(
+        return frozenset(), frozenset()
+    owed = frozenset(
         cve
         for apsb in window
         if isinstance(record := seen.get(apsb), dict) and record.get("exploited") is False
         for cve in record.get("cves") or ()
     )
+    told = frozenset(
+        cve for record in seen.values() if isinstance(record, dict) for cve in core._stored_list(record.get("kev_told"))
+    )
+    return owed, told
 
 
 def fetch_once(cfg: Config, source: Source, http: Http, now: int) -> SourceWindow:
@@ -414,9 +418,12 @@ def _run_pass(
             rows=kev_rows,
             since=now // core.DAY - core.KEV_SWEEP_DAYS,
         )
+    adobe_owed, adobe_told = _adobe_follows(state)
+    covered = adobe_owed if cfg.adobe_commerce else frozenset()
     for source in kev_sources:
-        covered = _adobe_follows(state) if cfg.adobe_commerce else frozenset()
-        source.reading = KevReading(policy, now // core.DAY, kev, kev_known, kev_added, kev_rows or {}, covered)
+        source.reading = KevReading(
+            policy, now // core.DAY, kev, kev_known, kev_added, kev_rows or {}, covered, adobe_told
+        )
     intel = core.Intel(upstream, cache, clock, sleep, nvd_key=cfg.nvd_api_key, remaining=upstream.remaining)
     # Re-evaluate before classification: both share one NVD budget, and a busy news day must not starve a due
     # watch of the measurement that could escalate it. A watch created later this pass is evaluated next pass.
@@ -465,7 +472,14 @@ def _run_pass(
     for source in _fetch_order(sources, state):
         interval = cfg.source_intervals.get(source.id)
         health = state.get("source_health")
-        if interval and not _fetch_due(health.get(source.id) if isinstance(health, dict) else None, now, interval):
+        # The catalogue of a ``kev`` source was read above whatever its interval says, so a failure is known now and
+        # must not wait to be recorded.
+        unreadable = source.kind == "kev" and not kev_known
+        if (
+            interval
+            and not unreadable
+            and not _fetch_due(health.get(source.id) if isinstance(health, dict) else None, now, interval)
+        ):
             # Polling is throttled; re-evaluation, escalation and delivery still run for this source below, and
             # a source with carried candidates still joins the fairness rotation.
             LOG.debug("source %s: not due until %ds after its last fetch", source.id, interval)
