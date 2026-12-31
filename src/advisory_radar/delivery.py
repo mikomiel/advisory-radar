@@ -274,10 +274,13 @@ def plan(
     entry simply remains in ``state["pending"]``. ``entries`` is one routing group from the pass's
     ``DELIVERY_CAP`` slice, not the whole pending list: the rest waits for a later pass, and digesting beyond
     the slice would post more advisories than a normal pass is allowed to.
+
+    The daily summary (``kind: summary``) is a list already, so it is a message of its own with ``digest`` on too.
     """
     sendable = [entry for entry in entries if not is_held(epoch, entry, quiet, tz)]
     if not sendable:
         return []
-    if digest:
-        return [Batch(entries=tuple(sendable), message=digest_message(sendable, language=language))]
-    return [Batch(entries=(entry,), message=None) for entry in sendable]
+    alone = [entry for entry in sendable if not digest or entry.get("kind") == "summary"]
+    merged = [entry for entry in sendable if digest and entry.get("kind") != "summary"]
+    batches = [Batch(entries=tuple(merged), message=digest_message(merged, language=language))] if merged else []
+    return batches + [Batch(entries=(entry,), message=None) for entry in alone]

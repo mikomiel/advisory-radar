@@ -316,6 +316,8 @@ def _check(config_path: Path, runtime: Runtime, environment: Mapping[str, str], 
     print(f"warnings: {cfg.warnings}")
     if cfg.warnings == "panel" and any(route["match"].get("tag") == "warning" for route in cfg.routes):
         print("note: a route with tag warning gets only the few warnings that `warnings: panel` still sends")
+    if cfg.warnings == "daily":
+        print(f"daily summary: {cfg.warnings_at // 60:02d}:{cfg.warnings_at % 60:02d} local time")
     return 0
 
 
