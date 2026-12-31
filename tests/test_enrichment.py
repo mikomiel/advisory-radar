@@ -809,16 +809,16 @@ def on_record(age_days: int, outcome: str = "delivered", tag: str = "warning", c
 
 
 @pytest.mark.parametrize(
-    ("outcome", "tag", "quoted"),
+    ("outcome", "tag", "quoted", "title"),
     [
-        ("delivered", "warning", "sent as a warning (2026-04-04): Example Server advisory"),
-        ("delivered", "critical", "sent as critical (2026-04-04): Example Server advisory"),
-        ("dropped", "warning", "recorded (2026-04-04): Example Server advisory"),
-        ("backlog", "", f"recorded as older news and not sent (2026-04-04): {LATE}"),
-        ("suppressed", "", f"recorded as LOW and not sent (2026-04-04): {LATE}"),
+        ("delivered", "warning", "sent as a warning (2026-04-04)", "Example Server advisory"),
+        ("delivered", "critical", "sent as critical (2026-04-04)", "Example Server advisory"),
+        ("dropped", "warning", "recorded (2026-04-04)", "Example Server advisory"),
+        ("backlog", "", "recorded as older news and not sent (2026-04-04)", LATE),
+        ("suppressed", "", "recorded and not sent (2026-04-04)", LATE),
     ],
 )
-def test_a_kev_addition_long_after_the_watch_ended_is_reported_exactly_once(tmp_path, outcome, tag, quoted):
+def test_a_kev_addition_long_after_the_watch_ended_is_reported_exactly_once(tmp_path, outcome, tag, quoted, title):
     prepare(tmp_path, **on_record(200, outcome, tag))
     clock = Clock()
     net = Listed(clock, **{LATE: 0})
@@ -826,8 +826,8 @@ def test_a_kev_addition_long_after_the_watch_ended_is_reported_exactly_once(tmp_
     assert run(cfg, net, clock) == 0
     assert net.told() == [LATE]
     [post] = net.posts
-    assert post["tag"] == "critical" and "added to the CISA KEV catalog" in post["body"]
-    assert quoted in post["body"].replace("\\", "")  # without the Markdown escapes
+    assert post["tag"] == "critical" and "exploited (CISA KEV)" in post["body"]
+    assert post["title"].startswith(f"NOW EXPLOITED: {title} - ") and f"Previously {quoted}" in post["body"]
     for _ in range(3):
         clock.advance(DAY)
         assert run(cfg, net, clock) == 0
@@ -839,7 +839,7 @@ def test_a_kev_addition_long_after_the_watch_ended_is_reported_exactly_once(tmp_
     [
         ("critical", "sent as critical (2026-04-04)"),
         ("warning", "sent as a warning (2026-04-04)"),
-        ("suppressed", "recorded as LOW and not sent (2026-04-04)"),
+        ("suppressed", "recorded and not sent (2026-04-04)"),
         (None, "recorded (2026-04-04)"),
     ],
 )
@@ -1517,12 +1517,31 @@ def test_a_new_kev_row_of_a_listed_product_is_one_critical_message(tmp_path):
         clock.advance(DAY)
     assert net.kinds() == [("new", "critical", [LATE])], "the other row names no listed product"
     [post] = net.posts
-    assert "Acme Widget: Acme Widget Injection Vulnerability" in post["title"].replace("\\", "")
+    assert post["title"] == "EXPLOITED: widget - impact not known yet"
     assert f"<https://www.cve.org/CVERecord?id={LATE}>" in post["body"], "the link passes the message guard"
     [event] = stored(tmp_path)["deliveries"].values()
     assert (event["source_id"], event["products"]) == ("cisa", ["widget"])
     assert len(net.solicited) == 5, "one catalogue request per pass"
     assert "CVE-2099-1002" not in stored(tmp_path)["seen"], "a row out of scope claims nothing"
+
+
+@pytest.mark.parametrize(
+    ("name", "impact"),
+    [
+        ("Acme Widget Remote Code Execution Vulnerability", "remote code execution, no login needed"),
+        ("Acme Widget Authentication Bypass Vulnerability", "login bypass"),
+        ("Acme Widget Arbitrary Code Execution Vulnerability", "remote code execution, no login needed"),
+    ],
+)
+def test_the_message_about_a_kev_row_says_what_its_name_says(tmp_path, name, impact):
+    cfg, net, clock = kev_setup(tmp_path, "Widget")
+    action = "Apply mitigations per vendor instructions or discontinue use if mitigations are unavailable."
+    net.rows.append(kev_row(LATE, 0, vulnerabilityName=name, requiredAction=action))
+    net.critical.add(LATE)
+    for _ in range(2):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    assert [post["title"] for post in net.posts] == [f"EXPLOITED: widget - {impact}"]
 
 
 def test_only_the_names_of_a_kev_row_match_a_product(tmp_path):

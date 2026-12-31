@@ -43,4 +43,5 @@ Notes:
 - No dedicated source: `opensearch`. It is covered only when another source's advisory names it.
 - `adobe_commerce: true` enables built-in Adobe Commerce bulletins (`source: adobe-commerce`, `products: [magento, adobe-commerce]`).
 - `watchlist.json` scopes Debian DSA advisories to explicit packages (no `"*"` wildcard). Add or remove entries on `/watchlist`.
+- Warnings stay in the web UI and send no message until they become critical; `warnings: immediately` in `config.yml` sends them.
 - `quiet_hours: 22:00-07:00` holds warnings only; critical advisories are never held.

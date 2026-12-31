@@ -783,10 +783,10 @@ quadlet). It is created with mode `0600`, owned by the container user, and repla
 atomically (a temporary file in the same directory, `fsync`, `os.replace`, then a best-effort
 `fsync` of the directory), so a half-written file cannot brick a start. It is not part of the state document, whichever
 store holds that. `/config` stays read-only: the overlay holds
-only ten keys — `notifiers`, per-source `enabled`/`tag`/`thresholds`/`interval`, the sources it
+only thirteen keys — `notifiers`, per-source `enabled`/`tag`/`thresholds`/`interval`, the sources it
 adds itself (`sources_added`), `poll_interval`, `hidden_source_hosts`, the routing
-`routes`/`default` block, the risk `thresholds`, the delivery `digest` switch and the
-`quiet_hours` window — and the YAML owns everything else. A source the overlay adds is stored whole, may not
+`routes`/`default` block, the risk `thresholds`, `level_rule`, `include_login_required`, `warnings`, the
+delivery `digest` switch and the `quiet_hours` window — and the YAML owns everything else. A source the overlay adds is stored whole, may not
 share an id with one the YAML defines, must have a literal id, and may not point into a private
 network unless the YAML sets `allow_private_sources: true`. That last check is a guard rail
 against a mistake rather than an isolation boundary — the pass resolves the name again when it
@@ -865,9 +865,11 @@ thresholds:
   suppress_below_cvss: 4.0  # 0 <= x <= critical_cvss
 ```
 
-`critical_cvss` and `critical_epss` decide when a CVE is critical (with a remote,
-unauthenticated, no-interaction vector, or with EPSS); `suppress_below_cvss` is the floor
-below which a completely measured CVE is recorded and watched but never sent. The note a
+What they decide depends on `level_rule` ([Level rule](configuration.md#level-rule)). Under
+`takeover`, the default, `critical_cvss` and `critical_epss` together make a CVE critical. Under
+`cvss`, `critical_cvss` also does so with a remote, unauthenticated, no-interaction vector.
+`suppress_below_cvss` is the floor below which a completely measured CVE is recorded and
+watched but never sent; `takeover` still sends one with a high impact. Under `cvss` the note a
 message carries names the configured bar, not a hardcoded one, and the validation refuses a
 non-number, a value outside its range, and a floor above the critical bar.
 
@@ -894,8 +896,8 @@ cannot be read, is judged by the global block and never raises.
 
 `/thresholds`, linked from `/config`, previews one advisory against the live numbers — the
 previewed source's own block when it has one, and the global block otherwise — and names
-which of the two it used. It shows the level, the reason, the metrics line and note the
-message would carry, and the route and notifiers it would reach, including a `min_cvss`,
+which of the two it used. It shows the level, the reason, the values it was
+judged on, and the route and notifiers it would reach, including a `min_cvss`,
 `epss_gte` or `kev` predicate evaluated from the CVSS, EPSS and KEV state you typed. The
 advisory's identifiers are an input, because a rule may match on them; without one and with
 such a rule configured, the page says the destination cannot be predicted instead of guessing.

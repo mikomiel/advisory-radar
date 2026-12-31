@@ -17,7 +17,7 @@ import os
 import re
 import urllib.parse
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -236,16 +236,21 @@ def enabled_flag(entry: Mapping[str, object], env: Mapping[str, str], *, fallbac
 
 #: The names the ``thresholds`` block may carry, in the order its documentation lists them.
 THRESHOLD_KEYS = ("critical_cvss", "critical_epss", "suppress_below_cvss")
+#: What makes a CVE critical from its score alone (``level_rule``), the default first; see ``core.critical_reason``.
+LEVEL_RULES = ("takeover", "cvss")
+#: What happens to an advisory judged a warning (``warnings``), the default first.
+WARNINGS = ("panel", "immediately")
 
 
 @dataclass(frozen=True)
 class Thresholds:
-    """The three numbers the severity decision reads.
+    """The rule and the three numbers the severity decision reads.
 
     Owned by the configuration because they *are* configuration: ``core`` takes them as an argument instead of
     reading a module constant, so a value saved from the browser applies to the next pass instead of the next
-    release. The defaults are the numbers the code hardcoded before this block existed, so an installation that
-    never writes it keeps its behaviour exactly.
+    release. The defaults are the numbers and the rule the code hardcoded before each could be set, because they
+    are what judged every entry that records nothing else. A configuration that states no ``level_rule`` gets
+    ``takeover`` (``load_config``).
     """
 
     #: At or above this CVSS a CVE can be critical: with a remote, unauthenticated, no-interaction vector, or
@@ -255,10 +260,19 @@ class Thresholds:
     critical_epss: float = 0.10
     #: Below this CVSS a completely measured CVE is recorded and watched, but never sent.
     suppress_below_cvss: float = 4.0
+    #: One of ``LEVEL_RULES``, and whether its ``takeover`` rule also counts an attack that needs a login. Global: a
+    #: source's own block states numbers only.
+    level_rule: str = "cvss"
+    include_login_required: bool = False
 
-    def snapshot(self) -> list[float]:
-        """The three numbers as a JSON list, so a watch entry can record which rules judged it."""
-        return [self.critical_cvss, self.critical_epss, self.suppress_below_cvss]
+    def snapshot(self) -> list:
+        """The rules as a JSON list, so a watch entry can record which of them judged it.
+
+        The ``cvss`` rule keeps the three numbers an earlier release wrote. That release reads the longer list of the
+        ``takeover`` rule as its defaults.
+        """
+        numbers = [self.critical_cvss, self.critical_epss, self.suppress_below_cvss]
+        return numbers if self.level_rule == "cvss" else [*numbers, self.level_rule, self.include_login_required]
 
     @classmethod
     def from_snapshot(cls, value: object) -> Thresholds:
@@ -268,11 +282,16 @@ class Thresholds:
         carry no record at all: both have to judge instead of raising.
         """
         members = value if isinstance(value, (list, tuple)) else ()
-        usable = len(members) == 3 and all(
-            isinstance(member, (int, float)) and not isinstance(member, bool) and math.isfinite(member)
-            for member in members
+        numbers, rule = members[:3], members[3:]
+        usable = (
+            len(numbers) == 3
+            and all(
+                isinstance(member, (int, float)) and not isinstance(member, bool) and math.isfinite(member)
+                for member in numbers
+            )
+            and (not rule or (len(rule) == 2 and rule[0] == "takeover" and isinstance(rule[1], bool)))
         )
-        return cls(*(float(member) for member in members)) if usable else DEFAULT_THRESHOLDS
+        return cls(*(float(member) for member in numbers), *rule) if usable else DEFAULT_THRESHOLDS
 
 
 DEFAULT_THRESHOLDS = Thresholds()
@@ -314,7 +333,7 @@ def _thresholds(raw: object, *, base: Thresholds = DEFAULT_THRESHOLDS, context: 
     for key in THRESHOLD_KEYS:
         if key in raw:
             values[key] = _threshold_number(raw[key], f"{where}.{key}")
-    thresholds = Thresholds(**values)
+    thresholds = replace(base, **values)
     _require(0 < thresholds.critical_cvss <= 10, f"{where}.critical_cvss must be above 0 and at most 10")
     _require(0 < thresholds.critical_epss <= 1, f"{where}.critical_epss must be above 0 and at most 1")
     _require(
@@ -374,6 +393,8 @@ class Config:
     #: Per-source blocks resolved at load time, keyed by source id. Empty for a configuration that states no
     #: override, so the global block judges every message exactly as before this key existed.
     source_thresholds: Mapping[str, Thresholds] = field(default_factory=dict)
+    #: One of ``WARNINGS``: record a warning in the panel without a message, or send it.
+    warnings: str = WARNINGS[0]
     #: Whether the advisories a pass delivers to one routing group travel as one digest message. Off by
     #: default, so an installation that never enables it sends exactly the messages it sent before.
     digest: bool = False
@@ -463,6 +484,9 @@ _TOP_KEYS = {
     "web",
     "allow_private_sources",
     "thresholds",
+    "level_rule",
+    "include_login_required",
+    "warnings",
     "digest",
     "quiet_hours",
     "language",
@@ -766,6 +790,8 @@ def load_document(path: Path, *, settings: dict | None = None) -> dict:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise ConfigError(f"cannot read {path}: {exc}") from exc
+    except UnicodeDecodeError:
+        raise ConfigError(f"cannot read {path}: the file is not UTF-8 text") from None
     if not isinstance(document, dict):
         raise ConfigError(f"{path} is not a mapping")
     if settings is not None:
@@ -776,7 +802,7 @@ def load_document(path: Path, *, settings: dict | None = None) -> dict:
 
 
 def _merge_settings(document: dict, settings: dict) -> None:
-    """Overlay the ten writable keys onto the raw YAML document, in place."""
+    """Overlay the thirteen writable keys onto the raw YAML document, in place."""
     from .settings import validate_settings  # lazy: settings.py imports ConfigError from this module
 
     validate_settings(settings)
@@ -825,6 +851,9 @@ def _merge_settings(document: dict, settings: dict) -> None:
         document["poll_interval"] = settings["poll_interval"]
     if "hidden_source_hosts" in settings:
         document["hidden_source_hosts"] = settings["hidden_source_hosts"]
+    for key in ("level_rule", "include_login_required", "warnings"):
+        if key in settings:
+            document[key] = settings[key]
     if "digest" in settings:
         # A plain replacement: the form renders the saved policy, so an unticked box must turn a YAML digest off.
         document["digest"] = settings["digest"]
@@ -1191,7 +1220,17 @@ def config_from_document(
     # a notifier that will actually be built. An absent or empty block keeps the pre-routing behaviour.
     routes, default_notifiers = _routing(document, notifiers, strict=not lenient)
     # After expansion: a block can carry a reference, which arrives as a string and is refused as "not a number".
-    thresholds = _thresholds(document.get("thresholds"))
+    level_rule = document.get("level_rule", LEVEL_RULES[0])
+    _require(
+        isinstance(level_rule, str) and level_rule in LEVEL_RULES,
+        f"level_rule must be one of {', '.join(LEVEL_RULES)}",
+    )
+    include_login = _bool_option(document.get("include_login_required", False), "include_login_required")
+    warnings = document.get("warnings", WARNINGS[0])
+    _require(isinstance(warnings, str) and warnings in WARNINGS, f"warnings must be one of {', '.join(WARNINGS)}")
+    thresholds = _thresholds(
+        document.get("thresholds"), base=Thresholds(level_rule=level_rule, include_login_required=include_login)
+    )
     # A source's own block completes itself from the global one, key by key, and is judged by the same rules.
     # Resolved here so ``core`` looks the numbers up instead of re-reading the document, and only for the
     # sources that run: a disabled plugin's block is not resolved, exactly as its references are not.
@@ -1243,7 +1282,9 @@ def config_from_document(
     )
     web_host = str(web.get("host", "0.0.0.0"))
     web_port = _int_option(web.get("port", 8080), "web.port", 1, 65535)
-    state_path = Path(document.get("state_path", "data/state.json"))
+    raw_state_path = document.get("state_path", "data/state.json")
+    _require(isinstance(raw_state_path, str), f"state_path must be a path, got {type(raw_state_path).__name__}")
+    state_path = Path(raw_state_path)
     _require(
         state_path.name != "kev.json",
         "state_path must not be named kev.json: that is the KEV cache's filename beside the state file",
@@ -1317,6 +1358,7 @@ def config_from_document(
         nvd_api_key=raw_nvd_key.strip(),
         thresholds=thresholds,
         source_thresholds=source_thresholds,
+        warnings=warnings,
         digest=digest,
         quiet_hours=quiet_hours,
         language=language,

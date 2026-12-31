@@ -36,6 +36,10 @@ window and the error that attempt reported — with the same numbers exported as
 metrics (see `deployment.md`). The notifier forms work the same way and are described in
 `notifiers.md`.
 
+To start from the products you run instead of from feed addresses, use the picker on
+`/watchlist/products`: it adds products to the watchlist and their feeds as `rss` sources
+([products.md](products.md)).
+
 An `rss` source is one URL and needs no format key. RSS 2.0, Atom, RSS 1.0 (RDF) and
 JSON Feed are recognised from the document itself, and JSON Feed is told apart from the
 FreshRSS GReader export by its `version` URL rather than by having an items list. A URL
@@ -293,8 +297,9 @@ If the date to use is not an RFC 3339 date-time with a zone, the document is ref
 statements, in the vendor's own status words, for each CVE the document concerns, for example
 `CVE-2026-0001: fixed: Widget 2.0 (2); known_not_affected (1)`. A name is a product, a component
 of a product is listed under the product it belongs to, and the number is how many product ids of
-the document stand behind that name. The statements are cut at 300 characters. The source line
-names the publisher and the exact URL of the document read; the link is the document's own `self`
+the document stand behind that name. The statements are cut at 300 characters. The
+watchlist scope reads the summary; [a message](configuration.md#what-a-message-says) shows it only when the document names
+no CVE. The link is the document's own `self`
 web reference when it has one.
 
 **Vendor statements are not local matches.** An item reports what the vendor says about its own
@@ -430,9 +435,9 @@ published since the last read, and reports those whose structured `affected` dat
 
 **It is new, and not recommended yet.** It can be noisy: a product name is also part of the names of
 add-ons and other tools. On 2026-12-30 the watchlist `wordpress`, `nginx`, `gitlab` matched 7 of the 1,956
-CVEs of three days, and all 7 were in a plugin or another tool, none in the three products. A later change
-of the level rule, which sends remote takeover flaws at once and keeps the rest quieter, is meant to reduce the
-messages. To try the source without disturbing anyone, use the [`log` notifier](notifiers.md#log) or a
+CVEs of three days, and all 7 were in a plugin or another tool, none in the three products. The
+[level rule](configuration.md#level-rule) `takeover` records a CVE that can only stop a service without a message, but
+every other match is still sent. To try the source without disturbing anyone, use the [`log` notifier](notifiers.md#log) or a
 [route](configuration.md#routing) of its own:
 
 ```yaml

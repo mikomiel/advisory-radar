@@ -680,6 +680,7 @@ def test_the_pass_judges_each_source_with_its_own_thresholds(tmp_path, monkeypat
         "notifiers:\n"
         "  - id: fake\n    type: webhook\n    url: https://hooks.example.com/x\n"
         f"state_path: {tmp_path}/state.json\n"
+        "level_rule: cvss\n"
     )
     cfg = load_config(path, {})
     seen: dict[str, Thresholds] = {}

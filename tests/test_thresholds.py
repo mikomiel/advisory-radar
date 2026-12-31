@@ -71,7 +71,8 @@ ENVIRONMENT = {"OPS_HOOK": "https://ntfy.example.net/OPS", "PHONE_HOOK": "https:
 
 def write_config(tmp_path: Path, body: str) -> Path:
     path = tmp_path / "config.yml"
-    path.write_text(textwrap.dedent(body))
+    # These tests are about the three numbers, which decide on their own under the ``cvss`` rule only.
+    path.write_text(f"level_rule: cvss\nwarnings: immediately\n{textwrap.dedent(body)}")
     return path
 
 
@@ -275,24 +276,6 @@ def test_judge_uses_the_configured_thresholds_on_both_paths():
     assert osv.tag == "warning"
     assert core.judge([], {}, frozenset(), True, 9.4, thresholds=Thresholds(9.0)).tag == "critical"
     assert core.judge([], {}, frozenset(), True, 3.5, thresholds=Thresholds(suppress_below_cvss=3.0)).tag == "warning"
-
-
-def test_the_remote_note_names_the_configured_bar():
-    assert "CVSS >= 7.5," in core.reason_note("remote", Thresholds(critical_cvss=7.5))
-    assert "CVSS >= 7.500001," in core.reason_note("remote", Thresholds(critical_cvss=7.500001)), (
-        "the note names the decision boundary exactly, not a rounded display value"
-    )
-    assert "CVSS >= 9," not in core.reason_note("remote", Thresholds(critical_cvss=7.5))
-    assert "9.0" not in core.reason_note("remote", Thresholds(critical_cvss=7.5))
-    # KEV and SSVC are observed exploitation: they need no threshold in their note.
-    assert core.reason_note("kev") == ""
-    assert core.reason_note("ssvc") == ""
-
-
-def test_an_escalation_note_names_the_configured_bar():
-    note = core.change_note("remote", Thresholds(critical_cvss=7.5))
-    assert "CVSS >= 7.5" in note
-    assert "0.3" in core.change_note("epss", Thresholds(critical_epss=0.3))
 
 
 # --- a saved threshold re-baselines the watch list ---------------------------------------------
@@ -1380,13 +1363,12 @@ def test_the_escalation_preview_says_it_does_not_know_whether_the_cve_escalates(
     assert "depends on what its first message told" in page
 
 
-def test_the_escalation_preview_shows_the_note_an_escalation_carries(tmp_path):
+def test_the_preview_shows_the_reason_and_what_was_measured(tmp_path):
     client, _, _ = make_client(tmp_path, body=ESCALATION_BODY + routed(("{tag: critical}", "phone"), default="ops"))
     sign_in(client)
-    escalation = client.get("/thresholds", params=KEV_HIT.query()).text
-    assert core.change_note("kev") in escalation, "an escalation says what changed, not why the CVE is critical"
-    advisory = client.get("/thresholds", params={**KEV_HIT.query(), "kind": ""}).text
-    assert core.change_note("kev") not in advisory
+    for kind in ("escalation", ""):
+        page = client.get("/thresholds", params={**KEV_HIT.query(), "kind": kind}).text
+        assert "the CVE is in the CISA KEV catalog" in page and "Measured: <code>CVSS " in page
 
 
 @pytest.mark.parametrize(
@@ -1424,12 +1406,12 @@ def test_the_escalation_preview_needs_exactly_one_cve_id(tmp_path):
         assert "exactly one CVE" in page.split("<h2>Result</h2>")[1], ids
 
     # One CVE id decides. It may be written in either case or twice, and another id typed beside it never reaches
-    # an escalation: a new advisory with the same ids would match the GHSA rule, an escalation does not.
+    # an escalation. For a new advisory a pass reads the record of that id, so the page predicts nothing.
     expected = ("default", ["ops"])
     for ids in ("CVE-2026-1234", "cve-2026-1234 GHSA-aaaa-bbbb-cccc", "CVE-2026-1234, cve-2026-1234"):
         assert previewed_route(client.get("/thresholds", params={**query, "ids": ids}).text) == expected, ids
     advisory = client.get("/thresholds", params={**query, "kind": "", "ids": "CVE-2026-1234 GHSA-aaaa-bbbb-cccc"})
-    assert previewed_route(advisory.text) == ("route 1", ["phone"])
+    assert "Routing:" not in advisory.text and "cannot be predicted for these ids" in advisory.text
 
 
 def test_the_escalation_preview_will_not_predict_a_kev_rule_against_an_unknown_catalogue(tmp_path):

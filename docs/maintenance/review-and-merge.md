@@ -5,9 +5,10 @@ is the contributor-facing summary; the README links here instead of repeating
 the policy.
 
 The repository uses the pinned `mikomiel/merge-guard` GitHub action for review and merge automation.
-Two short workflows call it from the default branch: `.github/workflows/merge-guard-review.yml`
-publishes the required `review` status, and `.github/workflows/merge-guard-merge.yml` merges at most
-one eligible pull request per run. The policy lives in [`.github/merge-guard.toml`](../../.github/merge-guard.toml).
+Three short workflows call it from the default branch: `.github/workflows/merge-guard-review.yml`
+publishes the required `review` status, `.github/workflows/merge-guard-merge.yml` merges at most
+one eligible pull request per run, and `.github/workflows/merge-guard-advance.yml` then updates one
+approved pull request of this repository that is behind `main`, so that its checks run again. The policy lives in [`.github/merge-guard.toml`](../../.github/merge-guard.toml).
 
 - Every approval, also one from a maintainer, must end with the line `Reviewed-Head: <full head SHA>` and must
   not be edited later. A new head needs a new approval, and so does a change of the base branch.

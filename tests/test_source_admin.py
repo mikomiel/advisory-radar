@@ -9,6 +9,7 @@ configure or cannot see failing is the same failure.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import urllib.request
@@ -21,7 +22,7 @@ from fastapi.testclient import TestClient
 
 from advisory_radar import core, pipeline
 from advisory_radar.config import ConfigError, Thresholds, load_config, load_document
-from advisory_radar.http import _host_of, private_destination, resolve_host, urllib_http
+from advisory_radar.http import RedactFilter, _host_of, private_destination, resolve_host, urllib_http
 from advisory_radar.runtime import Runtime
 from advisory_radar.settings import SETTINGS_LOCK, save_settings, settings_path, validate_settings
 from advisory_radar.state import save_state, state_lock
@@ -40,6 +41,16 @@ CSRF_RE = re.compile(r'name="csrf" value="([0-9a-f]{64})"')
 FINGERPRINT_RE = re.compile(r"name='fingerprint' value='([0-9a-f]{64})'")
 REVISION_RE = re.compile(r"name='revision' value='(\d+)'")
 TOKEN = "secret-token-0123456789abcdef"
+
+
+@pytest.fixture(autouse=True)
+def _detach_log_redaction():
+    """A runtime installs a log filter; one test's secrets must not redact the next test's output."""
+    yield
+    log = logging.getLogger("advisory_radar")
+    for installed in list(log.filters):
+        if isinstance(installed, RedactFilter):
+            log.removeFilter(installed)
 
 
 def fake_http(method: str, url: str, headers, body) -> tuple[int, dict[str, str], bytes]:
@@ -85,7 +96,7 @@ def make_client(
     """A signed-out client, the runtime it serves and the config file behind it.
 
     The resolver is injected so no test depends on DNS. A test that needs an internal destination passes
-    ``lambda host: ("172.16.0.9",)``; one that needs the *name* to decide passes its own function.
+    ``lambda host: ("198.18.0.9",)``; one that needs the *name* to decide passes its own function.
     """
     path = write_config(tmp_path, sources, extra)
     env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, **(environment or {})}
@@ -546,7 +557,7 @@ def test_adding_from_a_probe_keeps_the_sources_already_added(tmp_path):
 
 
 def test_a_source_that_points_into_a_private_network_is_refused(tmp_path):
-    client, _, _ = make_client(tmp_path, resolve=lambda host: ("172.16.0.9",))
+    client, _, _ = make_client(tmp_path, resolve=lambda host: ("198.18.0.9",))
     response = new_source(client, **{"new:type": "rss", "new:url": "https://nas.example.net/feed.xml"})
     assert response.status_code == 400
     assert "private network" in response.text
@@ -555,7 +566,7 @@ def test_a_source_that_points_into_a_private_network_is_refused(tmp_path):
 
 def test_a_private_destination_is_allowed_when_the_yaml_allows_it(tmp_path):
     client, runtime, _ = make_client(
-        tmp_path, resolve=lambda host: ("172.16.0.9",), extra="allow_private_sources: true\n"
+        tmp_path, resolve=lambda host: ("198.18.0.9",), extra="allow_private_sources: true\n"
     )
     response = new_source(client, **{"new:type": "rss", "new:url": "https://nas.example.net/feed.xml"})
     assert response.status_code == 303
@@ -564,7 +575,7 @@ def test_a_private_destination_is_allowed_when_the_yaml_allows_it(tmp_path):
 
 
 def test_a_probe_of_a_new_source_refuses_a_private_destination(tmp_path):
-    client, _, _ = make_client(tmp_path, resolve=lambda host: ("172.20.5.7",))
+    client, _, _ = make_client(tmp_path, resolve=lambda host: ("198.18.5.7",))
     csrf, fingerprint = signed_in(client)
     response = client.post(
         "/config/sources/probe",
@@ -584,7 +595,7 @@ def test_a_configured_source_may_still_point_into_a_private_network(tmp_path):
     client, _, _ = make_client(
         tmp_path,
         sources=[{"id": "freshrss", "type": "rss", "url": "https://rss.example.net/feed.xml"}],
-        resolve=lambda host: ("172.16.0.9",),
+        resolve=lambda host: ("198.18.0.9",),
     )
     csrf, fingerprint = signed_in(client)
     response = client.post("/config/sources/probe", data={"csrf": csrf, "fingerprint": fingerprint, "id": "freshrss"})
@@ -707,7 +718,7 @@ def test_the_destination_check_reads_the_host_the_transport_reads(tmp_path):
     [
         "127.0.0.1",  # loopback
         "::1",  # loopback, IPv6
-        "172.16.0.9",  # private, IPv4
+        "198.18.0.9",  # benchmarking range, IPv4: not global, like every private range
         "fd00::1",  # unique local, IPv6
         "169.254.169.254",  # link-local, the metadata service
         "100.64.0.1",  # shared address space: neither private nor global
@@ -772,7 +783,7 @@ def test_a_credential_echoed_in_a_link_is_redacted(tmp_path):
             "abc": {
                 "last_changed": 1792600000,
                 "title": "a watch",
-                "link": "https://AbCdEf123456.example.net/w/abc",
+                "link": "https://Example-Placeholder.example.net/w/abc",
             }
         }
     ).encode()
@@ -792,7 +803,7 @@ def test_a_credential_echoed_in_a_link_is_redacted(tmp_path):
                 "api_key": "${CHANGEDETECTION_API_KEY}",
             }
         ],
-        environment={"CHANGEDETECTION_API_KEY": "AbCdEf123456"},
+        environment={"CHANGEDETECTION_API_KEY": "Example-Placeholder"},
         transport=echoing,
     )
     csrf, fingerprint = signed_in(client)
@@ -851,7 +862,7 @@ def test_a_source_whose_host_becomes_internal_can_still_be_disabled(tmp_path):
     assert added.status_code == 303
     # The name now resolves into a private network. Switching the source off is what the operator needs, so
     # the destination rule judges only what would actually be fetched.
-    addresses["value"] = "172.16.0.9"
+    addresses["value"] = "198.18.0.9"
     csrf, fingerprint = signed_in(client)
     saved = client.post(
         "/config/sources",
@@ -886,7 +897,7 @@ def test_a_probe_of_a_disabled_overlay_source_is_still_judged(tmp_path):
 
     client, _, _ = make_client(tmp_path, resolve=resolver)
     assert new_source(client, **{"new:type": "rss", "new:url": "https://nas.example.net/feed.xml"}).status_code == 303
-    addresses["value"] = "172.16.0.9"
+    addresses["value"] = "198.18.0.9"
     csrf, fingerprint = signed_in(client)
     # Switching it off while pointing it at loopback is allowed: a disabled source is not fetched.
     saved = client.post(
@@ -913,7 +924,7 @@ def test_the_sources_page_redacts_a_secret_in_a_configured_url(tmp_path):
     client, _, _ = make_client(
         tmp_path,
         sources=[{"id": "vendor", "type": "rss", "url": "https://${FEED_TOKEN}.feeds.example.net/security.xml"}],
-        environment={"FEED_TOKEN": "AbCdEf123456"},
+        environment={"FEED_TOKEN": "Example-Placeholder"},
     )
     signed_in(client)
     page = client.get("/sources").text
@@ -982,11 +993,11 @@ def test_a_public_ipv6_address_is_allowed():
 
 def test_an_added_source_id_must_be_literal(tmp_path):
     """An id is a page value and a metric label on an unauthenticated endpoint: a reference would publish it."""
-    client, _, _ = make_client(tmp_path, environment={"SOURCE_ID_SECRET": "abcdef1234567890"})
+    client, _, _ = make_client(tmp_path, environment={"SOURCE_ID_SECRET": "example-placeholder"})
     response = new_source(client, **{"new:id": "${SOURCE_ID_SECRET}", "new:type": "webhook"})
     assert response.status_code == 400
     assert "literal" in response.text
-    assert "abcdef1234567890" not in response.text, "the refusal names the reference, never the value it holds"
+    assert "example-placeholder" not in response.text, "the refusal names the reference, never the value it holds"
     assert not (tmp_path / "data" / "settings.json").exists()
 
 
@@ -1048,7 +1059,7 @@ def test_a_bare_config_app_redacts_a_row_origin(tmp_path):
         tmp_path,
         sources=[{"id": "vendor", "type": "rss", "url": "https://${FEED_TOKEN}.feeds.example.net/x.xml"}],
     )
-    env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, "FEED_TOKEN": "AbCdEf123456"}
+    env = {"ADVISORY_RADAR_AUTH_TOKEN": TOKEN, "FEED_TOKEN": "Example-Placeholder"}
     client = TestClient(create_app(load_config(path, env), env, http=fake_http, resolve=public_resolver))
     signed_in(client)
     page = client.get("/config").text
@@ -1449,7 +1460,7 @@ def test_an_id_may_not_borrow_a_credential_variable(tmp_path):
         ],
     )
     with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
-        load_config(path, {"CD_TOKEN": "AbCdEf123456"})
+        load_config(path, {"CD_TOKEN": "Example-Placeholder"})
     # the same source with a name for the id and the credential only in api_key is exactly how it should look
     literal = write_config(
         tmp_path,
@@ -1457,9 +1468,9 @@ def test_an_id_may_not_borrow_a_credential_variable(tmp_path):
             {"id": "changes", "type": "changedetection", "url": "https://changes.example.net", "api_key": "${CD_TOKEN}"}
         ],
     )
-    cfg = load_config(literal, {"CD_TOKEN": "AbCdEf123456"})
+    cfg = load_config(literal, {"CD_TOKEN": "Example-Placeholder"})
     assert cfg.sources[0]["id"] == "changes"
-    assert "AbCdEf123456" in cfg.secret_values
+    assert "Example-Placeholder" in cfg.secret_values
 
 
 def test_a_notifier_id_may_not_borrow_a_credential_variable(tmp_path):
@@ -1512,7 +1523,7 @@ def test_the_credential_inventory_does_not_depend_on_the_kind_or_the_enabled_fla
     with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
         load_config(
             path,
-            {"CD_TOKEN": "AbCdEf123456", "SOURCE_KIND": "changedetection", "NVD_KEY": "AbCdEf123456"},
+            {"CD_TOKEN": "Example-Placeholder", "SOURCE_KIND": "changedetection", "NVD_KEY": "Example-Placeholder"},
         )
 
 
@@ -1583,7 +1594,7 @@ def test_a_genuinely_disabled_carrier_is_inventoried(tmp_path):
         ],
     )
     with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
-        load_config(path, {"CD_TOKEN": "AbCdEf123456"})
+        load_config(path, {"CD_TOKEN": "Example-Placeholder"})
 
 
 def test_a_notifier_header_credential_is_inventoried(tmp_path):
@@ -1599,7 +1610,7 @@ def test_a_notifier_header_credential_is_inventoried(tmp_path):
     ]
     path.write_text(yaml.safe_dump(document))
     with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
-        load_config(path, {"HOOK": "https://hooks.example.net/x", "HOOK_TOKEN": "AbCdEf123456"})
+        load_config(path, {"HOOK": "https://hooks.example.net/x", "HOOK_TOKEN": "Example-Placeholder"})
 
 
 def test_a_storage_url_cannot_lend_its_variable_to_an_id(tmp_path):
@@ -1610,7 +1621,7 @@ def test_a_storage_url_cannot_lend_its_variable_to_an_id(tmp_path):
         extra="storage: postgresql://radar:${DB_PASSWORD}@db.example/radar\n",
     )
     with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
-        load_config(path, {"DB_PASSWORD": "AbCdEf123456"})
+        load_config(path, {"DB_PASSWORD": "Example-Placeholder"})
     # A variable that supplies no credential anywhere stays usable in an id.
     path = write_config(
         tmp_path,
@@ -1634,7 +1645,7 @@ def test_a_token_bearing_url_cannot_lend_its_variable_to_an_id(tmp_path):
         ],
     )
     with pytest.raises(ConfigError, match="may not be composed from a variable that supplies a credential"):
-        load_config(path, {"FEED_TOKEN": "AbCdEf123456"})
+        load_config(path, {"FEED_TOKEN": "Example-Placeholder"})
     # The path, the userinfo, and a query with no path at all are credential positions too.
     for url in (
         "https://feeds.example.net/${FEED_TOKEN}/security.xml",
@@ -1698,7 +1709,7 @@ def test_a_failed_attempt_keeps_the_last_success(tmp_path):
 def test_the_overlay_may_edit_a_yaml_sources_threshold_block(tmp_path):
     """A YAML source keeps its keys in the file, but the overlay may override its numbers."""
     merged = load_config(
-        write_config(tmp_path),
+        write_config(tmp_path, extra="level_rule: cvss\n"),
         {},
         settings={"sources": {"vendor": {"thresholds": {"critical_cvss": 7.5}}}},
     )
@@ -1720,7 +1731,7 @@ def test_an_added_source_carries_its_own_threshold_block(tmp_path):
         "thresholds": {"critical_epss": 0.4},
     }
     validate_settings({"sources_added": [entry]})
-    merged = load_config(write_config(tmp_path), {}, settings={"sources_added": [entry]})
+    merged = load_config(write_config(tmp_path, extra="level_rule: cvss\n"), {}, settings={"sources_added": [entry]})
     assert merged.thresholds_for("added") == Thresholds(9.0, 0.4, 4.0)
     assert merged.thresholds_for("vendor") == Thresholds(), "the YAML source is untouched"
 
@@ -1764,7 +1775,7 @@ def test_editing_an_added_source_keeps_its_threshold_block(tmp_path):
         ]
     }
     save_settings(settings_path(tmp_path / "data" / "state.json"), stored, now=0)
-    client, runtime, _ = make_client(tmp_path)
+    client, runtime, _ = make_client(tmp_path, extra="level_rule: cvss\n")
     assert runtime.cfg.thresholds_for("added") == Thresholds(7.5, 0.1, 4.0)
 
     csrf, fingerprint = signed_in(client)
@@ -1793,7 +1804,7 @@ def test_the_sources_form_keeps_a_source_threshold_override(tmp_path):
         {"sources": {"vendor": {"thresholds": {"critical_cvss": 7.5}}}},
         now=0,
     )
-    client, runtime, _ = make_client(tmp_path)
+    client, runtime, _ = make_client(tmp_path, extra="level_rule: cvss\n")
     assert runtime.cfg.thresholds_for("vendor") == Thresholds(7.5, 0.1, 4.0)
 
     csrf, fingerprint = signed_in(client)
@@ -2065,7 +2076,7 @@ def test_opml_import_checks_every_url_before_writing(tmp_path):
 
 
 def test_opml_import_refuses_a_private_destination(tmp_path):
-    client, _, _ = make_client(tmp_path, resolve=lambda host: ("172.16.0.9",))
+    client, _, _ = make_client(tmp_path, resolve=lambda host: ("198.18.0.9",))
     response = import_opml(client, opml("https://nas.example.net/feed.xml"))
     assert response.status_code == 400
     assert "private network" in response.text
