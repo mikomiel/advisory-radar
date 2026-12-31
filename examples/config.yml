@@ -111,6 +111,11 @@ notifiers:
   # - id: matrix
   #   type: matrix_webhook
   #   url: ${MATRIX_HOOKSHOT_WEBHOOK}
+  # - id: matrix-room
+  #   type: matrix          # client-server API, unencrypted rooms only
+  #   url: https://matrix.example.com
+  #   token: ${MATRIX_ACCESS_TOKEN}
+  #   room: "!abc:example.org"   # the room id, quoted; not a #alias
   # - id: ntfy
   #   type: ntfy
   #   url: https://ntfy.example.com

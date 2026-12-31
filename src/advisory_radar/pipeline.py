@@ -882,6 +882,11 @@ def _run_pass(
     if watching is not None:
         applicability.record_facts(state, intel.affected, now)
     if state["pending"] and notifiers:
+        for entry in state["pending"]:
+            if not (entry.get("queued_at") or entry.get("first_attempt_at")):
+                # From a release without ``queued_at``. The ``matrix`` notifier derives its transaction id from the
+                # clock, so a retry after a crash needs the clock of the first try.
+                entry["queued_at"] = now
         store.save(state)  # pending is durable before the first POST
     queued, parked_before = len(state["pending"]), len(state["parked"])
     if not notifiers and state["pending"]:
