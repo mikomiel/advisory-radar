@@ -110,6 +110,9 @@ _EN = {
     "digest.title.other": "digest of {count} advisories",
     "digest.untitled": "(untitled advisory)",
     "digest.omitted": "(+{count} more not listed)",
+    # The daily summary of the panel (``warnings: daily``). The number comes last, so no plural form is needed.
+    "summary.title": "advisories in the panel: {count}",
+    "summary.where": "The full list is in the panel, at /inbox?state=panel",
     # An Adobe Commerce bulletin.
     "adobe.decision": "To decide: must customers be told?",
     "adobe.exploited": "exploited: {answer}",
@@ -197,6 +200,8 @@ _PL = {
     "digest.title.other": "zestawienie {count} biuletynów",
     "digest.untitled": "(biuletyn bez tytułu)",
     "digest.omitted": "(+{count} więcej poza listą)",
+    "summary.title": "biuletyny w panelu: {count}",
+    "summary.where": "Pełna lista jest w panelu, pod adresem /inbox?state=panel",
     "adobe.decision": "Do decyzji: czy powiadomić klientów?",
     "adobe.exploited": "ataki: {answer}",
     "adobe.cvss": "maks. CVSS: {score}",
