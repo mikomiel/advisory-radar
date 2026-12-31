@@ -1105,6 +1105,13 @@ def test_to_plain_is_one_pass_and_drops_the_backslash_a_cut_left():
     assert to_plain("- **x \\…**") == "- x …"
 
 
+@pytest.mark.parametrize("scheme", ["HTTPS", "Https"])
+def test_an_autolink_loses_its_brackets_whatever_the_case_of_its_scheme(scheme):
+    # `core._autolink` keeps the spelling of the feed, and a URL scheme has no case.
+    link = f"{scheme}://vendor.example.com/adv"
+    assert to_plain(core._autolink(link)) == link
+
+
 @pytest.mark.parametrize("filler", ["x", "漏"])
 def test_ntfy_cuts_by_bytes_and_keeps_the_advisory_link(filler):
     entry = {"title": "T", "body": f"\n{filler * 3600}\n- <{_ADVISORY}>", "tag": "warning", "link": _ADVISORY}

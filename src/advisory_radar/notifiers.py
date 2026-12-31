@@ -78,7 +78,7 @@ def _signature(secret: str, timestamp: str, body: bytes) -> str:
 
 #: One token of the Markdown ``core.render`` writes: an escaped URL scheme, a lone backslash left where a digest
 #: line was cut, an escaped character, our own ``<https://…>`` autolink, or a bold marker.
-_MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<(https://[^<>\s\\]*)>|\*\*")
+_MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<((?i:https)://[^<>\s\\]*)>|\*\*")
 
 
 def to_plain(text: str) -> str:
