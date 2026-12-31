@@ -493,12 +493,20 @@ def _run_pass(
         # there is undetectable; see docs/configuration.md#gap-detection.
         # An empty previous window proves nothing: the source had no entries, so "no overlap" is expected and a
         # gap there would reject every later full window forever.
-        if window.truncated and previous and not set(previous) & {item.guid for item in window.items}:
+        # A source already in a gap needs an overlap whatever its page size: a short window would otherwise end the gap
+        # and nobody would learn that the entries of the refused ones may be lost.
+        if (
+            (window.truncated or source.id in window_gaps)
+            and previous
+            and not set(previous) & {item.guid for item in window.items}
+        ):
+            reason = "the window is full and" if window.truncated else "a later window also"
             LOG.error(
-                "source %s: window gap: the window is full (%d entries) and shares none with the previous "
-                "pass; items may have been missed. Keeping the last trusted window and deferring this source. "
+                "source %s: window gap: %s shares no entry with the last trusted one (%d entries read); items may have "
+                "been missed. Keeping the last trusted window and deferring this source. "
                 "To accept the loss, use Accept gap on /sources or run: advisory-radar accept-gap %s",
                 source.id,
+                reason,
                 len(window.items),
                 source.id,
             )
@@ -512,7 +520,7 @@ def _run_pass(
                 now,
                 ok=False,
                 error=(
-                    f"{GAP_ERROR_PREFIX} the window is full and shares no entry with the previous pass; the source "
+                    f"{GAP_ERROR_PREFIX} {reason} shares no entry with the previous pass; the source "
                     "is deferred until it shares one again. To accept the loss, use Accept gap on /sources or run: "
                     f"advisory-radar accept-gap {source.id}"
                 ),

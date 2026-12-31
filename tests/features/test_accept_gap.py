@@ -229,6 +229,20 @@ def test_a_window_that_overlaps_again_ends_the_gap(tmp_path):
     assert _cli(tmp_path, "s1", NOW + 300) == 1
 
 
+def test_a_short_window_that_shares_nothing_does_not_end_a_gap(tmp_path):
+    cfg = config(tmp_path)
+    _pass(cfg, [_window("1001")], Notifier(), NOW)
+    assert _pass(cfg, [_window("1002")], Notifier(), NOW + 60) == 1
+    for turn, guids in enumerate((["1003"], [])):
+        short = WindowSource("s1", [item(guid, f"Advisory CVE-2099-{guid}") for guid in guids])
+        assert _pass(cfg, [short], Notifier(), NOW + 120 + turn) == 1
+        assert _state(cfg)["windows"]["s1"] == ["s1:1001"]
+        assert pipeline.in_window_gap(_state(cfg), "s1")
+    overlap = WindowSource("s1", [item("1001", "Advisory CVE-2099-1001")])
+    assert _pass(cfg, [overlap], Notifier(), NOW + 180) == 0
+    assert not pipeline.in_window_gap(_state(cfg), "s1")
+
+
 def test_removing_a_source_ends_its_gap_and_disabling_it_does_not(tmp_path):
     cfg = config(tmp_path)
     _pass(cfg, [_window("1001")], Notifier(), NOW)
