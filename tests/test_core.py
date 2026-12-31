@@ -23,12 +23,11 @@ class TestIds:
         assert core.php_release("PHP 8.4.26 released!", "https://evil.example.com/x") is None
 
     def test_nodejs_slug(self):
-        slug = core.nodejs_slug(
-            "Wednesday, October 21, 2026 Security Releases",
-            "https://nodejs.org/en/blog/vulnerability/october-2026-security-releases",
-        )
+        slug = core.nodejs_slug("https://nodejs.org/en/blog/vulnerability/october-2026-security-releases")
         assert slug == "october-2026-security-releases"
-        assert core.nodejs_slug("OpenSSL assessment", "https://nodejs.org/en/blog/vulnerability/x") is None
+        assert core.nodejs_slug("https://nodejs.org/en/blog/vulnerability/openssl-assessment") == "openssl-assessment"
+        assert core.nodejs_slug("https://nodejs.org/en/blog/release/x") is None
+        assert core.nodejs_slug("https://evil.example.com/en/blog/vulnerability/x") is None
 
     def test_headline_strips_repeated_summary(self):
         assert core.headline("Title", "Title repeated body") == ("Title", "repeated body")

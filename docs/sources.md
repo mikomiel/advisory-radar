@@ -155,7 +155,7 @@ changedetection.io poll to one watch tag and the other kinds ignore it, so the
 column is only meaningful there; `user` names the FreshRSS account; `interval`
 thins that source's polling; and `enabled: false` keeps an entry in the file
 without building it. Disabling is not removing: a disabled source keeps the work it already
-captured -- carried candidates, feed validators, changedetection.io cursors and CSAF cursors -- and
+captured -- carried candidates, feed validators, its last window, changedetection.io cursors and CSAF cursors -- and
 resumes from them when it is enabled again, while deleting the entry discards that stored work deliberately,
 cursors included, so a re-added source is read afresh. A declared id that cannot be resolved (its
 `${NAME}` reference has no value) keeps stored work rather than assuming removal, because the pass

@@ -35,16 +35,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import ipaddress
 import json
 import logging
+import re
 import socket
 import time
 import urllib.parse
+import uuid
 from collections.abc import Callable
 
-from . import messages
-from .http import Http, log_safe
+from . import delivery, messages
+from .http import Http, log_safe, parse_json
 
 #: The application logger: ``pipeline.attach_redaction`` installs the secret filter on it, and a logger
 #: filter does not reach records created on a child logger, so a notifier must not log through its own.
@@ -72,6 +75,30 @@ def _signature(secret: str, timestamp: str, body: bytes) -> str:
     """
     material = timestamp.encode("ascii") + b"." + body
     return "sha256=" + hmac.new(secret.encode("utf-8"), material, hashlib.sha256).hexdigest()
+
+
+#: One token of the Markdown ``core.render`` writes: an escaped URL scheme, a lone backslash left where a digest
+#: line was cut, an escaped character, our own ``<https://…>`` autolink, whole or cut, or a bold marker.
+_MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<((?i:https)://[^<>\s\\]*)(>?)|\*\*")
+
+
+def to_plain(text: str) -> str:
+    """The queued Markdown as plain text, for a channel that shows it raw.
+
+    One left-to-right pass, so an escaped character is never read again as markup. A feed-supplied scheme gets a
+    zero-width space, so a client that links bare URLs does not make a vendor's URL live; our own autolink becomes
+    a normal URL. It is left out when ``_safe_click_url`` refuses the address, such as an IP address or an internal
+    name, and when ``core.render`` cut it. The ``> `` quote prefix and the zero-width space after ``@`` stay.
+    """
+
+    def plain(match: re.Match) -> str:
+        if match[0] == "\\://":
+            return ":\u200b//"
+        if match[2] and (not match[3] or _safe_click_url(match[2]) is None):
+            return "…"
+        return match[1] or match[2] or ""
+
+    return _MARKUP.sub(plain, text)
 
 
 class AppriseNotifier:
@@ -106,7 +133,8 @@ class DiscordWebhookNotifier:
 
     def send(self, entry: dict, http: Http) -> int:
         content = f"**{entry['title']}**{entry['body']}"
-        return _post_json(http, self.url, {}, {"content": content[:1900]})
+        # The zero-width space after ``@`` already breaks mentions; this tells Discord to parse none at all.
+        return _post_json(http, self.url, {}, {"content": content[:1900], "allowed_mentions": {"parse": []}})
 
 
 class LogNotifier:
@@ -118,9 +146,8 @@ class LogNotifier:
     def send(self, entry: dict, http: Http) -> int:
         # Title and body are feed text. ``log_safe`` keeps the record on one line and is the escaped spelling
         # ``RedactFilter`` knows; ``%r`` would quote-escape a credential into a spelling it does not.
-        LOG.info(
-            "log notifier %s: [%s] %s %s", self.id, entry["tag"], log_safe(entry["title"]), log_safe(entry["body"])
-        )
+        title, body = to_plain(entry["title"]), to_plain(entry["body"])
+        LOG.info("log notifier %s: [%s] %s %s", self.id, entry["tag"], log_safe(title), log_safe(body))
         return 200
 
 
@@ -219,6 +246,35 @@ def _safe_click_url(link: object) -> str | None:
         return link
 
 
+#: ntfy's documented message limit is in bytes; the character limit is the older, narrower cap.
+_NTFY_MESSAGE_CHARS = 3500
+_NTFY_MESSAGE_BYTES = 4096
+_LIVE_URL = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS, size: int = _NTFY_MESSAGE_BYTES) -> str:
+    """``text`` within ``chars`` characters and ``size`` bytes, keeping the link it printed.
+
+    The cut never splits a character or a URL: a URL that does not fit is left out whole.
+    """
+
+    def cut(count: int, room: int) -> str:
+        kept = text[:count].encode()[:room].decode(errors="ignore")
+        for url in _LIVE_URL.finditer(text):
+            if url.start() < len(kept) <= url.end():  # also a whole one: the ellipsis behind it would join it
+                return text[: url.start()]
+        return kept
+
+    if len(text) <= chars and len(text.encode()) <= size:
+        return text
+    head = cut(chars - 1, size - 3)
+    url = link.replace("@", "%40") if isinstance(link, str) else ""  # the spelling ``core._autolink`` prints
+    tail = f"…\n{url}"
+    if not url or url not in text or url in head or len(tail) > chars or len(tail.encode()) > size:
+        return head + "…"
+    return cut(chars - len(tail), size - len(tail.encode())) + tail
+
+
 def _non_blank_optional(value: str | None, name: str, notifier_id: str) -> str | None:
     if value is None:
         return None
@@ -266,10 +322,11 @@ class NtfyNotifier:
         # JSON publishing, not Title/X-Title headers: http.client encodes header values as Latin-1, so an em
         # dash or CJK title in a header fails on every retry and the message parks. The JSON body is UTF-8.
         headers = {"Authorization": self._authorization} if self._authorization is not None else {}
+        title = to_plain(entry["title"])
         payload = {
             "topic": self.topic,
-            "title": entry["title"][:250],
-            "message": (entry["body"].lstrip("\n") or entry["title"])[:3500],
+            "title": title[:250],
+            "message": _fit_message(to_plain(entry["body"]).lstrip("\n") or title, entry.get("link")),
             "priority": self.priority,
             "tags": [entry["tag"]],
         }
@@ -293,12 +350,129 @@ class GotifyNotifier:
             self.url,
             {"X-Gotify-Key": self.token},
             {
-                "title": entry["title"],
+                "title": to_plain(entry["title"]),
                 "message": entry["body"],
                 "priority": self.priority,
                 "extras": {"client::display": {"contentType": "text/markdown"}},
             },
         )
+
+
+class PushoverNotifier:
+    """Pushover's message API: the application token and the user or group key travel in the JSON body."""
+
+    _URL = "https://api.pushover.net/1/messages.json"
+
+    def __init__(self, notifier_id: str, token: str, key: str, priority: object = 0) -> None:
+        self.id = notifier_id
+        self.token = token
+        self.key = key
+        # Compared as text: an environment expansion yields a string, and ``int()`` would accept 1.5 and ``true``.
+        # The value is not echoed, because it may come from the environment.
+        if str(priority).strip() not in {"-2", "-1", "0", "1"}:
+            raise ValueError(
+                f"pushover notifier {notifier_id!r}: priority must be an integer from -2 to 1 "
+                "(2 is emergency priority, which needs receipt handling and is not supported)"
+            )
+        self.priority = int(str(priority))
+
+    def send(self, entry: dict, http: Http) -> int:
+        title = to_plain(entry["title"])
+        link = _safe_click_url(entry.get("link"))
+        payload = {
+            "token": self.token,
+            "user": self.key,
+            "title": title[:250],
+            # The API refuses an empty message.
+            "message": _fit_message(to_plain(entry["body"]).strip() or title, link, 1024),
+            "priority": self.priority,
+        }
+        if link is not None and len(link) <= 512:
+            payload["url"] = link
+            payload["url_title"] = "Advisory"
+        status, _, body = http("POST", self._URL, {"Content-Type": "application/json"}, json.dumps(payload).encode())
+        # A 200 whose body was lost or is not JSON still counts: sending again would repeat the alert.
+        answer = parse_json(body) if status == 200 else None
+        if isinstance(answer, dict) and answer.get("status") != 1:
+            raise RuntimeError("Pushover did not accept the message (HTTP 200 without status 1)")
+        return status
+
+
+class SlackWebhookNotifier:
+    """A Slack incoming webhook: vendor text goes only into ``plain_text`` objects and the escaped fallback."""
+
+    def __init__(self, notifier_id: str, url: str) -> None:
+        self.id = notifier_id
+        self.url = url
+        if url and not str(url).lower().startswith("https://"):
+            raise ValueError(f"slack_webhook notifier {notifier_id!r}: url must be an https URL")
+
+    def send(self, entry: dict, http: Http) -> int:
+        def plain(text: str, limit: int) -> dict:
+            return {"type": "plain_text", "text": text[:limit], "emoji": False}
+
+        title = to_plain(entry["title"])
+        body = to_plain(entry["body"]).strip() or title
+        blocks = [
+            {"type": "header", "text": plain(title, 150)},
+            {"type": "section", "text": plain(_fit_message(body, entry.get("link"), 3000, 12000), 3000)},
+        ]
+        if (link := _safe_click_url(entry.get("link"))) is not None:
+            # The guard already refuses ``<``, ``>`` and ``|``, so the URL cannot end the link early.
+            text = f"<{html.escape(link, quote=False)}|Advisory>"
+            if len(text) <= 3000:  # Slack refuses the whole message for an oversized block
+                blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
+        payload = {"text": html.escape(title, quote=False), "mrkdwn": False, "blocks": blocks}
+        return _post_json(http, self.url, {}, payload)
+
+
+#: Characters of one Matrix message. ``_fit_message`` also caps it at 4096 UTF-8 bytes, so even with every byte
+#: JSON-escaped the request stays far below the 64 KiB event limit.
+_MATRIX_MESSAGE_CHARS = 4000
+
+
+def _matrix_txn_id(entry: dict) -> str:
+    """The transaction id of one message: the same on every retry, so a lost answer does not post it twice.
+
+    A message with no queue time, such as a test send, is never the same message twice, so its id is random.
+    """
+    covers = entry.get("covers") or [delivery.identity(entry)]
+    if not covers[0][0]:
+        return uuid.uuid4().hex
+    return hashlib.sha256(json.dumps(covers).encode()).hexdigest()
+
+
+class MatrixNotifier:
+    """A Matrix room through the client-server API: ``PUT .../rooms/{room}/send/m.room.message/{txnId}``."""
+
+    def __init__(self, notifier_id: str, url: str, token: str, room: str) -> None:
+        # The value is not echoed, because it may come from the environment.
+        if str(room).startswith("#"):
+            raise ValueError(
+                f"matrix notifier {notifier_id!r}: room is an alias; use the room id, which starts with '!'"
+            )
+        if not str(room).startswith("!"):
+            raise ValueError(f"matrix notifier {notifier_id!r}: room must be a room id, which starts with '!'")
+        self.id = notifier_id
+        self.url = f"{url.rstrip('/')}/_matrix/client/v3/rooms/{urllib.parse.quote(str(room), safe='')}"
+        self.token = token
+
+    def send(self, entry: dict, http: Http) -> int:
+        text = f"{to_plain(entry['title'])}\n{to_plain(entry['body']).strip()}".strip()
+        payload = {
+            "msgtype": "m.text",
+            "body": _fit_message(text, entry.get("link"), _MATRIX_MESSAGE_CHARS),
+            # An empty object says that nobody is mentioned, so "@room" in vendor text does not notify the room
+            # (Client-Server API, "User and room mentions").
+            "m.mentions": {},
+        }
+        status, _, _ = http(
+            "PUT",
+            f"{self.url}/send/m.room.message/{_matrix_txn_id(entry)}",
+            {"Content-Type": "application/json", "Authorization": f"Bearer {self.token}"},
+            json.dumps(payload).encode(),
+        )
+        return status
 
 
 def _smtp_header_value(value: object, name: str) -> str:
@@ -361,12 +535,12 @@ class SmtpNotifier:
         from email.message import EmailMessage
 
         message = EmailMessage()
-        message["Subject"] = entry["title"]
+        message["Subject"] = to_plain(entry["title"])
         message["From"] = self.from_addr
         message["To"] = ", ".join(self.to)
         message["Date"] = email.utils.formatdate(localtime=True)
         message["Message-ID"] = email.utils.make_msgid()
-        message.set_content(entry["body"])
+        message.set_content(to_plain(entry["body"]))
 
         # A validating context: without it smtplib does not check the server's certificate, and an
         # interception would hand over the configured credentials and silently swallow the message.
@@ -428,6 +602,7 @@ NOTIFIER_BUILDERS = {
     "discord_webhook": lambda cfg, env: DiscordWebhookNotifier(cfg["id"], cfg["url"]),
     "webhook": lambda cfg, env: WebhookNotifier(cfg["id"], cfg["url"], cfg.get("headers") or {}, cfg.get("secret")),
     "matrix_webhook": lambda cfg, env: MatrixWebhookNotifier(cfg["id"], cfg["url"]),
+    "matrix": lambda cfg, env: MatrixNotifier(cfg["id"], cfg["url"], cfg["token"], cfg["room"]),
     "ntfy": lambda cfg, env: NtfyNotifier(
         cfg["id"],
         cfg["url"],
@@ -438,6 +613,8 @@ NOTIFIER_BUILDERS = {
         password=cfg.get("password"),
     ),
     "gotify": lambda cfg, env: GotifyNotifier(cfg["id"], cfg["url"], cfg["token"], int(cfg.get("priority", 5))),
+    "pushover": lambda cfg, env: PushoverNotifier(cfg["id"], cfg["token"], cfg["key"], cfg.get("priority", 0)),
+    "slack_webhook": lambda cfg, env: SlackWebhookNotifier(cfg["id"], cfg["url"]),
     "smtp": lambda cfg, env: SmtpNotifier(
         cfg["id"],
         cfg["host"],

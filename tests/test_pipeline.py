@@ -1817,6 +1817,162 @@ def test_admission_keeps_parking_and_the_lookup_budget_independent(tmp_path):
     assert bounded["pending"] == [], "a suppressed advisory is never queued"
 
 
+def _exhausted_message(cve: str, tag: str = "warning") -> dict:
+    """A message that used all its attempts and could not be parked."""
+    return {
+        **queued_message(cve, tag),
+        "fresh": [cve],
+        "attempts": core.MAX_DELIVERY_ATTEMPTS,
+        "first_attempt_at": NOW - 7200,
+        "last_status": 500,
+    }
+
+
+def _full_parked_list() -> list[dict]:
+    return [
+        {**_exhausted_message(f"CVE-2099-{9000 + number}"), "parked_at": NOW - 3600}
+        for number in range(core.MAX_PARKED)
+    ]
+
+
+def _full_parked_config(tmp_path: Path, pending: list[dict], extra: str = "") -> Config:
+    """One seeded source, a full parked list and ``pending`` as the queue."""
+    path = tmp_path / "full-parked.yml"
+    path.write_text(
+        "sources:\n  - id: vendor\n    type: rss\n    url: https://feeds.example.com/rss\n"
+        "notifiers:\n  - id: fake\n    type: webhook\n    url: https://hooks.example.com/x\n"
+        f"{extra}state_path: {tmp_path}/state.json\n"
+    )
+    cfg = load_config(path, {})
+    state = core.new_state()
+    state.update({"seeded": {"vendor": True}, "pending": pending, "parked": _full_parked_list()})
+    cfg.store().save(state)
+    return cfg
+
+
+def _kev_pass(cfg: Config, notifiers: list, *cves: str, now: int = NOW) -> int:
+    """One pass in which the source lists ``cves``, all of them in the KEV catalog."""
+    items = [
+        core.Item(f"vendor:{cve}", f"Vendor advisory {cve}", f"https://vendor.example/{cve}", "", now - 60, (cve,))
+        for cve in cves
+    ]
+    return pipeline.run_pass(
+        cfg,
+        [WindowSource("vendor", items)],
+        notifiers,
+        http=_kev_names(*cves),
+        clock=lambda: float(now),
+        sleep=lambda seconds: None,
+    )
+
+
+_ROUTED = (
+    "  - id: pager\n    type: webhook\n    url: https://hooks.example.com/y\n"
+    "routes:\n  - match: {tag: critical}\n    notifiers: [pager]\n"
+    "default: [fake]\n"
+)
+
+
+@pytest.mark.parametrize("stuck", [1, core.DELIVERY_CAP], ids=["one-stuck", "window-of-stuck"])
+@pytest.mark.parametrize(
+    "extra",
+    ["", "digest: true\n", _ROUTED, _ROUTED + "digest: true\n"],
+    ids=["each", "digest", "routed", "routed-digest"],
+)
+def test_a_full_parked_list_blocks_neither_a_new_critical_nor_the_warnings_behind_it(tmp_path, extra, stuck):
+    """Messages that wait for a place in the parked list take no room and hold nothing back (issue #261).
+
+    They are critical here, so they come first in the window: the worst place for the messages behind them.
+    """
+    waiting = [_exhausted_message(f"CVE-2099-{number}", "critical") for number in range(1, stuck + 1)]
+    warnings = [f"CVE-2099-{number}" for number in range(101, 105)]
+    cfg = _full_parked_config(tmp_path, [*waiting, *map(queued_message, warnings)], extra)
+    fake, pager = FakeNotifier(), FakeNotifier()
+    pager.id = "pager"
+
+    assert _kev_pass(cfg, [fake, pager] if "pager" in extra else [fake], "CVE-2099-5000") == 1
+
+    sent = {identifier for message in fake.sent + pager.sent for identifier in message["ids"]}
+    assert sent == {"CVE-2099-5000", *warnings}, "everything but the waiting messages was sent"
+    if "pager" in extra:
+        assert [message["ids"] for message in pager.sent] == [["CVE-2099-5000"]]
+    stored = cfg.store().load()
+    assert stored["pending"] == waiting, "the waiting messages stay queued, exactly as they were"
+    assert len(stored["parked"]) == core.MAX_PARKED
+    assert not stored.get("carry")
+
+
+def test_dry_run_prints_the_messages_a_pass_would_send(tmp_path, capsys):
+    warnings = [queued_message(f"CVE-2099-{number}") for number in range(101, 105)]
+    cfg = _full_parked_config(tmp_path, [_exhausted_message("CVE-2099-1", "critical"), *warnings])
+    item = core.Item("vendor:n", "Vendor advisory", "https://vendor.example/n", "", NOW - 60, ("CVE-2099-5000",))
+    notifier = FakeNotifier()
+
+    def run(dry_run: bool) -> None:
+        pipeline.run_pass(
+            cfg,
+            [WindowSource("vendor", [item])],
+            [notifier],
+            http=_kev_names("CVE-2099-5000"),
+            clock=lambda: float(NOW),
+            sleep=lambda seconds: None,
+            dry_run=dry_run,
+        )
+
+    run(dry_run=True)
+    printed = capsys.readouterr().out
+    assert not notifier.sent
+    run(dry_run=False)
+    assert len(notifier.sent) == core.DELIVERY_CAP
+    assert printed.count("[dry-run]") == core.DELIVERY_CAP
+    assert [line for line in printed.splitlines() if line in {message["title"] for message in notifier.sent}] == [
+        message["title"] for message in notifier.sent
+    ]
+    assert notifier.sent[0]["ids"] == ["CVE-2099-5000"]
+
+
+def test_a_message_that_waited_for_the_parked_list_is_parked_once_there_is_room(tmp_path):
+    waiting = _exhausted_message("CVE-2099-1")
+    cfg = _full_parked_config(tmp_path, [waiting])
+    assert core.manage_parked(cfg.store(), False, NOW) == 0
+    notifier = FakeNotifier()
+    assert _kev_pass(cfg, [notifier]) == 1
+    stored = cfg.store().load()
+    assert notifier.sent == [] and stored["pending"] == []
+    assert [entry["ids"] for entry in stored["parked"]] == [["CVE-2099-1"]]
+
+
+def test_a_channel_that_stays_broken_cannot_grow_the_queue_without_limit(tmp_path, caplog):
+    """With the parked list full, MAX_PARKED messages may wait for it; then new items are carried, not queued.
+
+    Nothing is lost on the way: when the operator makes room, the carried advisories are classified and sent.
+    """
+    cfg = _full_parked_config(tmp_path, [])
+    cves = [f"CVE-2099-{1000 + number}" for number in range(2 * core.MAX_PARKED)]
+    broken = FakeNotifier(500)
+    sizes = []
+    for turn in range(60):
+        assert _kev_pass(cfg, [broken], *cves, now=NOW + 60 * turn) == 1
+        sizes.append(len(cfg.store().load()["pending"]))
+    bound = core.MAX_PARKED - 1 + core.DELIVERY_CAP
+    assert core.MAX_PARKED <= max(sizes) <= bound
+    assert len(set(sizes[-10:])) == 1, "the queue has stopped growing"
+    assert "classification stopped" in caplog.text
+    posts = [message["ids"][0] for message in broken.sent]
+    assert max(map(posts.count, posts)) == core.MAX_DELIVERY_ATTEMPTS, "a waiting message is never posted again"
+    stored = cfg.store().load()
+    queued = {entry["ids"][0] for entry in stored["pending"]}
+    carried = {row["explicit"][0] for row in stored["carry"]["vendor"]}
+    assert queued | carried == set(cves), "every advisory is queued or carried"
+
+    assert core.manage_parked(cfg.store(), False, NOW + 3600) == 0
+    working = FakeNotifier()
+    for turn in range(2):  # the first pass parks the waiting messages, the second classifies again
+        _kev_pass(cfg, [working], *cves, now=NOW + 3660 + 60 * turn)
+    sent = {message["ids"][0] for message in working.sent}
+    assert sent and sent <= carried - queued, "only advisories that were never queued are sent"
+
+
 def test_an_out_of_scope_webhook_retry_does_not_consume_a_queued_owner(tmp_path):
     """A retry after a scope change must not record a filtered disposition for an identifier a message owns."""
     watch = tmp_path / "watchlist.json"

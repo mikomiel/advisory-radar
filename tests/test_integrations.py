@@ -6,13 +6,30 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import urllib.parse
 
 import pytest
 from fastapi.testclient import TestClient
 
-from advisory_radar.http import RedactFilter
-from advisory_radar.notifiers import GotifyNotifier, MatrixWebhookNotifier, NtfyNotifier, WebhookNotifier
+from advisory_radar import core, delivery
+from advisory_radar.http import RedactFilter, log_safe
+from advisory_radar.notifiers import (
+    AppriseNotifier,
+    DiscordWebhookNotifier,
+    GotifyNotifier,
+    LogNotifier,
+    MatrixNotifier,
+    MatrixWebhookNotifier,
+    NtfyNotifier,
+    PushoverNotifier,
+    SlackWebhookNotifier,
+    SmtpNotifier,
+    WebhookNotifier,
+    build_notifier,
+    delivery_test_entry,
+    to_plain,
+)
 from advisory_radar.runtime import Runtime
 from advisory_radar.sources import ChangedetectionSource, WebhookSource, webhook_item_from_payload
 from advisory_radar.web import create_app
@@ -232,7 +249,7 @@ def test_notifier_payload_shapes():
     published = json.loads(ntfy_call[3])
     assert ntfy_call[1] == "https://ntfy.example" and published["title"] == "CRITICAL: X"
     assert published["topic"] == "alerts" and published["priority"] == 3
-    assert published["message"] == "- **Severity:** CVSS 9.8"
+    assert published["message"] == "- Severity: CVSS 9.8"
     assert published["click"] == "https://v.example"
     assert "Authorization" not in ntfy_call[2]
     gotify_call = next(c for c in calls if "gotify" in c[1])
@@ -942,3 +959,477 @@ def test_a_webhook_signing_secret_reaches_the_built_notifier(tmp_path):
     timestamp = headers["X-ADR-Timestamp"].encode("ascii")
     expected = "sha256=" + hmac.new(b"s3cret-value", timestamp + b"." + body, hashlib.sha256).hexdigest()
     assert hmac.compare_digest(headers["X-ADR-Signature"], expected)
+
+
+# --- plain text on the channels that show Markdown raw (issue #273) ---
+
+_HOSTILE = "lib_foo [docs](https://evil.example.com) <tag> & @everyone https://bad.example.com 漏洞"
+_PLAIN = "lib_foo [docs](https:\u200b//evil.example.com) <tag> & @\u200beveryone https:\u200b//bad.example.com 漏洞"
+_ADVISORY = "https://vendor.example.com/adv/CVE-2099-0001_x"
+_PLAIN_TITLE = f"WARNING: {_PLAIN}"
+_PLAIN_BODY = f"\n- Severity: high\n- IDs: CVE-2099-0001\n\n> {_PLAIN}\n\nAction: patch\n\n- Advisory: {_ADVISORY}"
+
+
+def _hostile_entry() -> dict:
+    title, body = core.render(
+        "warning", _HOSTILE, ["CVE-2099-0001"], "high", "", _ADVISORY, _HOSTILE, None, "", action="**Action:** patch"
+    )
+    return {"kind": "new", "tag": "warning", "title": title, "body": body, "ids": ["CVE-2099-0001"], "link": _ADVISORY}
+
+
+def _sent_json(notifier, entry: dict) -> dict:
+    calls: list = []
+    assert notifier.send(entry, recording_http(calls)) == 204
+    return json.loads(calls[0][3])
+
+
+def _sent_mail(monkeypatch, entry: dict):
+    import smtplib
+
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def send_message(self, message):
+            sent.append(message)
+            return {}
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    notifier = SmtpNotifier("m", "smtp.example.com", 25, "a@example.com", ["b@example.com"], None, None, False, False)
+    assert notifier.send(entry, recording_http([])) == 200
+    return sent[0]
+
+
+def test_ntfy_sends_plain_text():
+    payload = _sent_json(NtfyNotifier("n", "https://ntfy.example.com", "alerts"), _hostile_entry())
+    assert payload["title"] == _PLAIN_TITLE
+    assert payload["message"] == _PLAIN_BODY.lstrip("\n")
+    assert payload["click"] == _ADVISORY
+
+
+def test_smtp_sends_plain_subject_and_body(monkeypatch):
+    message = _sent_mail(monkeypatch, _hostile_entry())
+    assert message["Subject"] == _PLAIN_TITLE
+    assert message.get_content() == _PLAIN_BODY + "\n"
+
+
+def test_log_writes_plain_text(caplog):
+    with caplog.at_level(logging.INFO, logger="advisory_radar"):
+        assert LogNotifier("s").send(_hostile_entry(), recording_http([])) == 200
+    expected = f"log notifier s: [warning] {log_safe(_PLAIN_TITLE)} {log_safe(_PLAIN_BODY)}"
+    assert caplog.records[-1].getMessage() == expected
+
+
+def test_gotify_sends_a_plain_title_and_the_markdown_body():
+    entry = _hostile_entry()
+    payload = _sent_json(GotifyNotifier("g", "https://gotify.example.com", "tok"), entry)
+    assert payload["title"] == _PLAIN_TITLE
+    assert payload["message"] == entry["body"]
+
+
+def test_discord_parses_no_mentions():
+    entry = _hostile_entry()
+    payload = _sent_json(DiscordWebhookNotifier("d", "https://discord.example.com/hook"), entry)
+    assert payload == {"content": f"**{entry['title']}**{entry['body']}", "allowed_mentions": {"parse": []}}
+
+
+def test_markdown_channel_payloads_are_byte_identical():
+    entry = _hostile_entry()
+    title, body = entry["title"], entry["body"]
+    expected = [
+        (
+            AppriseNotifier("a", "https://apprise.example.com", "alerts", "pw"),
+            {"title": title, "body": body, "tag": "warning", "format": "markdown"},
+        ),
+        (
+            WebhookNotifier("w", "https://hook.example.com", secret=WEBHOOK_SECRET, clock=lambda: 1),
+            {
+                "title": title,
+                "body": body,
+                "tag": "warning",
+                "kind": "new",
+                "ids": ["CVE-2099-0001"],
+                "link": _ADVISORY,
+                "source": "",
+            },
+        ),
+        (
+            MatrixWebhookNotifier("x", "https://matrix.example.com/hook"),
+            {"msgtype": "m.text", "text": f"**{title}**\n{body}"},
+        ),
+    ]
+    for notifier, payload in expected:
+        calls: list = []
+
+        def http(method, url, headers, body, calls=calls):
+            calls.append(body)
+            return 200, {}, b""  # Apprise reads a 204 as "nothing configured"
+
+        assert notifier.send(entry, http) == 200
+        assert calls == [json.dumps(payload).encode()]
+
+
+@pytest.mark.parametrize(
+    ("entry", "title", "body"),
+    [
+        (
+            delivery.digest_message([_hostile_entry()]),
+            "WARNING: digest of 1 advisory",
+            f"\n- {_PLAIN_TITLE} (CVE-2099-0001)",
+        ),
+        (
+            delivery_test_entry("en"),
+            "WARNING: advisory-radar test notification",
+            "\n- Severity: test\n- Note: if you read this, delivery works.",
+        ),
+    ],
+    ids=["digest", "test-message"],
+)
+def test_digest_and_test_message_are_plain(monkeypatch, entry, title, body):
+    message = _sent_mail(monkeypatch, entry)
+    assert message["Subject"] == title
+    assert message.get_content() == body + "\n"
+
+
+def test_to_plain_is_one_pass_and_drops_the_backslash_a_cut_left():
+    assert to_plain(core.neutralise(r"a\*b **c** <https://x.example.com> d\://e")) == (
+        "a\\*b **c** <https:\u200b//x.example.com> d\\:\u200b//e"
+    )
+    assert to_plain("- **x https\\:/…**") == "- x https:/…"
+    assert to_plain("- **x \\…**") == "- x …"
+
+
+@pytest.mark.parametrize("scheme", ["HTTPS", "Https"])
+def test_an_autolink_loses_its_brackets_whatever_the_case_of_its_scheme(scheme):
+    # `core._autolink` keeps the spelling of the feed, and a URL scheme has no case.
+    link = f"{scheme}://vendor.example.com/adv"
+    assert to_plain(core._autolink(link)) == link
+
+
+@pytest.mark.parametrize("filler", ["x", "漏"])
+def test_ntfy_cuts_by_bytes_and_keeps_the_advisory_link(filler):
+    entry = {"title": "T", "body": f"\n{filler * 3600}\n- <{_ADVISORY}>", "tag": "warning", "link": _ADVISORY}
+    message = _sent_json(NtfyNotifier("n", "https://ntfy.example.com", "alerts"), entry)["message"]
+    assert len(message.encode()) <= 4096
+    assert message.startswith(filler * 100)
+    assert message.endswith(f"…\n{_ADVISORY}")
+    assert "\ufffd" not in message
+
+
+def _pushover_http(calls: list, status: int = 200, answer: bytes = b'{"status":1}'):
+    def http(method, url, headers, body):
+        calls.append((method, url, headers, body))
+        return status, {}, answer
+
+    return http
+
+
+def _pushover_sent(entry: dict, **kwargs) -> dict:
+    calls: list = []
+    assert PushoverNotifier("p", "app-token", "user-key", **kwargs).send(entry, _pushover_http(calls)) == 200
+    assert calls[0][1] == "https://api.pushover.net/1/messages.json"
+    return json.loads(calls[0][3])
+
+
+def _slack_sent(entry: dict) -> dict:
+    return _sent_json(SlackWebhookNotifier("s", "https://hooks.example.com/services/x"), entry)
+
+
+def test_pushover_sends_the_golden_plain_payload():
+    assert _pushover_sent(_hostile_entry()) == {
+        "token": "app-token",
+        "user": "user-key",
+        "title": _PLAIN_TITLE,
+        "message": _PLAIN_BODY.lstrip("\n"),
+        "priority": 0,
+        "url": _ADVISORY,
+        "url_title": "Advisory",
+    }
+
+
+def test_slack_sends_vendor_text_only_as_plain_text():
+    def plain(text):
+        return {"type": "plain_text", "text": text, "emoji": False}
+
+    assert _slack_sent(_hostile_entry()) == {
+        "text": _PLAIN_TITLE.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"),
+        "mrkdwn": False,
+        "blocks": [
+            {"type": "header", "text": plain(_PLAIN_TITLE[:150])},
+            {"type": "section", "text": plain(_PLAIN_BODY.strip())},
+            {"type": "section", "text": {"type": "mrkdwn", "text": f"<{_ADVISORY}|Advisory>"}},
+        ],
+    }
+
+
+def test_pushover_and_slack_cut_by_characters_and_keep_the_link():
+    body = f"\n{'漏' * 4000}\n- <{_ADVISORY}>"
+    entry = {"title": "漏" * 300, "body": body, "tag": "warning", "link": _ADVISORY}
+    pushed = _pushover_sent(entry)
+    assert pushed["title"] == "漏" * 250
+    assert len(pushed["message"]) == 1024
+    assert pushed["message"].endswith(f"…\n{_ADVISORY}")
+    assert pushed["url"] == _ADVISORY
+    blocks = _slack_sent(entry)["blocks"]
+    assert blocks[0]["text"]["text"] == "漏" * 150
+    assert len(blocks[1]["text"]["text"]) == 3000
+    assert blocks[1]["text"]["text"].endswith(f"漏…\n{_ADVISORY}")
+    assert blocks[2]["text"]["text"] == f"<{_ADVISORY}|Advisory>"
+
+
+def test_slack_escapes_the_link_and_pushover_omits_an_oversized_url():
+    entry = {"title": "T", "body": "b", "tag": "warning", "link": "https://vendor.example.com/a?x=1&y=2"}
+    assert _slack_sent(entry)["blocks"][-1]["text"]["text"] == "<https://vendor.example.com/a?x=1&amp;y=2|Advisory>"
+    long_link = "https://vendor.example.com/" + "a" * 3000
+    assert "url" not in _pushover_sent({**entry, "link": long_link})
+    assert len(_slack_sent({**entry, "link": long_link})["blocks"]) == 2
+
+
+@pytest.mark.parametrize(
+    "link",
+    ["", "https://127.0.0.1/a", "https://intranet/a", "https://feed-mirror.example.com/a", "http://example.com/a"],
+)
+def test_pushover_and_slack_send_no_hidden_or_private_link(monkeypatch, link):
+    monkeypatch.setattr(core, "HIDDEN_SOURCE_HOSTS", frozenset({"feed-mirror.example.com"}))
+    entry = {"title": "T", "body": f"\nbody {core._autolink(link)}", "tag": "warning", "link": link}
+    pushed = _pushover_sent(entry)
+    assert "url" not in pushed and "url_title" not in pushed
+    blocks = _slack_sent(entry)["blocks"]
+    assert [block["type"] for block in blocks] == ["header", "section"]
+    calls: list = []
+    NtfyNotifier("n", "https://ntfy.example", "alerts").send(entry, recording_http(calls))
+    for message in (pushed["message"], blocks[1]["text"]["text"], json.loads(calls[0][3])["message"]):
+        assert message.startswith("body ")
+        assert not link.startswith("https://") or message == "body …"
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://127.0.0.1/private?ref=x1y2",
+        "https://127.0.0.1/x1y2/" + "a" * 3000,
+        "https://v.example.com/x1y2/" + "a" * 3000,
+    ],
+)
+def test_no_plain_text_channel_shows_a_private_or_cut_link_of_a_rendered_message(monkeypatch, caplog, link):
+    import smtplib
+
+    title, body = core.render(
+        tag="warning",
+        heading="Demo",
+        line="none",
+        note="",
+        ids=[],
+        summary="text",
+        link=link,
+        source_title="Demo",
+        source_url="",
+        feed_host="feeds.example.com",
+        published=None,
+        language="en",
+    )
+    entry = {"title": title, "body": body, "tag": "warning", "link": link}
+    mails: list = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs): ...
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def ehlo(self): ...
+
+        def send_message(self, message):
+            mails.append(message.get_content())
+            return {}
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    SmtpNotifier("s", "h", 25, "a@example.com", ["b@example.com"], None, None, False, False).send(entry, None)
+    calls: list = []
+    NtfyNotifier("n", "https://ntfy.example", "alerts").send(entry, recording_http(calls))
+    with caplog.at_level("INFO"):
+        LogNotifier("l").send(entry, None)
+    shown = [
+        mails[0],
+        caplog.text,
+        json.loads(calls[0][3])["message"],
+        _pushover_sent(entry)["message"],
+        _slack_sent(entry)["blocks"][1]["text"]["text"],
+        json.loads(_matrix_call(entry)[3])["body"],
+    ]
+    assert all("Severity" in text for text in shown)
+    assert not [text for text in shown if "x1y2" in text or "127.0.0.1" in text]
+
+
+def test_a_push_message_never_ends_in_a_part_of_a_link():
+    long_link = "https://vendor.example.com/" + "a" * 1100
+    body = f"\n- Advisory: {core._autolink(long_link)}\n- more"
+    entry = {"title": "T", "body": body, "tag": "warning", "link": long_link}
+    assert _pushover_sent(entry)["message"] == "- Advisory: …"
+    # 1000 characters of two bytes each: within the 1024 characters, so the link stays whole.
+    wide_link = "https://vendor.example.com/" + "é" * 900
+    entry = {"title": "T", "body": f"\n{'x' * 200}\n{core._autolink(wide_link)}", "tag": "warning", "link": wide_link}
+    assert _pushover_sent(entry)["message"] == f"{'x' * 95}…\n{wide_link}"
+
+
+@pytest.mark.parametrize("room", range(560, 1240, 7))
+def test_no_copy_of_a_repeated_link_is_cut(room):
+    link = "https://vendor.example.com/" + "a" * 573
+    other = "HTTPS://other.example.com/" + "b" * 200
+    body = (
+        f"\n- Advisory: {core._autolink(link)}\n{'é' * (room - 540)}\n- Channel: {core._autolink(link)} {other}\n- end"
+    )
+    entry = {"title": "T", "body": body, "tag": "warning", "link": link}
+    calls: list = []
+    NtfyNotifier("n", "https://ntfy.example", "alerts").send(
+        {**entry, "body": body + "é" * 3000}, recording_http(calls)
+    )
+    texts = [
+        _pushover_sent(entry)["message"],
+        json.loads(calls[0][3])["message"],
+        _slack_sent({**entry, "body": "x" * (room + 1200) + body})["blocks"][1]["text"]["text"],
+        json.loads(_matrix_call({**entry, "body": "x" * (room + 2200) + body})[3])["body"],
+    ]
+    assert all(len(text) <= limit for text, limit in zip(texts, (1024, 3500, 3000, 4000), strict=True))
+    for text in texts:
+        assert link in text
+        shown = re.findall(r"https?://\S*", text, re.IGNORECASE)
+        assert set(shown) <= {link, other}
+        assert not re.search(r"(?i)\bh(t(t(p(s(:/?)?)?)?)?)?…", text)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [delivery.digest_message([_hostile_entry()]), delivery_test_entry("en"), {**_hostile_entry(), "body": "\n"}],
+    ids=["digest", "test-message", "empty-body"],
+)
+def test_pushover_and_slack_send_digest_test_and_empty_messages(entry):
+    title = to_plain(entry["title"])
+    expected = to_plain(entry["body"]).strip() or title
+    assert _pushover_sent(entry)["message"] == expected
+    assert _slack_sent(entry)["blocks"][1]["text"]["text"] == expected
+
+
+@pytest.mark.parametrize("priority", [2, -3, 1.5, True, "high", ""])
+def test_pushover_refuses_a_priority_outside_its_limits(priority):
+    with pytest.raises(ValueError, match="-2 to 1.*receipt"):
+        build_notifier({"id": "p", "type": "pushover", "token": "t", "key": "k", "priority": priority}, {})
+
+
+def test_pushover_priority_and_required_keys():
+    assert _pushover_sent(_hostile_entry(), priority="-2")["priority"] == -2
+    for missing in ("token", "key"):
+        cfg = {"id": "p", "type": "pushover", "token": "t", "key": "k"}
+        del cfg[missing]
+        with pytest.raises(KeyError):
+            build_notifier(cfg, {})
+    with pytest.raises(KeyError):
+        build_notifier({"id": "s", "type": "slack_webhook"}, {})
+
+
+@pytest.mark.parametrize("url", ["http://hooks.example.com/services/secret-path", "hooks.example.com/secret-path"])
+def test_slack_refuses_a_url_that_is_not_https_without_printing_it(url):
+    with pytest.raises(ValueError, match="https") as caught:
+        SlackWebhookNotifier("s", url)
+    assert "secret-path" not in str(caught.value)
+
+
+@pytest.mark.parametrize("answer", [b"", b'{"stat', b"<html>"])
+def test_pushover_counts_a_200_whose_body_was_lost(answer):
+    """Anything else would send an alert again that the receiver may already have."""
+    assert PushoverNotifier("p", "t", "k").send(_hostile_entry(), _pushover_http([], answer=answer)) == 200
+
+
+def test_a_pushover_digest_that_is_cut_says_so():
+    calls = []
+    entry = {"title": "digest", "body": "\n" + "- WARNING: Example advisory\n" * 60, "tag": "warning", "link": ""}
+    PushoverNotifier("p", "t", "k").send(entry, _pushover_http(calls))
+    message = json.loads(calls[0][3])["message"]
+    assert len(message) == 1024 and message.endswith("…")
+
+
+@pytest.mark.parametrize("answer", [b'{"status":0}', b"{}"])
+def test_pushover_does_not_count_a_200_without_status_1(answer):
+    notifier = PushoverNotifier("p", "app-token", "user-key")
+    with pytest.raises(RuntimeError, match="status 1") as caught:
+        notifier.send(_hostile_entry(), _pushover_http([], answer=answer))
+    assert "app-token" not in str(caught.value) and "user-key" not in str(caught.value)
+
+
+def test_pushover_and_slack_return_a_refusal_status():
+    assert PushoverNotifier("p", "t", "k").send(_hostile_entry(), _pushover_http([], 429, b"")) == 429
+    slack = SlackWebhookNotifier("s", "https://hooks.example.com/services/x")
+    assert slack.send(_hostile_entry(), _pushover_http([], 404, b"no_service")) == 404
+
+
+def _matrix_call(entry: dict, status: int = 200, url: str = "https://matrix.example.com/") -> tuple:
+    calls: list = []
+    notifier = MatrixNotifier("m", url, "access-token", "!abc:example.org")
+    assert notifier.send(entry, _pushover_http(calls, status, b"")) == status
+    return calls[0]
+
+
+def test_matrix_sends_the_golden_plain_request_with_the_token_only_in_the_header():
+    method, url, headers, body = _matrix_call({**_hostile_entry(), "queued_at": 1})
+    prefix = "https://matrix.example.com/_matrix/client/v3/rooms/%21abc%3Aexample.org/send/m.room.message/"
+    assert method == "PUT"
+    assert url.startswith(prefix) and re.fullmatch("[0-9a-f]{64}", url.removeprefix(prefix))
+    assert headers == {"Content-Type": "application/json", "Authorization": "Bearer access-token"}
+    assert "access-token" not in url and b"access-token" not in body
+    assert json.loads(body) == {
+        "msgtype": "m.text",
+        "body": f"{_PLAIN_TITLE}\n{_PLAIN_BODY.strip()}",
+        "m.mentions": {},
+    }
+
+
+def test_matrix_keeps_the_transaction_id_over_retries_and_changes_it_for_another_message():
+    entry = {**_hostile_entry(), "queued_at": 1000}
+    first = _matrix_call(entry)[1]
+    retried = {**entry, "attempts": 3, "first_attempt_at": 1010, "last_status": 0, "sent_to": ["other"]}
+    assert _matrix_call(retried)[1] == first
+    assert _matrix_call({**entry, "queued_at": 87400})[1] != first
+    test = delivery_test_entry("en")
+    assert _matrix_call(test)[1] != _matrix_call(test)[1]
+
+
+def test_matrix_keeps_a_digest_transaction_id_until_its_advisories_change():
+    entry = {**_hostile_entry(), "queued_at": 1000}
+    first = _matrix_call(delivery.digest_message([entry]))[1]
+    assert _matrix_call(delivery.digest_message([{**entry, "attempts": 1}]))[1] == first
+    assert _matrix_call(delivery.digest_message([{**entry, "queued_at": 87400}]))[1] != first
+    assert _matrix_call(delivery.digest_message([entry, entry]))[1] != first
+    # A queue entry of an old release has only the time of its first attempt.
+    old = {**_hostile_entry(), "first_attempt_at": 1000}
+    assert _matrix_call(delivery.digest_message([old]))[1] == _matrix_call(delivery.digest_message([old]))[1]
+
+
+def test_matrix_cuts_by_utf8_bytes_and_keeps_the_advisory_link():
+    entry = {"title": "T", "body": f"\n{'漏' * 30000}\n- <{_ADVISORY}>", "tag": "warning", "link": _ADVISORY}
+    body = _matrix_call(entry)[3]
+    message = json.loads(body)["body"]
+    assert len(message.encode()) <= 4096 and len(body) < 65536
+    assert message.startswith("T\n漏漏") and message.endswith(f"…\n{_ADVISORY}")
+
+
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_matrix_returns_a_refusal_status(status):
+    assert _matrix_call(_hostile_entry(), status)[0] == "PUT"
+
+
+@pytest.mark.parametrize(("room", "reason"), [("#ops:example.org", "alias"), ("ops:example.org", "room id")])
+def test_matrix_refuses_a_room_that_is_not_a_room_id_without_printing_it(room, reason):
+    with pytest.raises(ValueError, match=reason) as caught:
+        build_notifier({"id": "m", "type": "matrix", "url": "https://x.example.com", "token": "t", "room": room}, {})
+    assert room not in str(caught.value)
