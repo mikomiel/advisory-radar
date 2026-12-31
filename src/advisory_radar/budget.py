@@ -41,6 +41,9 @@ KEV_SHARE = 0.5
 #: The share of what the fetch stage has left that a ``nvd_recent`` source may spend on its pages and the pace between
 #: them, so that a slow API leaves the sources after it their turn.
 NVD_SHARE = 0.5
+#: The share of what the pass has left, once everything is classified, that the extra lookups of new CVEs without a
+#: score may spend: about a minute at the default budget. Delivery waits for them, and they are asked again later.
+UNSCORED_SHARE = 0.1
 
 
 class PassBudget:

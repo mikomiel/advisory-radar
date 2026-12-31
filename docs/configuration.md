@@ -764,6 +764,11 @@ bootstrapped when it first answers.
 After that, an item the state has never seen is news unless it is already old: one first seen
 more than 7 days after its publication date is recorded as `backlog` too, and never alerted.
 
+For an advisory that was judged and not sent (`backlog` or `suppressed`), the state keeps the title, the link and the
+reason for 90 days, and the advisory page shows them. They are stored once per advisory in `unsent`, an additive key of
+the state document and of `/api/state`, at most 5000 of them: about 260 bytes each, plus 16 for each further CVE id. A title is cut at 120
+characters, and a link longer than 300 is left out. After 90 days the identifier, its outcome and its time stay.
+
 An outage changes that rule. A source that could not be read for longer than 7 days returns,
 once it recovers, the advisories published while it was down, and age alone would file every
 one of them as history. So the pass compares the item with the source's last successful read:
@@ -905,7 +910,7 @@ and `/metrics` has them as `advisory_radar_enrichment_cves{state}`
 | `measured` | nothing is known to be outstanding | no `enrich` record, `kev_only` false |
 | `kev_only` | never measured; only the KEV catalogue has been read against it | `kev_only` true in the watch entry |
 | `deferred` | a lookup was due and the pass's time budget or its NVD allowance ended it, before or after its request began; it is not counted as a try | `enrich` record: `state`, `since`, `tries`, `at` (when it last took its turn: a failed lookup, or one the budget cut) |
-| `failed` | a request was made and a provider did not answer in full | the same record; it is asked again after one day |
+| `failed` | a request was made and a provider did not answer in full | the same record; it is asked again after one day, or after 2 hours while the CVE is new and has no score, unless it is still `kev_only` ([below](#a-cve-without-a-score)) |
 
 The oldest wait, shown as "Oldest outstanding enrichment" and as `advisory_radar_enrichment_oldest_age_seconds`, is
 counted from the message that named the CVE for a capped one, and from its first deferred or failed lookup for any
@@ -935,6 +940,7 @@ What bounds the lookups of one pass is therefore explicit, and none of it is a s
 | Time | the [pass budget](#the-pass-budget), by stage |
 | Capped CVEs drained | 10 |
 | CVEs re-scored, because they are due | 10 |
+| New CVEs without a score, measured again ahead of their daily clock | 5, and only with the NVD requests that everything else left and a tenth of the time |
 | NVD requests, shared by the re-scores, the drain and the classification | 10 |
 | NVD requests the drain may make of those | 5, so a large advisory cannot leave the new items without a score |
 | Pages of an [`nvd_recent` source](sources.md#recent-nvd-records) | not counted here; at most half of the time the source fetches have left |
@@ -958,6 +964,47 @@ for that lookup.
 (`kev_only`, `deferred` or `failed`) it is kept for up to 30 days instead, so a CVE the passes could not measure in
 time is not dropped unmeasured. It goes back to the 14-day rule once it is measured, and it is dropped at 30 days
 whatever its state. The dashboard states both numbers beside the counts.
+
+### A CVE without a score
+
+A watched CVE is measured again once a day. A CVE that has no CVSS score yet is measured again every 2 hours for the
+first 3 days after its message, because the score is often published after the advisory. After 3 days, or once it has
+a score, it follows the daily clock. A lookup that failed gives no score, so it does not end the 2-hour clock.
+A capped CVE that was never measured (`kev_only`) is not part of this: the drain asks for it, and again one day after
+a failed lookup.
+
+These lookups run last, after the new items are classified, and only with the room the table above gives them. An
+escalation that was dropped comes back on the daily clock, not after 2 hours. When more CVEs
+wait than fit, the one that was asked longest ago goes first, so a large backlog makes the interval longer than 2 hours
+but never longer than the daily clock allows. With a pass every 15 minutes and nothing to drain, 40 CVEs fit into 2 hours.
+
+### Measured values
+
+The advisory page (`/advisories/<id>`) lists what each provider said about a CVE, and when it was read:
+
+- every CVSS vector with its version, base score and provider: the CNA and CISA-ADP (both from CVE.org), NVD, and
+  GHSA/OSV. Vectors that disagree are all listed. NVD is asked only when CVE.org has no score, as before. `NVD
+  (secondary)` is a score that NVD passes on from another source. OSV gives a vector without a base score, and none is
+  computed.
+- the SSVC values of CISA: Exploitation, Automatable and Technical Impact
+- the EPSS probability and percentile with their date
+- whether the CISA KEV catalogue lists the CVE, with the day it was added, or when the catalogue was last read; a CVE
+  first seen after that read is `not measured`
+- the CWE ids, and the affected versions as the CNA wrote them
+
+`CVSS score used` is the score of CVE.org or NVD. Without one it is the severity label of an OSV advisory that names
+the CVE, marked as approximate.
+
+`not measured` means that no value is known. It never means a low value. The page only shows these
+values; [Risk thresholds](#risk-thresholds) describes how a level is decided.
+
+The values come from the last lookup that every provider answered in full. A later lookup that fails keeps them and
+their time. They are kept while the CVE is watched or its message is queued. State from an earlier release has no such
+details: they read `not measured` until the next ordinary lookup of the CVE. The text kept per CVE is bounded: 16
+vectors, 16 CWE ids and 300 characters per text.
+
+In the state document, and so in `/api/state`, these are additive keys: `evidence` in an entry of `cache`, and
+`kev_listed` (`at`, when the catalogue was read, and `listed`, each identifier on record with the day it was added).
 
 ### After the window: late KEV additions
 
@@ -994,7 +1041,7 @@ suppressed). The message quotes the first one when the state still has it.
   certain. After an upgrade, an addition of the last 30 days that such a message reported is therefore reported once
   more.
 
-**What this does not do.** The state keeps one record per CVE, not one per provider: a lookup reads CVE.org, NVD and
+**What this does not do.** The state keeps one measurement per CVE, not one per provider: a lookup reads CVE.org, NVD and
 EPSS together and is complete only when all of them answered in full, so a partial answer is asked again as a
 whole. Incremental modification indexes of the providers are not used. A CVE whose lookup failed while its message
 was being classified is not capped, so it counts as `measured` until its first daily re-score is deferred or fails.
