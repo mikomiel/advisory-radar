@@ -969,8 +969,7 @@ _PLAIN = "lib_foo [docs](https:\u200b//evil.example.com) <tag> & @\u200beveryone
 _ADVISORY = "https://vendor.example.com/adv/CVE-2099-0001_x"
 _PLAIN_TITLE = f"WARNING: {_PLAIN.partition('\u200beveryone')[0]}… - not scored yet, details may change"
 _PLAIN_BODY = (
-    "\nCVE-2099-0001 - no known exploitation yet  \nAffected: unknown. Fixed version: unknown  \n"
-    f"Note: {_PLAIN}  \n{_ADVISORY}"
+    f"\nCVE-2099-0001 - not in CISA KEV  \nAffected: unknown. Fixed version: unknown  \nNote: {_PLAIN}  \n{_ADVISORY}"
 )
 
 

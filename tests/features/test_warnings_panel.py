@@ -414,29 +414,6 @@ def test_the_cves_that_are_watched_take_no_room_from_the_evidence_of_the_others(
     assert "CVE-2099-0001" in state["cache"]
 
 
-def test_a_second_advisory_about_attacks_sends_nothing_and_is_remembered():
-    news = f"{CVE}: attackers have exploited this flaw."
-    state = in_panel()
-    classify(state, network(cna=[(7.8, LOCAL)]), news, now=NOW + 60)
-    assert state["pending"] == []
-    again(state, network(cna=[(9.8, RCE)]), NOW + DAY)
-    assert "exploitation status unknown" in deliver_one(state, NOW + DAY)["body"]
-    # The same while the first message still waits: the flag travels with it to the watch.
-    state = core.new_state()
-    classify(state, network(cna=[(7.8, LOCAL)]), panel=False)
-    classify(state, network(cna=[(7.8, LOCAL)]), news, now=NOW + 60, panel=False)
-    deliver_one(state, NOW + 120)
-    assert state["watch"][CVE]["attacks"] is True
-
-
-def test_an_escalation_from_the_panel_remembers_that_the_vendor_wrote_about_attacks():
-    state = core.new_state()
-    classify(state, network(cna=[(7.8, LOCAL)]), f"{CVE} is actively exploited in the wild.")
-    assert outcome(state) == "panel"
-    again(state, network(cna=[(9.8, RCE)]), NOW + DAY)
-    assert "exploitation status unknown" in deliver_one(state, NOW + DAY)["body"]
-
-
 def test_the_first_score_replaces_the_reason_on_the_page_and_outlasts_the_watch():
     state = in_panel(None)
     assert core.unsent_note(state, CVE)["reason"].startswith("not scored yet")

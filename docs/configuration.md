@@ -282,9 +282,7 @@ you care about more than the rest can be watched more strictly without editing t
 source with no block follows the global numbers, and a disabled source's block is not
 resolved until the source is enabled.
 
-Under `level_rule: cvss` a message's note names the bar that decided it (`CVSS >= 7.5, remote attack, ...`), so the
-text cannot claim a threshold the configuration no longer has. Changing a threshold is a
-change of rules, not of the world, so it does not send the backlog out: each watched CVE
+Changing a threshold is a change of rules, not of the world, so it does not send the backlog out: each watched CVE
 records the numbers it was judged under — its source's block when it has one — and the first
 evaluation after a change records the new verdict without telling anyone. A change to a
 source's block re-baselines only the CVEs that source queued, and a change to the global block
@@ -544,7 +542,7 @@ A message about an advisory has at most five lines and 400 characters, title inc
 
 ```
 CRITICAL: nginx - remote code execution, no login needed
-CVE-2099-10002 (+3 more) - CVSS 9.8 - no known exploitation yet
+CVE-2099-10002 (+3 more) - CVSS 9.8 - not in CISA KEV
 Affected: before 1.31.2. Fixed version: see the link
 <https://vendor.example.com/advisory/10002>
 ```
@@ -553,8 +551,9 @@ Affected: before 1.31.2. Fixed version: see the link
    starts with `NOW`. Then come the product (or the advisory's heading, cut to fit) and what the vulnerability allows.
    A routing `tag` is still `critical` or `warning`.
 2. The CVE that decided the level, how many more the advisory names, its CVSS when one was measured, and its
-   exploitation status. `no known exploitation yet` is written only when the KEV catalogue could be read and the
-   vendor's text does not mention attacks; otherwise the status is `unknown`, and the link says more. A high EPSS is
+   exploitation status. `not in CISA KEV` is a fact about the KEV catalogue. It does not say that there are
+   no attacks: the vendor may know of some before CISA does, and the link says more. When the catalogue could not be
+   read, or the advisory has no CVE id, the status is `unknown`. A high EPSS is
    a forecast and is never written as exploitation.
 3. The affected versions from the CVE.org record of that CVE, and the fixed version. The fixed version comes from a PHP
    or Node.js release page, or from a record that states one affected range with an end. Otherwise it is `unknown`.

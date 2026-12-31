@@ -191,9 +191,9 @@ CRITICAL_TITLE_EN = "CRITICAL: Vendor advisory CVE-2026-4242 - remote takeover r
 CRITICAL_TITLE_PL = "KRYTYCZNE: Vendor advisory CVE-2026-4242 - ryzyko zdalnego przejęcia, bez logowania"
 FORECAST_TITLE_PL = "KRYTYCZNE: Vendor advisory CVE-2026-4242 - wysoka prognoza ataków (EPSS)"
 WARNING_TITLE_PL = "OSTRZEŻENIE: Vendor advisory CVE-2026-4242 - brak czytelnego wektora CVSS"
-CRITICAL_EN = lines("CVE-2026-4242 - CVSS 9.8 - no known exploitation yet  ", NO_VERSIONS_EN, ADVISORY)
-CRITICAL_PL = lines("CVE-2026-4242 - CVSS 9.8 - brak znanych ataków  ", NO_VERSIONS_PL, ADVISORY)
-WARNING_PL = lines("CVE-2026-4242 - CVSS 6.0 - brak znanych ataków  ", NO_VERSIONS_PL, ADVISORY)
+CRITICAL_EN = lines("CVE-2026-4242 - CVSS 9.8 - not in CISA KEV  ", NO_VERSIONS_EN, ADVISORY)
+CRITICAL_PL = lines("CVE-2026-4242 - CVSS 9.8 - brak w CISA KEV  ", NO_VERSIONS_PL, ADVISORY)
+WARNING_PL = lines("CVE-2026-4242 - CVSS 6.0 - brak w CISA KEV  ", NO_VERSIONS_PL, ADVISORY)
 ESCALATION_PL = lines(
     "CVE-2026-4242 - CVSS 6.0 - wykorzystywane (CISA KEV)  ",
     NO_VERSIONS_PL,

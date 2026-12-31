@@ -11,7 +11,7 @@ Markdown and can also be read where Markdown is not rendered. For example, as th
 
 ```
 CRITICAL: nginx - remote code execution, no login needed
-CVE-2099-10002 (+3 more) - CVSS 9.8 - no known exploitation yet
+CVE-2099-10002 (+3 more) - CVSS 9.8 - not in CISA KEV
 Affected: before 1.31.2. Fixed version: see the link
 <https://vendor.example.com/advisory/10002>
 ```

@@ -164,7 +164,7 @@ def test_the_example_of_the_documentation():
     entry = new_message({CVE: found, **{f"CVE-2099-{n}": facts(5.0, LOCAL) for n in range(10003, 10006)}})
     assert entry["lines"] == [
         "CRITICAL: nginx - remote code execution, no login needed",
-        "CVE-2099-10002 (+3 more) - CVSS 9.8 - no known exploitation yet",
+        "CVE-2099-10002 (+3 more) - CVSS 9.8 - not in CISA KEV",
         "Affected: before 1.31.2. Fixed version: unknown",
         f"<{LINK}>",
     ]
@@ -176,7 +176,7 @@ def test_the_same_message_in_polish():
     found = facts(cwe=["CWE-78"], affected="nginx 0 before 1.31.2", fixed="1.31.2")
     assert new_message({CVE: found, OTHER: facts(5.0, LOCAL)}, language="pl")["lines"] == [
         "KRYTYCZNE: nginx - zdalne wykonanie kodu, bez logowania",
-        "CVE-2099-10002 (+1 więcej) - CVSS 9.8 - brak znanych ataków",
+        "CVE-2099-10002 (+1 więcej) - CVSS 9.8 - brak w CISA KEV",
         "Podatne: przed 1.31.2. Poprawka: patrz link",
         f"<{LINK}>",
     ]
@@ -192,7 +192,7 @@ def test_an_escalation_says_what_the_reader_was_told_before():
     ]
     assert escalation("critical", facts(cwe=["CWE-94"]), "takeover", language="pl")["lines"] == [
         "TERAZ KRYTYCZNE: nginx advisory - zdalne wykonanie kodu, bez logowania",
-        "CVE-2099-10002 - CVSS 9.8 - brak znanych ataków",
+        "CVE-2099-10002 - CVSS 9.8 - brak w CISA KEV",
         "Podatne: brak danych. Poprawka: brak danych",
         "Wcześniej wysłane jako ostrzeżenie (2099-05-14)",
         f"<{LINK}>",
@@ -394,14 +394,14 @@ def test_a_range_that_does_not_fit_points_at_the_link():
 def test_the_vendor_text_is_a_claim_only_when_nothing_denies_it(text, said):
     entry = new_message({CVE: facts()}, text=text)
     assert impact(entry) == said
-    assert "no known exploitation yet" in entry["body"]
+    assert "not in CISA KEV" in entry["body"]
 
 
 def test_the_facts_of_two_cves_are_never_mixed():
     other = facts(6.0, LOCAL, cwe=["CWE-94"], affected="nginx 0 before 9.9.9", fixed="9.9.9")
     entry = new_message({OTHER: other, CVE: facts()}, text="Remote code execution.")
     assert impact(entry) == TAKEN, "neither the weakness nor the text is about the CVE that decided"
-    assert entry["lines"][1] == f"{CVE} (+1 more) - CVSS 9.8 - no known exploitation yet"
+    assert entry["lines"][1] == f"{CVE} (+1 more) - CVSS 9.8 - not in CISA KEV"
     assert "9.9.9" not in entry["body"]
     # A CVE that an earlier message claimed is not in this one, but the text can still be about it.
     state = core.new_state()
@@ -414,10 +414,10 @@ def test_the_cve_that_is_the_warning_speaks_and_not_a_suppressed_one_with_a_high
     entry = new_message({OTHER: facts(7.5, DOS), CVE: UNREAD})
     assert entry["lines"][:2] == [
         "WARNING: nginx - not scored yet, details may change",
-        f"{CVE} (+1 more) - no known exploitation yet",
+        f"{CVE} (+1 more) - not in CISA KEV",
     ]
     entry = new_message({CVE: facts(5.0, LOCAL), OTHER: UNREAD})
-    assert entry["lines"][1] == f"{CVE} (+1 more, 1 not measured) - CVSS 5.0 - no known exploitation yet"
+    assert entry["lines"][1] == f"{CVE} (+1 more, 1 not measured) - CVSS 5.0 - not in CISA KEV"
 
 
 @pytest.mark.parametrize(
@@ -449,7 +449,7 @@ def test_the_reasons_of_each_rule_have_words():
     assert impact(new_message({CVE: facts(7.5, DOS)}, rule=lowered)) == "denial of service only"
     forecast = new_message({CVE: facts(9.1, LOCAL, epss=0.5)}, rule=DEFAULT_THRESHOLDS)
     assert forecast["title"] == "CRITICAL: nginx - high attack forecast (EPSS)"
-    assert "no known exploitation yet" in forecast["body"], "a forecast is no observation"
+    assert "not in CISA KEV" in forecast["body"], "a forecast is no observation"
     forecast = new_message({CVE: facts(9.1, CLICK, epss=0.5, cwe=["CWE-94"])})
     assert impact(forecast) == "remote code execution, high attack forecast (EPSS)"
     assert new_message({CVE: facts(ssvc="active")})["title"].startswith("EXPLOITED: ")
@@ -483,47 +483,11 @@ def test_a_warning_says_why_it_is_no_more(found, rule, english, polish):
         assert ("CVSS" in entry["lines"][1]) == (found.cvss is not None), "a score is printed only when it was measured"
 
 
-@pytest.mark.parametrize(
-    "said",
-    [
-        "This flaw is actively exploited.",
-        "We are aware of attacks that use this flaw.",
-        "The flaw has been widely exploited.",
-        "Exploitation has been observed.",
-        "Fixes a zero-day.",
-        "It was exploited\nin the wild.",
-        "Exploited in targeted attacks.",
-        "Servers are under active attack.",
-        "Attackers are exploiting this flaw.",
-        "Known to be exploited since May.",
-        "Attacks have been observed.",
-        "Exploitation of this vulnerability has been observed.",
-        f"Exploitation of {CVE} on unmitigated appliances has been observed.",
-        "Attackers are already exploiting this flaw.",
-        "Attackers have exploited this flaw.",
-        "The flaw is being actively attacked.",
-        "Threat actors exploit this vulnerability to deploy web shells.",
-    ],
-)
-@pytest.mark.parametrize("cves", [(CVE,), (CVE, "CVE-2099-0999")])
-def test_no_message_denies_the_attacks_that_the_vendor_writes_about(said, cves):
-    entry = new_message({cve: facts() for cve in cves}, text=said)
-    assert "exploitation status unknown" in entry["body"], "CISA confirms it or nobody does: this is no claim either"
-    assert entry["title"].startswith("CRITICAL")
-
-
-@pytest.mark.parametrize(
-    "said",
-    [
-        "It can be exploited by a remote attacker.",
-        "Successful exploitation gives full control.",
-        "Attackers could exploit this flaw.",
-        "Exploitation of this flaw is possible over the network.",
-        "No evidence of misuse.",
-    ],
-)
-def test_a_text_about_what_an_attacker_could_do_is_no_report_of_attacks(said):
-    assert "no known exploitation yet" in new_message({CVE: facts()}, text=said)["body"]
+@pytest.mark.parametrize("said", ["This flaw is actively exploited.", "No attack is known.", "Fixes a heap overflow."])
+def test_the_status_is_what_cisa_says_and_never_a_claim_that_there_are_no_attacks(said):
+    for language, status in (("en", "not in CISA KEV"), ("pl", "brak w CISA KEV")):
+        entry = new_message({CVE: facts()}, text=said, language=language)
+        assert entry["lines"][1] == f"{CVE} - CVSS 9.8 - {status}"
 
 
 def test_an_unread_kev_catalogue_is_unknown_and_never_a_no():
