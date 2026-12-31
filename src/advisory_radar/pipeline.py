@@ -19,10 +19,10 @@ from .budget import (
     BudgetedHttp,
     PassBudget,
 )
-from .config import Config, secret_values
+from .config import STORED_SECRET_MARKER, Config, secret_values
 from .http import Http, RedactFilter, log_safe, urllib_http
 from .kev import load_kev
-from .notifiers import build_notifier
+from .notifiers import UnavailableNotifier, build_notifier
 from .plugins import Source, SourceWindow
 from .sources import KevReading, KevSource, NvdReading, NvdRecentSource, build_source
 from .state import LockBusy, SourceError
@@ -1038,9 +1038,25 @@ def state_cache(stored: dict | None) -> dict:
     return stored["cache"] if stored is not None else {}
 
 
+def _with_stand_ins(entry: Mapping) -> dict:
+    """The entry with a well-formed value for each missing stored secret, because a builder may check its form."""
+    return {
+        key: ("https://stand-in.invalid" if key == "url" else "stand-in") if value == STORED_SECRET_MARKER else value
+        for key, value in entry.items()
+    }
+
+
 def build_plugins(cfg: Config, env: Mapping[str, str]):
     sources = [build_source(dict(entry), env) for entry in cfg.sources]
-    notifiers = [build_notifier(dict(entry), env) for entry in cfg.notifiers]
+    # An entry whose stored secret is missing is built too, and thrown away: a bad value in its other fields must be
+    # refused now, not on the day the secret is back.
+    built = [build_notifier(_with_stand_ins(entry), env) for entry in cfg.notifiers]
+    notifiers = [
+        UnavailableNotifier(notifier.id, cfg.missing_secrets[notifier.id])
+        if notifier.id in cfg.missing_secrets
+        else notifier
+        for notifier in built
+    ]
     return sources, notifiers
 
 
