@@ -81,17 +81,20 @@ def _signature(secret: str, timestamp: str, body: bytes) -> str:
 _MARKUP = re.compile(r"\\://|\\(?=(?::/?)?…)|\\([\\`*_\[\]()<>#|~!&+.-])|<((?i:https)://[^<>\s\\]*)>|\*\*")
 
 
-def to_plain(text: str) -> str:
+def to_plain(text: str, *, guarded: bool = False) -> str:
     """The queued Markdown as plain text, for a channel that shows it raw.
 
     One left-to-right pass, so an escaped character is never read again as markup. A feed-supplied scheme gets a
     zero-width space, so a client that links bare URLs does not make a vendor's URL live; our own autolink becomes
-    a normal URL. The ``> `` quote prefix and the zero-width space after ``@`` stay.
+    a normal URL. The ``> `` quote prefix and the zero-width space after ``@`` stay. ``guarded`` is for a push service:
+    an address that ``_safe_click_url`` refuses, such as an IP address or an internal name, is left out.
     """
 
     def plain(match: re.Match) -> str:
         if match[0] == "\\://":
             return ":\u200b//"
+        if match[2] and guarded and _safe_click_url(match[2]) is None:
+            return "…"
         return match[1] or match[2] or ""
 
     return _MARKUP.sub(plain, text)
@@ -250,7 +253,8 @@ _NTFY_MESSAGE_BYTES = 4096
 def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS) -> str:
     """``text`` within ``chars`` and ntfy's byte cap, never splitting a character and keeping the link it printed.
 
-    Pushover passes 1024 characters, which UTF-8 can never carry past the byte cap.
+    A link that does not fit is left out whole. Pushover passes 1024 characters, which UTF-8 can never carry past the
+    byte cap.
     """
 
     def cut(count: int, size: int) -> str:
@@ -258,14 +262,16 @@ def _fit_message(text: str, link: object, chars: int = _NTFY_MESSAGE_CHARS) -> s
 
     if cut(chars, _NTFY_MESSAGE_BYTES) == text:
         return text
-    kept = cut(chars - 1, _NTFY_MESSAGE_BYTES - 3) + "…"
+    head = cut(chars - 1, _NTFY_MESSAGE_BYTES - 3)
     url = link.replace("@", "%40") if isinstance(link, str) else ""  # the spelling ``core._autolink`` prints
     tail = f"…\n{url}"
-    whole = url in kept and not kept.endswith(f"{url}…")  # an ellipsis right behind it would join the link
-    if not url or url not in text or whole or len(tail.encode()) > chars:
-        return kept
-    head = cut(chars - len(tail), _NTFY_MESSAGE_BYTES - len(tail.encode()))
-    return head[: text.index(url)] + tail  # no half a URL before the whole one
+    start = text.find(url) if url else -1
+    if start < 0 or start + len(url) < len(head):  # an ellipsis right behind the link would join it
+        return head + "…"
+    head = head[:start]  # no half a URL
+    if len(tail) > chars or len(tail.encode()) > _NTFY_MESSAGE_BYTES:
+        return head + "…"
+    return cut(chars - len(tail), _NTFY_MESSAGE_BYTES - len(tail.encode()))[:start] + tail
 
 
 def _non_blank_optional(value: str | None, name: str, notifier_id: str) -> str | None:
@@ -319,7 +325,7 @@ class NtfyNotifier:
         payload = {
             "topic": self.topic,
             "title": title[:250],
-            "message": _fit_message(to_plain(entry["body"]).lstrip("\n") or title, entry.get("link")),
+            "message": _fit_message(to_plain(entry["body"], guarded=True).lstrip("\n") or title, entry.get("link")),
             "priority": self.priority,
             "tags": [entry["tag"]],
         }
@@ -377,7 +383,7 @@ class PushoverNotifier:
             "user": self.key,
             "title": title[:250],
             # The API refuses an empty message.
-            "message": _fit_message(to_plain(entry["body"]).strip() or title, link, 1024),
+            "message": _fit_message(to_plain(entry["body"], guarded=True).strip() or title, link, 1024),
             "priority": self.priority,
         }
         if link is not None and len(link) <= 512:
@@ -407,7 +413,7 @@ class SlackWebhookNotifier:
         title = to_plain(entry["title"])
         blocks = [
             {"type": "header", "text": plain(title, 150)},
-            {"type": "section", "text": plain(to_plain(entry["body"]).strip() or title, 3000)},
+            {"type": "section", "text": plain(to_plain(entry["body"], guarded=True).strip() or title, 3000)},
         ]
         if (link := _safe_click_url(entry.get("link"))) is not None:
             # The guard already refuses ``<``, ``>`` and ``|``, so the URL cannot end the link early.

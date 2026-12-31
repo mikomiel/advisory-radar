@@ -1196,10 +1196,27 @@ def test_slack_escapes_the_link_and_pushover_omits_an_oversized_url():
 )
 def test_pushover_and_slack_send_no_hidden_or_private_link(monkeypatch, link):
     monkeypatch.setattr(core, "HIDDEN_SOURCE_HOSTS", frozenset({"feed-mirror.example.com"}))
-    entry = {"title": "T", "body": "\nbody", "tag": "warning", "link": link}
+    entry = {"title": "T", "body": f"\nbody {core._autolink(link)}", "tag": "warning", "link": link}
     pushed = _pushover_sent(entry)
     assert "url" not in pushed and "url_title" not in pushed
-    assert [block["type"] for block in _slack_sent(entry)["blocks"]] == ["header", "section"]
+    blocks = _slack_sent(entry)["blocks"]
+    assert [block["type"] for block in blocks] == ["header", "section"]
+    calls: list = []
+    NtfyNotifier("n", "https://ntfy.example", "alerts").send(entry, recording_http(calls))
+    for message in (pushed["message"], blocks[1]["text"]["text"], json.loads(calls[0][3])["message"]):
+        assert message.startswith("body ")
+        assert not link.startswith("https://") or message == "body …"
+
+
+def test_a_push_message_never_ends_in_a_part_of_a_link():
+    long_link = "https://vendor.example.com/" + "a" * 1100
+    body = f"\n- Advisory: {core._autolink(long_link)}\n- more"
+    entry = {"title": "T", "body": body, "tag": "warning", "link": long_link}
+    assert _pushover_sent(entry)["message"] == "- Advisory: …"
+    # 1000 characters of two bytes each: within the 1024 characters, so the link stays whole.
+    wide_link = "https://vendor.example.com/" + "é" * 900
+    entry = {"title": "T", "body": f"\n{'x' * 200}\n{core._autolink(wide_link)}", "tag": "warning", "link": wide_link}
+    assert _pushover_sent(entry)["message"] == f"{'x' * 95}…\n{wide_link}"
 
 
 @pytest.mark.parametrize(
