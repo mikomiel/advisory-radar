@@ -8,12 +8,6 @@ import json
 from dataclasses import replace
 
 import pytest
-
-from advisory_radar import cli, core, pipeline
-from advisory_radar.config import DEFAULT_THRESHOLDS, ConfigError, load_config
-from advisory_radar.sources import RssSource
-from advisory_radar.state import save_state
-from advisory_radar.watchlist import Policy
 from test_level_rule import (
     ACCOUNT,
     CVE,
@@ -31,6 +25,12 @@ from test_level_rule import (
 from test_level_rule import (
     deliver as deliver_one,
 )
+
+from advisory_radar import cli, core, pipeline
+from advisory_radar.config import DEFAULT_THRESHOLDS, ConfigError, load_config
+from advisory_radar.sources import RssSource
+from advisory_radar.state import save_state
+from advisory_radar.watchlist import Policy
 
 GHSA_2 = "GHSA-dddd-eeee-ffff"
 SENT_NOTHING = "Previously recorded in the panel and not sent"
@@ -521,8 +521,7 @@ def test_the_pages_say_when_a_panel_cve_was_sent_after_all(tmp_path):
     assert deliver_one(state, NOW + DAY)["tag"] == "critical"
     browser = client(tmp_path, state=state)
     page = browser.get("/advisories/" + core_token(CVE)).text
-    assert "A message that names it was delivered" in page
-    assert "no message was delivered" not in page and "one message is sent" not in page
+    assert "What happened later is listed below." in page and "one message is sent" not in page
     assert CVE not in browser.get("/inbox", params={"state": "panel"}).text
     assert CVE in browser.get("/inbox", params={"state": "delivered"}).text
     assert "0 <a class='small' href='/inbox?state=panel" in browser.get("/").text

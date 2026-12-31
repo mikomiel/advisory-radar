@@ -24,8 +24,8 @@ from . import messages
 from .http import MESSAGE_LIMIT
 from .messages import DEFAULT_LANGUAGE
 
-#: At most this many advisories are listed in one digest. The character budget below is what protects the
-#: tightest channel -- ``DiscordWebhookNotifier`` truncates its content at 1900 characters without saying so,
+#: At most this many advisories are listed in one digest. The character budget below is what protects a
+#: tight channel -- ``DiscordWebhookNotifier`` truncates its content at 1900 characters without saying so,
 #: and a digest that loses its tail silently is worse than a shorter one. This cap bounds how many headings a
 #: person has to scan when the titles are short enough that the budget would allow more.
 DIGEST_MAX_LINES = 20
@@ -37,11 +37,11 @@ DIGEST_TITLE_CHARS = 140
 #: identifiers help a reader find the advisory, forty do not, and they would crowd out the advisories below.
 DIGEST_MAX_IDS = 3
 DIGEST_MAX_ID_CHARS = 60
-#: The body budget one digest may use, before the title is subtracted. The tightest built-in channel is
-#: Discord: ``DiscordWebhookNotifier`` truncates its content at 1900 characters and spends four of them on the
+#: The body budget one digest may use, before the title is subtracted. It is sized for Discord:
+#: ``DiscordWebhookNotifier`` truncates its content at 1900 characters and spends four of them on the
 #: ``**`` around the title, so the whole message survives when the body stays within ``MESSAGE_LIMIT`` less
 #: those overheads. A digest whose final "(+N more)" line was cut off would hide exactly the count it exists
-#: to report.
+#: to report. ``PushoverNotifier`` cuts earlier, at its API limit of 1024.
 DIGEST_BODY_LIMIT = MESSAGE_LIMIT - 104
 
 #: ``HH:MM-HH:MM``, both times 24-hour and zero-padded. Strict on purpose: a spelling such as ``7:00`` reads
@@ -183,6 +183,16 @@ def _digest_line(entry: dict, language: str) -> str:
     return f"- **{_one_line(entry.get('title')) or untitled}**{_line_ids(entry)}"
 
 
+def identity(entry: dict) -> list:
+    """What makes one queued message that message: the same on every retry, and different for each other message.
+
+    Only what delivery never rewrites goes in, not the attempt bookkeeping. The queue time separates equal texts
+    queued at different times. A digest is the list of these, because its own text follows the configured language.
+    """
+    stamp = entry.get("queued_at") or entry.get("first_attempt_at")
+    return [stamp, entry.get("kind"), entry.get("ids"), entry.get("title"), entry.get("body")]
+
+
 def digest_message(entries: Sequence[dict], *, language: str = DEFAULT_LANGUAGE) -> dict:
     """One queue-entry-shaped message covering every entry; delivery posts it through the existing interface.
 
@@ -220,6 +230,7 @@ def digest_message(entries: Sequence[dict], *, language: str = DEFAULT_LANGUAGE)
         "body": _digest_body(lines, omitted, language),
         "tag": tag,
         "kind": "digest",
+        "covers": [identity(entry) for entry in entries],
         "ids": _union_ids(entries),
         "link": "",
         "source": "digest",
