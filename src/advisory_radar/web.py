@@ -45,6 +45,7 @@ from . import (
     __version__,
     applicability,
     core,
+    decide,
     delivery,
     enrichment,
     feeds,
@@ -1651,6 +1652,25 @@ def _statement_facts(record: Mapping, events: Sequence[tuple[str, Mapping]] = ()
 
 #: Measured values are shown for this many CVEs of an advisory that is not itself a CVE; each CVE has its own page.
 _MEASURED_CVES = 5
+_ESTIMATE = "Model estimate, not a measured score"
+
+
+def _estimate(state: Mapping, cve: str) -> str:
+    """What a decision model made of the description of a watched CVE, escaped; empty once the CVE has any score."""
+    watch, cache = (value if isinstance(value, dict) else {} for value in (state.get("watch"), state.get("cache")))
+    entry = watch.get(cve)
+    held = entry.get("estimate") if isinstance(entry, dict) else None
+    if not isinstance(held, dict) or not isinstance(held.get("answers"), dict):
+        return ""
+    # A lookup that failed in part updates neither, so either one can be the first to know a score. The severity of a
+    # GHSA counts for every CVE that it aliases.
+    advisories = [row for row in cache.values() if isinstance(row, dict) and cve in _stored_strings(row.get("cves"))]
+    for row in (entry, cache.get(cve), *advisories):
+        if isinstance(row, dict) and core._number(row.get("cvss")) is not None:
+            return ""
+    facts = decide.words(held["answers"])
+    source = f"(model {esc(_field(held.get('model')))}, {esc(_day_text(held.get('at')))})"
+    return f"{esc(facts)} <span class='muted small'>{source}</span>" if facts else ""
 
 
 def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
@@ -1713,6 +1733,7 @@ def _measured_values(state: Mapping, cves: Sequence[str]) -> str:
                 [
                     ("Measured (UTC)", esc(_when(entry.get("at"))) or unknown),
                     ("CVSS score used", used),
+                    *([(_ESTIMATE, estimate)] if (estimate := _estimate(state, cve)) else []),
                     ("Exploitation (SSVC)", esc(ssvc.get("Exploitation") or entry.get("ssvc") or "") or unknown),
                     ("Automatable (SSVC)", esc(ssvc.get("Automatable") or "") or unknown),
                     ("Technical impact (SSVC)", esc(ssvc.get("Technical Impact") or "") or unknown),
@@ -3950,6 +3971,8 @@ def create_app(
                 if title and row.get("link")
                 else (esc(title) if title else "<span class='muted'>—</span>")
             )
+            if estimate := _estimate(state, identifier):
+                title_cell += f"<br><span class='muted small'>{_ESTIMATE}: {estimate}</span>"
             return (
                 f"<tr><td class='nowrap'>{advisory}{related}{also}</td>"
                 f"<td>{_badge(state_name, _inbox_tone(state_name))}<br>"
@@ -6658,10 +6681,12 @@ def create_app(
             # The document cannot even be inspected. Naming why is better than failing the whole page: every other
             # setting here still has to be editable, and the message is the one /watchlist and a pass would show.
             scope_link = f"<a href='/watchlist'>unavailable</a> ({esc(exc)})"
+        model_error = f" Last error since the start: {esc(decide.last_error)}." if decide.last_error else ""
         body = (
             f"<div class='strip'><p class='muted small'>Live poll interval <b>{cfg.poll_interval_seconds}s</b> · "
             f"state <code>{esc(cfg.state_path)}</code> · scope {scope_link}"
-            f"</p>"
+            f" · decision model <b>{esc(decide.describe(cfg.decision_model))}</b> (set in config.yml only)."
+            f"{model_error if cfg.decision_model else ''}</p>"
             f'<form method="post" action="/reload">{csrf}<button class="btn">Reload configuration</button></form>'
             "</div>"
             f"<p class='notice notice-{status_tone}'>Settings overlay: {status}</p>{banner}{jump}"
