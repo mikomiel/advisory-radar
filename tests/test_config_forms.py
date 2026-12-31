@@ -1534,7 +1534,16 @@ def test_a_rotated_secret_is_not_copied_out_of_the_yaml(tmp_path, saved):
     else:
         assert response.status_code == 400
         assert "routes[1]: match.source holds a configured secret" in response.text
+        assert "OLD-KEY-VALUE" not in response.text
         assert not page.overlay_file.exists()
+
+
+def test_a_process_secret_typed_into_a_route_is_not_shown_again(tmp_path):
+    page = Page(tmp_path)
+    response = page.post("/config/routes", **{"route:1:source": TOKEN, "route:1:notifiers": "ops"})
+    assert response.status_code == 400
+    assert "routes[1]: match.source holds a configured secret" in response.text
+    assert TOKEN not in response.text and not page.overlay_file.exists()
 
 
 def test_a_refused_routes_form_keeps_each_row_beside_its_stored_rule(tmp_path):

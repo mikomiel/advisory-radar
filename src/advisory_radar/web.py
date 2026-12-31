@@ -5426,7 +5426,7 @@ def create_app(
                         f"routes[{index}]: match.{key} holds a configured secret, or [redacted] in place of one; "
                         "use another value, or change the routes in the YAML"
                     )
-                    match[key] = value
+                    match[key] = pipeline.redact(value, known_secrets)  # the page is drawn with the current ones only
             for key in ("source", "tag", "product", "ids"):
                 value = first(form, f"{prefix}:{key}").strip()
                 if value:
