@@ -2793,7 +2793,8 @@ def sweep_kev(
             owed[cve] = day
         if not isinstance(record, dict) or record.get("outcome") == "filtered":
             continue
-        # The first sight is when the first message was queued: quiet hours may have held it past the addition.
+        # The first sight is when the first message was queued: quiet hours may have held it past the addition. Every
+        # release since 0.3.0 records that time.
         late = record.get("kev") is not True and day >= seen_claim_time(record, deliveries) // DAY
         if fresh or late:
             owed[cve] = day
@@ -3171,6 +3172,10 @@ def adobe_pass(
     fresh = outstanding[:MAX_ADOBE_NEW]
     followed = 0
     queued = 0
+    # Another bulletin can hold the same CVE, and the ``kev`` source reports one itself when this pass was off or failed
+    # for too long.
+    reported = _kev_reported(state)
+    reported.update(cve for record in seen.values() for cve in _stored_list(record.get("kev_told")))
     for bulletin in bulletins:
         record = seen.get(bulletin.apsb)
         if record is None:
@@ -3183,9 +3188,8 @@ def adobe_pass(
             continue
         if not listed or record["exploited"]:
             continue
-        # The ``kev`` source reports a CVE itself when this pass was off or failed for too long.
-        reported = {*_stored_list(record.get("kev_told")), *_kev_reported(state)}
         news = [cve for cve in listed if cve not in reported]
+        reported.update(news)
         record["kev_told"] = listed  # kept here, because the delivery events are pruned
         if news:
             state["pending"].append(_queued(_adobe_kev_message(bulletin, news, language), now))

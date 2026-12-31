@@ -1612,6 +1612,15 @@ def test_a_kev_row_held_when_the_adobe_pass_is_switched_off_is_reported(tmp_path
     assert LATE not in follow_up["body"], "and that names only what is new"
 
 
+def test_a_cve_of_two_bulletins_is_reported_once(tmp_path):
+    cfg, net, http, clock = adobe_setup(tmp_path)
+    http.listed["APSB99-02"].append(LATE)
+    net.rows.append(kev_row(LATE, 0))
+    for _ in range(2):
+        assert run(cfg, http, clock) == 0
+        assert [post["kind"] for post in net.posts] == ["adobe-kev"]
+
+
 def test_no_late_addition_is_queued_while_nothing_is_delivered(tmp_path):
     cfg, net, clock = kev_setup(tmp_path, "Widget")
     cves = [f"CVE-2099-{2000 + n}" for n in range(core.MAX_PARKED + 5)]
