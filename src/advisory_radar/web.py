@@ -6716,8 +6716,9 @@ def create_app(
             if lookup_failed and not no_cve:  # as the pass marks a CVE it could not measure completely
                 line = core.messages.text(core.DEFAULT_LANGUAGE, "judge.unscored", line=line, count=1)
             # ``core.reevaluate`` queues an escalation for a CVE that now judges critical, or warning with a measured
-            # score at or above the floor. For any other facts it records the verdict and sends nothing.
-            rises = level == "warning" and cvss is not None and cvss >= thresholds.suppress_below_cvss
+            # score at or above the floor or a high impact. For any other facts it records the verdict and sends
+            # nothing.
+            rises = level == "warning" and core.warning_is_news(facts, thresholds)
             panel = cfg.warnings == "panel"
             # A failed lookup changes nothing for a watched CVE unless the facts already decide it.
             rises = rises and not lookup_failed
