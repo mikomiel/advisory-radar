@@ -19,6 +19,13 @@ sources:
   - id: nginx-news
     type: rss
     url: https://nginx.org/index.rss
+  - id: gitlab-patch-releases
+    type: rss
+    url: https://docs.gitlab.com/releases/patch-releases.xml
+  - id: kubernetes-cve
+    type: rss
+    url: https://kubernetes.io/docs/reference/issues-security/official-cve-feed/feed.xml
+  # Terraform, Traefik, Forgejo and Gitea have no usable security feed: only the other sources cover them.
   - id: redhat-csaf
     type: csaf
     url: https://security.access.redhat.com/data/csaf/v2/advisories/
