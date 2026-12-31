@@ -176,6 +176,23 @@ def test_a_late_kev_addition_reports_what_was_sent_before_it():
         assert state["pending"] == []
 
 
+@pytest.mark.parametrize(
+    ("language", "line"),
+    [("en", "Previously sent as critical (2099-05-15)"), ("pl", "Wcześniej wysłane jako krytyczne (2099-05-15)")],
+)
+@pytest.mark.parametrize("first", [(7.8, LOCAL), (7.5, DOS)], ids=["warning", "suppressed"])
+def test_a_late_kev_addition_reports_the_critical_message_that_followed_the_first_sight(language, line, first):
+    state = core.new_state()
+    classify(state, network(cna=[first]), panel=False)
+    if state["pending"]:
+        assert deliver_one(state, NOW)["tag"] == "warning"
+    again(state, network(cna=[(9.8, RCE)]), NOW + DAY, panel=False)
+    assert deliver_one(state, NOW + DAY)["tag"] == "critical"
+    late = NOW + 3 * DAY
+    core.sweep_kev(state, {CVE: late // DAY}, late, thresholds=TAKEOVER, language=language)
+    assert line in deliver_one(state, late)["body"]
+
+
 def test_a_late_kev_addition_keeps_the_title_and_the_link_of_the_panel():
     state = in_panel()
     late = NOW + 40 * DAY

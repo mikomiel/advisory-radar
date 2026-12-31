@@ -2708,6 +2708,26 @@ def _told_about_panel(state: dict, cve: str) -> tuple[str, int]:
     return "panel", _event_at(state["seen"][cve])
 
 
+def _level_in(message: Mapping, cve: str) -> str | None:
+    """The level at which a message reported one of its CVEs, or None when it does not say.
+
+    The message's own tag is its worst level, which may be another CVE's: it counts for a single CVE only.
+    """
+    levels = message.get("levels")
+    if isinstance(levels, dict) and levels:
+        return levels.get(cve)
+    return message.get("tag") if _stored_list(message.get("cves")) == [cve] else None
+
+
+def _sent_as_critical(state: dict, cve: str) -> int | None:
+    """When the newest message that reported this CVE as critical reached a channel, or None."""
+    events = (event for _, event in delivery_events(state, cve))
+    for message in (*state["pending"], *state.get("parked", ()), *events):
+        if channel_accepted(message) and _level_in(message, cve) == "critical":
+            return _event_at(message) or _queue_time(message)
+    return None
+
+
 def _raise_in_panel(
     state: dict,
     cve: str,
@@ -3626,11 +3646,12 @@ def _stays_measurable(
 def _enrichment_wait(retry: dict[str, int], guid: str, now: int, limit: int = ENRICH_RETRY_SECONDS) -> bool:
     """After an enrichment fault: True while item ``guid`` is inside ``limit`` seconds of its first failure.
 
-    The first fault starts the clock. Once it has run out the entry is removed and the item goes out once as unknown
-    severity; the claim then keeps it from being fetched or sent again.
+    The first fault starts the clock, and so does a time in the future: the clock of the machine was corrected since.
+    Once it has run out the entry is removed and the item goes out once as unknown severity; the claim then keeps it
+    from being fetched or sent again.
     """
     key = guid
-    first = retry.setdefault(key, now)
+    first = retry[key] = min(retry.get(key, now), now)
     if now - first < limit:
         LOG.warning(
             "enrichment: item %s waits for its CVE list or source page (first missing %d s ago); retried next pass",
@@ -4155,16 +4176,15 @@ def sweep_kev(
         watch = state["watch"].get(cve) or {}
         outcome = record.get("outcome")
         if outcome == "delivered" and first:
-            # The message's own tag is its worst level, which may be another CVE's: it counts for a single CVE only.
-            levels = first.get("levels")
-            alone = first.get("tag") if _stored_list(first.get("cves")) == [cve] else None
-            level = levels.get(cve) if isinstance(levels, dict) and levels else alone
-            before = {"critical": "sent_critical", "warning": "sent", "suppressed": "suppressed"}.get(level, "recorded")
+            told = {"critical": "sent_critical", "warning": "sent", "suppressed": "suppressed"}
+            before = told.get(_level_in(first, cve), "recorded")
         else:
             before = outcome if outcome in ("suppressed", "backlog", "panel") else "recorded"
         since = _event_at(record)
         if outcome == "panel":
             before, since = _told_about_panel(state, cve)
+        if before != "sent_critical" and (raised := _sent_as_critical(state, cve)) is not None:
+            before, since = "sent_critical", raised  # The record is about the first sight, and the CVE rose since then.
         scores = first.get("scores")
         score = scores.get(cve) if isinstance(scores, dict) else watch.get("cvss")
         entry_thresholds = rules(cve, first)
@@ -4679,7 +4699,7 @@ def adobe_pass(
             )
             break
         if detail is None:
-            first = retry.setdefault(bulletin.apsb, now)
+            first = retry[bulletin.apsb] = min(retry.get(bulletin.apsb, now), now)  # As in ``_enrichment_wait``.
             backlog.setdefault(bulletin.apsb, {"cves": list(bulletin.cves), "url": bulletin.url})["first"] = first
             if now - first < ADOBE_DETAIL_RETRY_SECONDS:
                 LOG.warning(

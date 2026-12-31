@@ -464,6 +464,19 @@ def test_the_retry_clock_of_a_bulletin_detail_starts_when_adobe_is_asked_and_doe
     assert "2.4.8-p9" not in json.dumps(message)
 
 
+def test_a_retry_clock_in_the_future_ends_after_its_limit(tmp_path):
+    """The clock of the machine was ahead when the wait began, and was corrected since."""
+    prepare(tmp_path, adobe={**ADOBE_SEEN, "retry": {APSB: NOW + 30 * 86400}})
+    clock = Clock()
+    net = AdobeNet(clock)
+    net.page = 500
+    cfg = config(tmp_path, ids=("a",), adobe_commerce="true")
+    assert run(cfg, net, clock) == 0 and net.posts == []
+    clock.advance(core.ADOBE_DETAIL_RETRY_SECONDS + 60)
+    assert run(cfg, net, clock) == 0
+    assert len(net.posts) == 1
+
+
 def test_a_state_written_before_the_budget_existed_still_runs(tmp_path):
     prepare(
         tmp_path, runs=[{"at": NOW - 900, "finished_at": NOW - 890, "sent": 0, "parked": 0, "pending": 0, "code": 0}]
