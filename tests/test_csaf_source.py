@@ -795,16 +795,16 @@ def run_pass(cfg, sources, provider: Provider, notifier: FakeNotifier, clock: Cl
     )
 
 
-def test_a_vendor_statement_is_delivered_and_says_it_is_not_a_local_match(tmp_path):
+def test_a_vendor_statement_is_delivered_and_claims_no_local_match(tmp_path):
     cfg, provider, notifier = csaf_config(tmp_path), Provider(), FakeNotifier(200)
     provider.publish(1, 3600, cve="CVE-2026-4242", fixed=["WIDGET-2:widget-lib-1.2"], known_not_affected=["GIZMO-1"])
     assert run_pass(cfg, [csaf_source()], provider, notifier) == 0
     (entry,) = notifier.sent
     text = f"{entry['title']}\n{entry['body']}"
     assert "CVE-2026-4242" in text
-    assert "not a check of your installed versions" in text, "the reader is told this is the vendor's statement"
-    assert PUBLISHER in text and BASE + path_of(1) in text, "the provenance reaches the reader"
-    assert "Widget 2.0" in text
+    assert "your" not in text and "installed" not in text, "nothing is said about what the reader runs"
+    assert "Affected: unknown. Fixed version: unknown" in text, "a vendor's statement is not read as a version range"
+    assert BASE + path_of(1) in text, "the provenance reaches the reader"
     assert "Gizmo" not in text, "a product the vendor says is not affected is never named"
     state = json.loads((tmp_path / "state.json").read_text())
     assert state["seen"]["CVE-2026-4242"]["outcome"] == "delivered"

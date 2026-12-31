@@ -6960,8 +6960,6 @@ def create_app(
             kev_known = kev_choice != "unknown" or (takeover and escalation)
             level, reason = core.level_of(facts, kev_choice == "yes", kev_known, thresholds=thresholds)
             line = core.metrics_line(cvss, epss, None, ssvc or None, kev_choice == "yes")
-            # An escalation says what changed since the first message, not why the CVE is critical.
-            note = core.change_note(reason, thresholds) if escalation else core.reason_note(reason, thresholds)
             # ``core.reevaluate`` queues an escalation for a CVE that now judges critical, or warning with a measured
             # score at or above the floor or a high impact. For any other facts it records the verdict and sends
             # nothing.
@@ -7176,17 +7174,10 @@ def create_app(
                             "first message told (its level and its score), which a preview does not read. If it is "
                             "sent, this is where it goes.</p>"
                         )
-            if escalation:
-                carries = "The escalation would carry" if escalates else "Measured"
-            else:
-                carries = "Recorded with" if level == "suppressed" else "The message would carry"
             result = (
                 "<h2>Result</h2>"
                 f"<p>{_badge(label, tone)} {esc(why)}</p>"
-                f"<p class='muted small'>{carries}: <code>{esc(line)}</code>"
-                + (f" · <b>{esc(note)}</b>" if note else "")
-                + "</p>"
-                + destination
+                f"<p class='muted small'>Measured: <code>{esc(line)}</code></p>" + destination
             )
         if takeover:
             attack = (

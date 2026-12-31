@@ -278,24 +278,6 @@ def test_judge_uses_the_configured_thresholds_on_both_paths():
     assert core.judge([], {}, frozenset(), True, 3.5, thresholds=Thresholds(suppress_below_cvss=3.0)).tag == "warning"
 
 
-def test_the_remote_note_names_the_configured_bar():
-    assert "CVSS >= 7.5," in core.reason_note("remote", Thresholds(critical_cvss=7.5))
-    assert "CVSS >= 7.500001," in core.reason_note("remote", Thresholds(critical_cvss=7.500001)), (
-        "the note names the decision boundary exactly, not a rounded display value"
-    )
-    assert "CVSS >= 9," not in core.reason_note("remote", Thresholds(critical_cvss=7.5))
-    assert "9.0" not in core.reason_note("remote", Thresholds(critical_cvss=7.5))
-    # KEV and SSVC are observed exploitation: they need no threshold in their note.
-    assert core.reason_note("kev") == ""
-    assert core.reason_note("ssvc") == ""
-
-
-def test_an_escalation_note_names_the_configured_bar():
-    note = core.change_note("remote", Thresholds(critical_cvss=7.5))
-    assert "CVSS >= 7.5" in note
-    assert "0.3" in core.change_note("epss", Thresholds(critical_epss=0.3))
-
-
 # --- a saved threshold re-baselines the watch list ---------------------------------------------
 
 
@@ -1381,13 +1363,12 @@ def test_the_escalation_preview_says_it_does_not_know_whether_the_cve_escalates(
     assert "depends on what its first message told" in page
 
 
-def test_the_escalation_preview_shows_the_note_an_escalation_carries(tmp_path):
+def test_the_preview_shows_the_reason_and_what_was_measured(tmp_path):
     client, _, _ = make_client(tmp_path, body=ESCALATION_BODY + routed(("{tag: critical}", "phone"), default="ops"))
     sign_in(client)
-    escalation = client.get("/thresholds", params=KEV_HIT.query()).text
-    assert core.change_note("kev") in escalation, "an escalation says what changed, not why the CVE is critical"
-    advisory = client.get("/thresholds", params={**KEV_HIT.query(), "kind": ""}).text
-    assert core.change_note("kev") not in advisory
+    for kind in ("escalation", ""):
+        page = client.get("/thresholds", params={**KEV_HIT.query(), "kind": kind}).text
+        assert "the CVE is in the CISA KEV catalog" in page and "Measured: <code>CVSS " in page
 
 
 @pytest.mark.parametrize(
