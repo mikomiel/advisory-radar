@@ -3467,6 +3467,11 @@ def _deliver_batch(
     covered = list(batch.entries)
     statuses: list[int] = []
     failure_status: list[int | None] = [None] * len(covered)
+    for entry in covered:
+        if not (entry.get("queued_at") or entry.get("first_attempt_at")):
+            # From a release without ``queued_at``. A digest takes its clock from its entries, and the retry of one
+            # must have the clock of the first try.
+            entry["queued_at"] = now
     for notifier in targets:
         need = [index for index, entry in enumerate(covered) if notifier.id not in set(entry.get("sent_to") or ())]
         if not need:
