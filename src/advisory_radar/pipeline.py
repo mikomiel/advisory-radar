@@ -855,6 +855,11 @@ def _run_pass(
             core._audit_ids(state["parked"][-1]),
         )
     code = 0 if delivered and not state["parked"] and not gap and adobe_ok and source_ok else 1
+    # Kept across passes until NVD answers the key again: most passes ask NVD nothing.
+    if not cfg.nvd_api_key or intel.nvd_key_rejected is False:
+        state.pop("nvd_key_rejected", None)
+    elif intel.nvd_key_rejected:
+        state["nvd_key_rejected"] = True
     runs = state.setdefault("runs", [])
     record = {
         # ``at`` is the pass start, which is what the record has always held; ``finished_at`` is what
