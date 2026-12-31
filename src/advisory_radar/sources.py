@@ -126,7 +126,11 @@ class RssSource:
             if fresh is None:
                 if same_feed and not isinstance(stored.get("window"), list) and trusted:
                     self._window = sorted(trusted)  # first opt-in poll answered 304; keep the fallback baseline
-            elif not problems and not export.truncated:
+            # The first read after ``accept-gap`` sets the baseline even when the walk was cut short: the old one
+            # is gone, and without a new one a long feed would stop at the same limit on every pass.
+            elif (not problems and not export.truncated) or (
+                self.id in state.get("accepted_gaps", {}) and self.id not in state.get("windows", {})
+            ):
                 self._window = [entry.guid for entry in export.items]
         else:
             export, fresh = feeds.fetch_any(http, self.url, validators)
