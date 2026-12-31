@@ -744,6 +744,20 @@ def test_saving_another_section_and_the_notifier_rows_keep_the_stored_secret(tmp
     assert page.runtime.cfg.missing_secrets == {} and page.runtime.notifiers[0].topic == "other"
 
 
+@pytest.mark.parametrize("kind", sorted(STORED))
+def test_the_program_starts_without_the_stored_secret_of_any_type(radar, no_smtp, kind):
+    fields, values = STORED[kind]
+    radar.save([{"id": "n", "type": kind, **fields}], {"n": values})
+    assert radar.runtime().cfg.missing_secrets == {}
+    runtime = radar.runtime(ADVISORY_RADAR_WEB_SECRETS="0")
+    assert "switched off" in runtime.cfg.missing_secrets["n"]
+    assert isinstance(runtime.notifiers[0], UnavailableNotifier)
+
+
+def test_every_type_with_a_stored_secret_is_in_the_table():
+    assert set(STORED) == {kind for kind, spec in NOTIFIER_SPECS.items() if spec.secret_keys}
+
+
 def test_a_bad_field_is_refused_while_the_secret_is_missing(tmp_path):
     stored_page(tmp_path)
     page = Page(tmp_path, body=EMPTY_YAML, extra_env={"ADVISORY_RADAR_WEB_SECRETS": "0"})
