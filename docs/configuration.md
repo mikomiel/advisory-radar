@@ -474,7 +474,8 @@ message owns every identifier it names (a newer escalation about the same CVE, s
 that message instead, and a message that names no identifier has no page to link to. **Release**
 returns a message to the delivery queue, where the next run retries it with a fresh attempt count,
 and a channel that already accepted it is not sent it again. **Drop** discards a message: it is not
-delivered and nothing is remediated.
+delivered and nothing is remediated. A dropped message about a KEV addition
+[does not come back](#after-the-window-late-kev-additions).
 
 **Release all** and **Drop all** act on the queue the page listed, and their buttons state how many
 messages that is. **Release all** is one step. **Drop all** is two: it shows a confirmation page that
@@ -931,13 +932,16 @@ suppressed). The message quotes the first one when the state still has it.
 - To hear about an addition whose CVE is not on record, add a [`kev` source](sources.md#cisa-kev-catalogue).
 - An entry outside the watchlist's scope, a CVE that was already listed when its first message was written, and an
   addition older than 30 days send nothing. A new installation therefore does not report its backlog.
-- The addition counts as told when a channel accepted the message. While the message is queued or parked, no second
-  one is queued. If you drop it before any channel accepted it, it is queued again after a day, until the addition is
-  30 days old. While the CVE is still watched, the daily re-evaluation queues a dropped escalation again in any case.
+- While the message is queued or parked, no second one is queued, and a release sends it. A drop is final: when you
+  drop a parked message that reports a KEV addition, you do not get that message again. This holds for these
+  escalations, for the items of a `kev` source and for the KEV follow-up of an Adobe Commerce bulletin. Each parked
+  message is its own decision: dropping the follow-up of a bulletin does not drop an escalation for one of its CVEs.
+  The one exception is a CVE that is still watched: the daily re-evaluation queues its dropped escalation again.
 - If the CVE's first message is still queued or parked, that message goes first and the escalation follows it. A first
   message that stays parked for more than 30 days after the addition gets no escalation.
 - One pass queues at most 3 of these messages, the oldest addition first. The next passes queue the others. The
-  escalations for rows that a `kev` source found count towards the same 3.
+  escalations for rows that a `kev` source found count towards the same 3. Those that the daily re-evaluation of a
+  watched CVE queues are not counted.
 - The day comes from the catalogue's `dateAdded`, which `kev.json` keeps. A cached copy that an earlier release wrote
   has no days: it sends nothing, and the pass downloads the whole catalogue once to learn them. When the catalogue
   cannot be read, the days in the cached copy still count, and nothing is removed.

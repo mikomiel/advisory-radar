@@ -2759,20 +2759,25 @@ def sweep_kev(
     as critical for another reason. It costs no request, and an empty ``added`` queues nothing.
 
     Nothing is marked when a message is queued. The delivery events are the record of what was told (``_tells_kev``),
-    and a message in the queue or the parked list still owes its own. A message the operator dropped before any channel
-    accepted it told nobody: its CVE is owed again a day later, as a dropped escalation of a watched CVE is.
+    and a message in the queue or the parked list still owes its own. A dropped message counts too: the operator who
+    dropped it has seen it.
 
     ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
     when its CVE went on record after ``dateAdded``.
 
     At most ``limit`` messages are queued. The CVEs still owed after that are returned: the catalogue offers them again
-    in the next pass, except the ``fresh`` ones, which the caller must carry.
+    in the next pass, except the ``fresh`` ones, which the caller must carry. A ``fresh`` CVE whose first message is
+    still queued or parked, and does not name KEV, is returned as well: its escalation follows that message.
     """
     deliveries = state.get("deliveries")
     deliveries = deliveries if isinstance(deliveries, dict) else {}
+    waiting_entries = (*state["pending"], *state.get("parked", ()))
+    unsent = {identifier for entry in waiting_entries for identifier in entry["ids"]} if fresh else set()
     owed: dict[str, int] = {}
     for cve, day in added.items():
         record = state["seen"].get(cve)
+        if record is None and cve in unsent and now // DAY - day <= KEV_SWEEP_DAYS:
+            owed[cve] = day
         if not isinstance(record, dict) or record.get("outcome") == "filtered":
             continue
         # The first sight is when the first message was queued: quiet hours may have held it past the addition.
@@ -2784,21 +2789,19 @@ def sweep_kev(
     def rules(cve: str, event: dict) -> Thresholds:
         return _entry_thresholds(state["watch"].get(cve) or event, thresholds, source_thresholds)
 
-    for entry in (*state["pending"], *state.get("parked", ())):
+    for entry in waiting_entries:
         for cve in _kev_cves(entry) or ():
             owed.pop(cve, None)
     for event in deliveries.values():
         if not isinstance(event, dict):
-            continue
-        unheard = event.get("outcome") == "dropped" and not event.get("delivered_to")
-        if unheard and now - _event_at(event) >= REEVAL_INTERVAL:
             continue
         for cve in owed.keys() & set(_stored_list(event.get("cves"))):
             if _tells_kev(event, cve, owed[cve], rules(cve, event)):
                 del owed[cve]
     # Oldest addition first: it is the next one to leave the window.
     ordered = sorted(owed, key=lambda cve: (owed[cve], cve))
-    for cve in ordered[:limit]:
+    ready = [cve for cve in ordered if cve in state["seen"]][:limit]
+    for cve in ready:
         record = state["seen"][cve]
         reference = record.get("delivery")
         first = deliveries.get(reference) if isinstance(reference, str) else None
@@ -2831,7 +2834,7 @@ def sweep_kev(
             feed_host="",
             language=language,
         )
-    waiting = ordered[limit:]
+    waiting = [cve for cve in ordered if cve not in ready]
     if waiting:
         LOG.info("kev: %d more late addition(s) wait for the next pass", len(waiting))
     return waiting

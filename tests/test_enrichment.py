@@ -902,7 +902,7 @@ def test_quiet_hours_do_not_hold_a_late_kev_addition(tmp_path):
 
 
 def test_a_late_addition_is_told_only_by_a_delivery(tmp_path):
-    """Refused, it stays queued once; parked, it waits for the operator; dropped, it is owed again a day later."""
+    """Refused, it stays queued once; parked, it waits for the operator; dropped, it is never queued again."""
     prepare(tmp_path, **on_record(200))
     clock = Clock()
     net = Listed(clock, **{LATE: 0})
@@ -921,11 +921,11 @@ def test_a_late_addition_is_told_only_by_a_delivery(tmp_path):
     for _ in range(3):
         assert run(cfg, net, clock) == 0
         clock.advance(DAY)
-    assert net.told() == [LATE]
+    assert net.told() == [], "nor by a later one"
 
 
-@pytest.mark.parametrize(("accepted", "told"), [((), [LATE]), (("ops",), [])])
-def test_a_dropped_escalation_is_owed_again_only_when_no_channel_accepted_it(tmp_path, accepted, told):
+@pytest.mark.parametrize("accepted", [(), ("ops",)])
+def test_a_dropped_escalation_is_final_whether_or_not_a_channel_accepted_it(tmp_path, accepted):
     state = core.new_state()
     state["seen"][LATE] = {"at": NOW - 200 * DAY, "outcome": "backlog"}
     core.sweep_kev(state, {LATE: NOW // DAY - 2}, NOW - 2 * DAY, thresholds=DEFAULT_THRESHOLDS)
@@ -937,7 +937,7 @@ def test_a_dropped_escalation_is_owed_again_only_when_no_channel_accepted_it(tmp
     for _ in range(3):
         assert run(config(tmp_path, ids=("a",)), net, clock) == 0
         clock.advance(DAY)
-    assert net.told() == told
+    assert net.told() == []
 
 
 def test_a_burst_of_late_additions_is_spread_over_passes_without_losing_one(tmp_path):
@@ -1604,6 +1604,61 @@ def test_a_held_kev_row_that_lost_its_names_waits_for_them(tmp_path):
     net.rows[-1] = kev_row(LATE, 0)
     assert run(cfg, http, clock) == 0
     assert net.kinds() == [("new", "critical", [LATE])]
+
+
+@pytest.mark.parametrize("release", [True, False])
+@pytest.mark.parametrize("path", ["item", "escalation", "adobe-kev"])
+def test_a_parked_kev_message_is_sent_by_a_release_and_ended_by_a_drop(tmp_path, path, release):
+    """One rule for the item and the escalation of the ``kev`` source and for the Adobe follow-up."""
+    if path == "adobe-kev":
+        cfg, net, http, clock = adobe_setup(tmp_path)
+    else:
+        # On record after ``dateAdded``: only the source can offer the row, and only once.
+        record = {"seen": {LATE: {"at": NOW, "outcome": "backlog"}}} if path == "escalation" else {}
+        cfg, net, clock = kev_setup(tmp_path, "Widget", **record)
+        http = net
+    net.refuse |= {LATE, "APSB99-01"}
+    net.rows.append(kev_row(LATE, 2))
+    for _ in range(5):
+        run(cfg, http, clock)
+        state = stored(tmp_path)
+        assert len(state["pending"]) + len(state["parked"]) == 1, "one message, however many passes"
+    assert len(state["parked"]) == 1
+    assert core.manage_parked(cfg.store(), release, int(clock.now)) == 0
+    net.refuse.clear()
+    if path == "adobe-kev":
+        http.listed.pop("APSB99-01")  # the bulletin leaves the list as well: the source must not take over
+    for _ in range(4):
+        assert run(cfg, http, clock) == 0
+        clock.advance(DAY)
+    assert [kind for kind, _, _ in net.kinds()] == ([path.replace("item", "new")] if release else [])
+
+
+@pytest.mark.parametrize("release", [True, False])
+def test_a_new_kev_row_whose_cve_is_in_a_parked_warning_is_reported_after_the_decision(tmp_path, release):
+    """The warning was queued after ``dateAdded`` and before the row was listed, so no date rule finds it later.
+
+    Dropped, it leaves no watch, and it did not say that the CVE is in KEV: that drop decided nothing about the row.
+    """
+    cfg, net, clock = kev_setup(tmp_path, "Widget", feeds=("a",))
+    net.feeds["https://a.example.com/feed"] = advisory("widget", [LATE])
+    net.refuse.add(LATE)
+    for _ in range(5):
+        run(cfg, net, clock)
+    assert [entry["tag"] for entry in stored(tmp_path)["parked"]] == ["warning"]
+    net.rows.append(kev_row(LATE, 2))
+    for _ in range(2):
+        run(cfg, net, clock)
+    state = stored(tmp_path)
+    assert (len(state["parked"]), state["pending"]) == (1, []), "the first message goes first"
+    assert core.manage_parked(cfg.store(), release, int(clock.now)) == 0
+    net.refuse.clear()
+    for _ in range(4):
+        assert run(cfg, net, clock) == 0
+        clock.advance(DAY)
+    first = [("new", "warning", [LATE])] if release else []
+    assert net.kinds() == [*first, ("escalation", "critical", [LATE])]
+    assert "carry" not in stored(tmp_path)
 
 
 def test_a_product_added_after_the_source_was_off_brings_back_no_row(tmp_path):
