@@ -326,8 +326,8 @@ def _rule_notice(cfg: Config, state: Mapping) -> str:
 
     Each half is shown while the configuration does not state its key and a watch entry shows that this installation
     worked the old way, so it is empty on a new installation and leaves with the last of those entries. The signs are
-    an entry that the old rule judged, now or before its re-evaluation (``rule_changed``), and a warning that was sent
-    before the panel took over (``panel_since``).
+    an entry that the old rule judged, now or before its re-evaluation (``rule_changed``), and any entry from before the
+    panel took over (``panel_since``).
     """
     watch = state.get("watch")
     entries = [entry for entry in watch.values() if isinstance(entry, dict)] if isinstance(watch, dict) else []
@@ -335,19 +335,11 @@ def _rule_notice(cfg: Config, state: Mapping) -> str:
         entry.get("rule_changed") is True or Thresholds.from_snapshot(entry.get("thresholds")).level_rule == "cvss"
         for entry in entries
     )
-    since = _number(state.get("panel_since"), 0)
-    # A warning that was in the queue at the upgrade was delivered after it, so the time it was queued counts too.
-    seen, deliveries = state.get("seen") or {}, state.get("deliveries")
-    was_sent = any(
-        not since
-        or _number(entry.get("since"), 0) < since
-        or (
-            isinstance(record := seen.get(cve), dict)
-            and record.get("outcome") == "delivered"
-            and core.seen_claim_time(record, deliveries) < since
-        )
-        for cve, entry in (watch.items() if isinstance(watch, dict) else ())
-        if isinstance(entry, dict) and entry.get("level") == "warning"
+    # A message counts from the time it was queued: one that waited during the upgrade is from before it.
+    since, seen = _number(state.get("panel_since")), state.get("seen") or {}
+    from_before = any(
+        not since or core.seen_claim_time(seen.get(cve), state.get("deliveries")) < since
+        for cve in (watch if isinstance(watch, dict) else ())
     )
     parts = []
     if old_rule:
@@ -358,7 +350,7 @@ def _rule_notice(cfg: Config, state: Mapping) -> str:
             "config.yml or on the <a href='/config#thresholds'>configuration page</a> restores the old rule, and "
             "<code>level_rule: takeover</code> keeps the new one."
         )
-    if "warnings" not in cfg.raw and (old_rule or was_sent):
+    if "warnings" not in cfg.raw and from_before:
         parts.append(
             "<strong>A warning no longer sends a message.</strong> It is <a href='/inbox?state=panel'>recorded in the "
             "panel</a> and is sent when it becomes critical. <code>warnings: immediately</code> in config.yml or on "
@@ -1147,12 +1139,12 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
         if isinstance(note, dict)
         for identifier in _stored_strings(note.get("ids"))
     }
-    # When the newest message about one CVE was delivered: a warning that rose from the panel was sent after all.
-    told: dict[str, int] = {}
-    for event in deliveries.values():
-        if isinstance(event, dict) and event.get("kind") in _WHOLE_KINDS and event.get("outcome") == "delivered":
-            for identifier in _stored_strings(event.get("cves")):
-                told[identifier] = max(told.get(identifier, 0), _number(event.get("at"), 0))
+    # The CVEs of the messages that a channel accepted: such a warning of the panel was sent after all.
+    told: set[str] = set()
+    waiting = [entry for key in ("pending", "parked") for entry in (state.get(key) or ()) if isinstance(entry, dict)]
+    for event in (*waiting, *deliveries.values()):
+        if isinstance(event, dict) and event.get("kind") in _WHOLE_KINDS and core.channel_accepted(event):
+            told.update(_stored_strings(event.get("cves")))
     snapshot_related: dict[str, tuple[tuple[str, ...], int]] = {}
     for identifier, record in seen.items():
         if not isinstance(identifier, str) or not isinstance(record, dict):
@@ -1187,7 +1179,7 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
         # A suppression can record an identifier another message already owns (state written before the
         # writer stopped doing that); then it is history about that identifier, not its current state, and
         # belongs under "Also" rather than in a filtered view.
-        rose = outcome == "panel" and told.get(identifier, 0) >= max(at, 1)
+        rose = outcome == "panel" and identifier in told
         if seen_owned(identifier, record) and not rose:
             own(identifier, fact)
         else:
@@ -1720,7 +1712,7 @@ def _seen_advisory(
     evidence: tuple[str, str] | None = None,
     measured: str = "",
     unsent: Mapping | None = None,
-    is_cve: bool = False,
+    identifier: str = "",
 ) -> str:
     """The detail page for an identifier the state has seen: the snapshot, or only what the seen record holds.
 
@@ -1751,7 +1743,10 @@ def _seen_advisory(
             *([evidence] if evidence else []),
             ("Advisory", _external_link(unsent.get("link")) or "<span class='muted'>not recorded</span>"),
         ]
-        told = any(event.get("outcome") == "delivered" for _, event in events)
+        # Only a message that names this CVE told about it: ``events`` also has those about another CVE of the advisory.
+        told = any(
+            core.channel_accepted(event) and identifier in _stored_strings(event.get("cves")) for _, event in events
+        )
         return (
             f"<p class='lead'><b>{esc(_field(unsent.get('title')))}</b></p>"
             "<p>When this advisory was first seen, it was judged and no message was delivered for it, so a tag and a "
@@ -1759,7 +1754,7 @@ def _seen_advisory(
             + (
                 "<p>It was recorded as a warning, and <code>warnings: panel</code> keeps warnings here. If it becomes "
                 "critical while it is watched, or is added to CISA KEV later, one message is sent.</p>"
-                if outcome == "panel" and is_cve and not told  # Only a CVE is watched.
+                if outcome == "panel" and identifier.startswith("CVE-") and not told  # Only a CVE is watched.
                 else ""
             )
             + _facts(facts)
@@ -3709,7 +3704,7 @@ def create_app(
             table = (
                 "<div class='scroll'><table><tr><th scope='col'>ID</th><th scope='col'>Tag</th>"
                 "<th scope='col'>Source id</th><th scope='col'>Title</th><th scope='col'>Outcome</th>"
-                "<th scope='col'>First seen (UTC)</th></tr>" + "".join(table_rows) + "</table></div>"
+                "<th scope='col'>Recorded (UTC)</th></tr>" + "".join(table_rows) + "</table></div>"
             )
         elif any(filters.values()):
             table = _empty("No records match these filters.", "<a href='/alerts'>Clear the filters</a>")
@@ -3905,7 +3900,7 @@ def create_app(
                     evidence,
                     _measured_values(state, _cves_of(identifier, snapshot, unsent)),
                     unsent,
-                    is_cve=identifier.startswith("CVE-"),
+                    identifier,
                 )
             else:
                 body = _queued_advisory(
@@ -5132,6 +5127,21 @@ def create_app(
                 active="/config",
                 actions=sign_out_form(request),
                 status_code=400,
+            )
+        except OSError as exc:
+            # The cause names a path, so it goes to the log only.
+            LOG.error("settings not saved: %s", pipeline.redact(str(exc), values))
+            reason = "the settings file could not be written and nothing was saved; the server log has the cause"
+            if refuse is not None:
+                response = refuse(reason)
+                response.status_code = 500
+                return response
+            return page(
+                "Not saved",
+                f"<p>{reason[0].upper()}{reason[1:]}.</p>",
+                active="/config",
+                actions=sign_out_form(request),
+                status_code=500,
             )
         if apply:
             apply_overlay(stored["revision"], values)
@@ -7014,10 +7024,7 @@ def create_app(
                     taken.add(entry["id"])
                     entries.append(entry)
                 overlay["sources_added"] = entries
-                try:
-                    result = commit_overlay(request, overlay, refuse=sources_failed, apply=False)
-                except OSError as exc:
-                    result = sources_failed(f"the settings file cannot be written ({exc})", 500)
+                result = commit_overlay(request, overlay, refuse=sources_failed, apply=False)
                 if result.status_code == 409:
                     result = sources_failed("the configuration changed since this page was loaded", 409)
                 if result.status_code != 303:

@@ -262,7 +262,7 @@ def test_a_changed_choice_sends_nothing_by_itself(tmp_path):
     for day, overlay in enumerate(changes, 1):
         state = run(NOW + day * DAY, overlay)
         cfg = load_config(path, {}, settings=overlay)
-        assert state["watch"]["CVE-2099-1004"]["thresholds"] == cfg.thresholds.snapshot(), "judged again"
+        assert state["watch"]["CVE-2099-1002"]["thresholds"] == cfg.thresholds.snapshot(), "judged again"
         assert len(channel.sent) == 1 and state["pending"] == []
 
 
