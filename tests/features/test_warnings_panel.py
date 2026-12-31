@@ -253,6 +253,11 @@ def test_an_advisory_that_nothing_can_measure_again_is_sent():
     assert sent(f"{CVE} {GHSA}", network(), known) == [] and outcome(known, GHSA) == "panel"
     known["watch"] = {}
     assert sent(f"{CVE} PSA-2099-00001-1", network(), known) == ["warning"]
+    # Its watch is about to end, so the next daily evaluation does not come.
+    for left, tags in ((2 * DAY, []), (DAY // 2, ["warning"])):
+        ending = in_panel()
+        ending["watch"][CVE]["since"] = NOW - core.REEVAL_WINDOW + left
+        assert sent(f"{CVE} {GHSA}", network(), ending) == tags
 
 
 @pytest.mark.parametrize("named", [(), (GHSA,)], ids=["no id", "a scored GHSA"])
@@ -746,6 +751,22 @@ def test_a_change_of_the_numbers_alone_still_sends_nothing():
     assert state["pending"] == [] and state["watch"][CVE]["judged"] == "critical"
 
 
+@pytest.mark.parametrize("back", [False, True], ids=["kept", "taken back"])
+def test_a_real_rise_after_a_silent_change_of_the_settings_is_sent_once(back):
+    state, login = in_panel((9.9, ACCOUNT)), replace(TAKEOVER, include_login_required=True)
+    for day in (1, 2):
+        again(state, network(cna=[(9.9, ACCOUNT)]), NOW + day * DAY, rule=login)
+    rule = TAKEOVER if back else login
+    if back:
+        again(state, network(cna=[(9.9, ACCOUNT)]), NOW + 3 * DAY, rule=rule)
+    assert state["pending"] == []
+    for day in (4, 5):
+        again(state, network(cna=[(10.0, RCE)]), NOW + day * DAY, rule=rule)
+    assert f"{SENT_NOTHING} (2099-05-14)" in deliver_one(state, NOW + 5 * DAY)["body"]
+    again(state, network(cna=[(10.0, RCE)]), NOW + 6 * DAY, rule=rule)
+    assert state["pending"] == []
+
+
 def passes(tmp_path, texts, rows, channel, *, now=NOW, extra=""):
     path = tmp_path / "config.yml"
     path.write_text(
@@ -866,6 +887,18 @@ def test_a_message_that_waits_for_its_second_channel_is_no_warning_without_a_mes
         browser = client(tmp_path, state=state)
         assert (CVE in browser.get("/inbox", params={"state": "panel"}).text) is listed
         assert ("0 <a class='small' href='/inbox?state=panel" in browser.get("/").text) is not listed
+
+
+def test_a_message_from_before_the_panel_record_counts_as_told(tmp_path):
+    state = core.new_state()
+    classify(state, network(cna=[(7.5, DOS)]))
+    again(state, network(cna=[(9.8, RCE)]), NOW + DAY)
+    core._delivered(state, state["pending"].pop(), NOW + DAY, "dropped", ["chat"])
+    again(state, network(cna=[(7.8, LOCAL)]), NOW + 2 * DAY)
+    assert outcome(state) == "panel"
+    browser = client(tmp_path, state=state)
+    assert CVE not in browser.get("/inbox", params={"state": "panel"}).text
+    assert "0 <a class='small' href='/inbox?state=panel" in browser.get("/").text
 
 
 @pytest.mark.parametrize("fate", ["delivered", "dropped"])

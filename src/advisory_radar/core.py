@@ -3384,7 +3384,7 @@ def classify_new(
             panel
             and verdict.tag == "warning"
             and not unenriched
-            and _stays_measurable(state, cves, new_cves, ghsas, osv_complete, bool(independent_ghsas))
+            and _stays_measurable(state, cves, new_cves, ghsas, osv_complete, bool(independent_ghsas), now)
         )
         if in_panel or verdict.tag == "suppressed":
             vectors, low, low_ids = (), None, set()
@@ -3517,18 +3517,21 @@ def _stays_measurable(
     ghsas: Sequence[str],
     osv_complete: bool,
     scored: bool,
+    now: int,
 ) -> bool:
     """Whether a warning may stay in the panel: it has a severity now, or a watched CVE will still bring one.
 
     Only a CVE is measured again. ``new_cves`` get a watch entry with this item. An item whose CVEs all belong to
-    earlier messages relies on their entries, and one whose GHSA did not answer relies on its CVE; with several GHSAs
-    that CVE may belong to another one. ``scored`` says that an advisory without a CVE id has its own severity.
+    earlier messages relies on their entries, if they last until the next daily look. One whose GHSA did not answer
+    relies on its CVE; with several GHSAs that CVE may belong to another one. ``scored`` says that an advisory without a
+    CVE id has its own severity.
     """
     if not osv_complete and (not cves or len(ghsas) > 1):
         return False
     if new_cves or scored:
         return True
-    watched = set(state["watch"])
+    ahead = now + REEVAL_INTERVAL
+    watched = {cve for cve, entry in state["watch"].items() if enrichment.keeps(entry, ahead, REEVAL_WINDOW)}
     for entry in (*state["pending"], *state.get("parked", ())):
         if entry["kind"] == "new":
             watched.update(entry["levels"])  # Watched once it is delivered.
@@ -3763,14 +3766,13 @@ def reevaluate(
         if (
             in_panel
             and level == "critical"
-            and entry.get("judged") != "critical"
             and (
                 cve in unscored_before
                 or level_of(current, cve in kev, kev_known, thresholds=judged_by)[0] == "critical"
             )
         ):
-            # A first score, or facts that are critical under the old numbers too: the world changed in the same look
-            # as the settings, and nobody was told about this CVE yet.
+            # A first score, or facts that are critical under the old numbers too: the world changed as well as the
+            # settings, and nobody was told about this CVE yet.
             evidence = True
         label = _label_score(state, cve) if current.cvss is None else None
         line = metrics_line(
@@ -3789,6 +3791,10 @@ def reevaluate(
             # A settings edit is not a change in the world, so it must not look like one. With evidence only the
             # delivery raises ``judged``, so that a message that is dropped on its way is queued again.
             entry["judged"] = level
+            if in_panel and level == "critical":
+                # Nobody was told about it, so a later look still compares its facts with the numbers from before the
+                # change. Otherwise a real rise after this look would pass as old news.
+                entry["thresholds"] = judged_by.snapshot()
             LOG.info("reevaluate: %s recorded as %s under changed thresholds; nothing sent", cve, level)
             continue
         held = (

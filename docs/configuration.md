@@ -195,7 +195,8 @@ of the last 7 days. The advisory page shows the title, the link, the reason (for
 only` or `not scored yet`), the CVSS vector and the time. The CVE is watched as before. When it becomes critical, it
 sends one message, which says that the CVE was recorded in the panel and not sent.
 [After the window](#after-the-window-late-kev-additions) an addition to KEV still sends one. A CVE that rises from
-suppressed to warning is recorded in the panel too. In an advisory with several CVEs, one that is suppressed itself is
+suppressed to warning is recorded in the panel too. If a delivered message had already named it as suppressed, it keeps
+the state `delivered`, and only its own page shows the rise. In an advisory with several CVEs, one that is suppressed itself is
 recorded as suppressed, with its own reason, also when a GHSA beside it gave no answer.
 
 **What is still sent.**
@@ -204,7 +205,7 @@ recorded as suppressed, with its own reason, also when a GHSA beside it gave no 
 - an Adobe Commerce bulletin
 - a warning that nothing can measure again: an advisory without a CVE id and without a severity, one whose page with the
   CVE list stayed unreadable, one that names several GHSA ids of which one gave no answer, and one that only names CVEs
-  that are on record and no longer watched
+  that are on record and have no daily evaluation left
 
 **A CVE that nobody ever scores sends no message by default.** Its watch ends after 14 days, or after 30 days while a
 lookup is outstanding. It stays visible in the panel, and the page keeps its reason for 90 days. When KEV lists it later,
@@ -282,7 +283,7 @@ what you were actually told
 apart from what the numbers now say, so a KEV hit or a CISA active flag that arrives later
 still escalates — that is evidence, not a rule. A CVE that is only in the panel has one more exception: if its
 first score, or facts that are critical under the old numbers too, arrive in the same evaluation as the
-change, its one message is sent.
+change or later, its one message is sent.
 
 An escalation counts as told only when a channel accepted it. If the message is dropped
 instead, the entry keeps the level you were last told, so the next daily re-evaluation queues

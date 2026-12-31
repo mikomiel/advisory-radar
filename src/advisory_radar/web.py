@@ -1087,14 +1087,12 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
         if isinstance(note, dict)
         for identifier in _stored_strings(note.get("ids"))
     }
-    # When a channel last accepted a message about one CVE: a warning that rose from the panel was sent after all.
-    told: dict[str, int] = {}
+    # The CVEs of the messages that a channel accepted: such a warning of the panel was sent after all.
+    told: set[str] = set()
     waiting = [entry for key in ("pending", "parked") for entry in (state.get(key) or ()) if isinstance(entry, dict)]
     for event in (*waiting, *deliveries.values()):
         if isinstance(event, dict) and event.get("kind") in _WHOLE_KINDS and core.channel_accepted(event):
-            for identifier in _stored_strings(event.get("cves")):
-                when = _number(event.get("at"), 0) or core._queue_time(event)
-                told[identifier] = max(told.get(identifier, 0), when)
+            told.update(_stored_strings(event.get("cves")))
     snapshot_related: dict[str, tuple[tuple[str, ...], int]] = {}
     for identifier, record in seen.items():
         if not isinstance(identifier, str) or not isinstance(record, dict):
@@ -1129,7 +1127,7 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
         # A suppression can record an identifier another message already owns (state written before the
         # writer stopped doing that); then it is history about that identifier, not its current state, and
         # belongs under "Also" rather than in a filtered view.
-        rose = outcome == "panel" and told.get(identifier, 0) >= max(at, 1)
+        rose = outcome == "panel" and identifier in told
         if seen_owned(identifier, record) and not rose:
             own(identifier, fact)
         else:
@@ -3654,7 +3652,7 @@ def create_app(
             table = (
                 "<div class='scroll'><table><tr><th scope='col'>ID</th><th scope='col'>Tag</th>"
                 "<th scope='col'>Source id</th><th scope='col'>Title</th><th scope='col'>Outcome</th>"
-                "<th scope='col'>First seen (UTC)</th></tr>" + "".join(table_rows) + "</table></div>"
+                "<th scope='col'>Recorded (UTC)</th></tr>" + "".join(table_rows) + "</table></div>"
             )
         elif any(filters.values()):
             table = _empty("No records match these filters.", "<a href='/alerts'>Clear the filters</a>")

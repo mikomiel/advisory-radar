@@ -156,7 +156,7 @@ def test_pages_render_timestamps_as_utc_dates(tmp_path):
         page = client.get(path).text
         assert "2026-10-21 16:26" in page, path
         assert "1792600000" not in page, f"{path} still prints the raw epoch"
-    assert "First seen (UTC)" in client.get("/alerts").text
+    assert "Recorded (UTC)" in client.get("/alerts").text
     assert "At (UTC)" in client.get("/runs").text
 
 
