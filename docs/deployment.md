@@ -335,10 +335,11 @@ Podman creates it.
 
 The program can keep a notifier's credentials itself, in `secrets.json` beside `settings.json`
 (`/data/secrets.json` in the container). You type them on `/config`, for a notifier added there: see
-[Stored notifier secrets](configuration.md#stored-notifier-secrets). Do not edit the file by hand: a file that does not have exactly the shape the
-program writes counts as damaged, and every value in it as missing. `/config` says so.
-Entering a credential while the file is damaged replaces the whole file, so the credentials of every
-other channel must then be entered again.
+[Stored notifier secrets](configuration.md#stored-notifier-secrets). Do not edit the file by hand: a file
+that does not have exactly the shape the program writes counts as damaged, and every value in it as missing.
+`/config` says so. The program never replaces such a file. A save that enters a credential is refused until
+you move the file away. After that, enter the credentials of every channel again. `watchlist:` and
+`state_path:` may not name this file.
 
 - **HTTPS or localhost only.** A credential can be typed when the browser's connection does not send it in
   clear text. One of these has to be true:

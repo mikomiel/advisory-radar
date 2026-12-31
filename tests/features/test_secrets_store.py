@@ -18,7 +18,7 @@ import yaml
 from advisory_radar import cli, core, secrets_store, settings, state
 from advisory_radar.catalogue import NOTIFIER_SPECS
 from advisory_radar.config import STORED_SECRET_MARKER as MARKER
-from advisory_radar.config import ConfigError
+from advisory_radar.config import ConfigError, load_config
 from advisory_radar.http import RedactFilter
 from advisory_radar.notifiers import NOTIFIER_BUILDERS, NtfyNotifier, UnavailableNotifier
 from advisory_radar.runtime import Runtime
@@ -269,10 +269,16 @@ def test_a_damaged_file_is_reported_and_holds_no_values(radar, caplog, content):
     assert isinstance(runtime.notifiers[0], UnavailableNotifier)
     assert "secrets.json" in runtime.cfg.missing_secrets["phone"]
     assert "stored secrets are treated as missing" in caplog.text and OLD not in caplog.text
-    # A save that enters nothing leaves the evidence alone; entering a value replaces the file.
+    # No save replaces the file: what it holds is not known to be this program's.
     radar.save([{**NTFY, "url": MARKER}])
     assert radar.secrets.read_bytes() == content
-    radar.save([{**NTFY, "url": MARKER}], {"phone": {"url": "https://n.example.com/placeholder"}})
+    entered = {"phone": {"url": "https://n.example.com/placeholder"}}
+    before = radar.settings.read_bytes()
+    with pytest.raises(ConfigError, match="move that file away"):
+        radar.save([{**NTFY, "url": MARKER}], entered)
+    assert (radar.secrets.read_bytes(), radar.settings.read_bytes()) == (content, before)
+    radar.secrets.unlink()
+    radar.save([{**NTFY, "url": MARKER}], entered)
     assert radar.runtime().cfg.missing_secrets == {}
 
 
@@ -280,6 +286,27 @@ def test_the_unchanged_document_is_valid(tmp_path):
     path = tmp_path / "secrets.json"
     path.write_text(json.dumps(good_document()))
     assert read_records(path) == (good_document()["notifiers"], "")
+
+
+def test_a_link_is_reported_and_kept(radar, tmp_path):
+    target = tmp_path / "elsewhere.json"
+    radar.secrets.symlink_to(target)
+    for _ in range(2):  # the target is missing, then there
+        assert read_records(radar.secrets) == ({}, "secrets.json is not a regular file")
+        with pytest.raises(ConfigError, match="move that file away"):
+            radar.save([{**NTFY, "url": MARKER}], {"phone": {"url": "https://n.example.com/placeholder"}})
+        assert radar.secrets.is_symlink()
+        target.write_text(json.dumps(good_document()))
+
+
+def test_a_watchlist_may_not_be_the_secrets_file(tmp_path):
+    path = tmp_path / "config.yml"
+    (tmp_path / "link").symlink_to(tmp_path)
+    for name in ("secrets.json", "link/secrets.json"):
+        document = {"state_path": str(tmp_path / "state.json"), "watchlist": str(tmp_path / name)}
+        path.write_text(json.dumps(document))
+        with pytest.raises(ConfigError, match="watchlist must not be secrets.json"):
+            load_config(path, {})
 
 
 def test_something_other_than_a_file_is_reported(radar):

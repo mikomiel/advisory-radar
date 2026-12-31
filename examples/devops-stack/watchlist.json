@@ -1,6 +1,7 @@
 {
   "schema": "security-watchlist.v1",
   "debian_source_packages": [
+    "apache2",
     "ca-certificates",
     "containerd",
     "curl",
@@ -19,9 +20,9 @@
   "excluded_products": [],
   "products": [
     {
-      "id": "linux",
-      "aliases": ["linux kernel"],
-      "domains": ["kernel.org", "debian.org"]
+      "id": "linux-kernel",
+      "aliases": ["linux kernel", "linux - security update"],
+      "domains": ["kernel.org"]
     },
     {
       "id": "openssh",
@@ -39,8 +40,8 @@
       "domains": ["systemd.io"]
     },
     {
-      "id": "docker",
-      "aliases": ["moby", "docker engine", "containerd", "runc"],
+      "id": "docker-engine",
+      "aliases": ["docker engine", "docker desktop", "docker.io - security update", "moby", "containerd", "runc"],
       "domains": ["docker.com", "containerd.io"]
     },
     {
@@ -52,6 +53,11 @@
       "id": "traefik",
       "aliases": ["traefik proxy"],
       "domains": ["traefik.io"]
+    },
+    {
+      "id": "apache-httpd",
+      "aliases": ["apache http server", "apache httpd", "apache2"],
+      "domains": ["httpd.apache.org"]
     },
     {
       "id": "nginx",

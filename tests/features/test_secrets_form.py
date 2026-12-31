@@ -21,7 +21,7 @@ from advisory_radar.config import STORED_SECRET_MARKER as MARKER
 from advisory_radar.config import forwarded_allow_ips
 from advisory_radar.http import RedactFilter
 from advisory_radar.secrets_store import DESTINATION_KEYS, read_records
-from advisory_radar.settings import save_settings
+from advisory_radar.settings import SETTINGS_LOCK, save_settings
 from advisory_radar.web import FORM_BODY_LIMIT, create_app
 from test_config_forms import NEW_FIELDS, NOW, Page, block, confirm, notifier_rows
 
@@ -464,18 +464,50 @@ def test_two_tabs_that_replace_a_value_cannot_both_win(secure):
 # --- the damaged file, the page text and the limits --------------------------------------------------------------
 
 
-def test_a_damaged_file_is_announced_before_a_save_drops_the_other_records(secure):
+def test_a_damaged_file_is_announced_and_no_save_replaces_it(secure):
     added(secure, "gotify")
     assert save(secure, **row_fields("gotify"), **new_fields("pushover", "other")).status_code == 303
     (secure.tmp_path / "secrets.json").write_text("{")
     text = secure.get().text
-    assert "replaces the whole file" in text and "every other notifier are dropped" in text
+    assert "no credential can be stored" in text and "Move that file away" in text
     rows = {**row_fields("gotify"), "enabled:other": "1"}
     assert save(secure, **rows).status_code == 303
     assert (secure.tmp_path / "secrets.json").read_text() == "{", "a save that enters nothing keeps the evidence"
     values = {f"field:n:{key}": value for key, value in STORED["gotify"][1].items()}
+    refused = save(secure, **rows, **values)
+    assert refused.status_code == 400 and "move that file away" in refused.text
+    assert (secure.tmp_path / "secrets.json").read_text() == "{"
+    (secure.tmp_path / "secrets.json").unlink()
     assert save(secure, **rows, **values).status_code == 303
     assert set(records(secure)) == {"n"} and set(secure.runtime.cfg.missing_secrets) == {"other"}
+
+
+def test_a_composed_id_takes_references_only(tmp_path):
+    env = {"TENANT": "north"}
+    page = browser(tmp_path, body=YAML.replace("overlay_references: [", "overlay_references: [TENANT, "), env=env)
+    before = files(page)
+    refused = save(page, **new_fields("gotify", "tenant-${TENANT}"))
+    assert refused.status_code == 400 and "use a plain id to type a credential" in refused.text
+    assert files(page) == before
+    fields = {**new_fields("gotify", "tenant-${TENANT}"), "new:reference": "${ELSEWHERE}", "new:token": "${TOKEN}"}
+    assert save(page, **fields).status_code == 303
+    text = page.get().text
+    assert "tenant-${TENANT}" in text and "field:tenant-${TENANT}:token" not in text, "a field that would be refused"
+
+
+def test_no_name_is_looked_up_while_the_settings_are_locked(tmp_path):
+    held = []
+
+    def resolve(host):
+        held.append(SETTINGS_LOCK._is_owned())
+        return ("93.184.216.34",)
+
+    page = browser(tmp_path)
+    app = create_app(page.runtime, page.env, clock=lambda: float(NOW), http=page.http, resolve=resolve)
+    client = TestClient(app, base_url=SECURE, cookies=session(page))
+    page.client = client
+    assert save(page, **new_fields("gotify")).status_code == 303
+    assert held == [False]
 
 
 def test_the_page_says_how_the_values_are_kept_and_no_response_is_cached(secure):

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import heapq
 import hmac
@@ -1871,6 +1872,10 @@ def notifier_reference_field(spec: NotifierSpec, key: str) -> str:
     return "new:reference" if key == spec.secret_keys[0] else f"new:{key}"
 
 
+#: The stored value is bound to the id as written, and a reference in it could change which channel that is.
+COMPOSED_ID_REFUSAL = "an id that contains ${NAME} works with references only; use a plain id to type a credential."
+
+
 def _credential_field(name: str) -> bool:
     """Whether a field of the notifier form is a credential position, in the "new" block or in a row."""
     block, _, rest = name.partition(":")
@@ -1970,7 +1975,7 @@ def new_notifier_form(spec: NotifierSpec, draft: Mapping[str, str] | None = None
         "<p class='muted small'>A credential field takes the value itself, which this program then stores, or "
         "<code>${NAME}</code> or <code>${NAME_FILE}</code>: the name of an environment variable listed under "
         "<code>overlay_references</code> in the YAML file. What you type is never shown again, so after an error "
-        "you type it again.</p>"
+        "you type it again. An id that contains <code>${NAME}</code> works with references only.</p>"
         if typed
         else "<p class='muted small'>A reference field takes <code>${NAME}</code> or <code>${NAME_FILE}</code>: the "
         "name of an environment variable, never the secret itself. The variable has to be listed under "
@@ -2490,6 +2495,7 @@ _SCOPE_REASONS = {
     "no-product-match": "it matches none of the configured products",
     "debian-package": "it is a Debian item whose package matches no debian_source_packages pattern",
     "nginx-keyword": "it is an nginx.org item with no security keyword",
+    "gitlab-no-security-fix": "it is a GitLab patch release without a security fix",
 }
 #: A product row's field widths in characters, so an alias or a domain is readable without widening the table.
 _ALIASES_SIZE = 34
@@ -4133,6 +4139,7 @@ def create_app(
             if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
                 continue
             identifier = entry["id"]
+            typing = typed and "$" not in identifier  # see ``COMPOSED_ID_REFUSAL``
             spec = notifier_spec(entry)
             missing = missing_secret(entry, stored)
             enabled = enabled_flag(entry, runtime.environment) if draft is None else f"enabled:{identifier}" in draft
@@ -4158,11 +4165,11 @@ def create_app(
                 f"value='{esc(shown) if is_reference(shown) else ''}' "
                 f"placeholder='${{NAME}}' aria-label='{esc(key)} reference for {esc(identifier)}'></label>"
                 for key in (notifier_row_references(spec) if spec else ())
-                if identifier not in panel or not (typed or entry.get(key) == STORED_SECRET_MARKER)
+                if identifier not in panel or not (typing or entry.get(key) == STORED_SECRET_MARKER)
                 for shown in [entry.get(key, "") if draft is None else draft.get(f"field:{identifier}:{key}", "")]
             )
             if spec and identifier in panel:
-                references += credential_fields(entry, spec, stored.records.get(identifier), draft, typed=typed)
+                references += credential_fields(entry, spec, stored.records.get(identifier), draft, typed=typing)
             unknown = "" if spec else "a type outside the catalogue: only its enabled flag can be changed here"
             note = "; ".join(part for part in (notifier_notes(entry), esc(unknown), esc(missing)) if part)
             pending = (
@@ -5378,17 +5385,27 @@ def create_app(
             return RedirectResponse("/login", status_code=303)
         form = form_body(request)
         typed = _typed_credentials(form)
+        no_typing = typed_secret_refusal(request)
         # Before anything judges the form: whatever goes wrong below, the log does not get what was typed.
         if typed and runtime._redactor is not None:
             runtime._redactor.add(typed)
         try:
+            # Outside the lock: a lookup answers at the resolver's pace. A url that is refused anyway is not looked up.
+            local = {}
+            spec = NOTIFIER_SPECS.get(first(form, "new:type"))
+            added = {notifier_reference_field(spec, "url")} if spec and "url" in spec.secret_keys else set()
+            for name in form if not no_typing else ():
+                if name in added or (name.startswith("field:") and name.endswith(":url")):
+                    with contextlib.suppress(ConfigError):
+                        url = secrets_store.clean_value("url", "url", first(form, name))
+                        local[url] = private_destination(url, resolve)
             with SETTINGS_LOCK:
                 overlay, revision = saved_overlay()
                 base, _ = form_document(overlay)
                 stale = stale_form(request, form, base)
                 if stale is not None:
                     return stale
-                return _save_notifiers(request, overlay, base, form)
+                return _save_notifiers(request, overlay, base, form, no_typing, local)
         except Exception as exc:
             if not typed:
                 raise
@@ -5568,10 +5585,12 @@ def create_app(
         ]
         return [*users, "the default notifiers"] if selects(base.get("default")) else users
 
-    def _save_notifiers(request: Request, overlay: dict, base: dict, form: dict):
+    def _save_notifiers(
+        request: Request, overlay: dict, base: dict, form: dict, no_typing: str, local: Mapping[str, bool]
+    ):
+        """``local`` says of each typed url whether it leads to a private address."""
         entries = []
         panel = panel_notifier_ids(base.get("notifiers"))
-        no_typing = typed_secret_refusal(request)
         records = runtime.stored_secrets().records
         entered: dict[str, dict[str, str]] = {}
 
@@ -5697,13 +5716,15 @@ def create_app(
         if entered and no_typing:
             return refuse_notifier(request, form, no_typing)
         for identifier, values in entered.items():
+            if "$" in identifier:
+                return refuse_notifier(request, form, f"{identifier}: {COMPOSED_ID_REFUSAL}")
             kind = next(entry["type"] for entry in entries if entry["id"] == identifier)
             for key, value in values.items():
                 try:
                     clean = secrets_store.clean_value(kind, key, value)
                 except ConfigError as exc:
                     return refuse_notifier(request, form, f"{identifier}: {exc}")
-                if key == "url" and private_destination(clean, resolve):
+                if key == "url" and local.get(clean, True):
                     return refuse_notifier(
                         request,
                         form,
@@ -5986,9 +6007,8 @@ def create_app(
         stored = runtime.stored_secrets()
         if stored.damaged:
             banner += _notice(
-                f"{esc(stored.problem)}. Stored secrets are treated as missing. Entering one credential below replaces "
-                "the whole file, so the stored credentials of every other notifier are dropped and have to be entered "
-                "again.",
+                f"{esc(stored.problem)}. Stored secrets are treated as missing, and no credential can be stored. Move "
+                "that file away, then enter the credentials again.",
                 "critical",
             )
         if problem:
@@ -6255,6 +6275,7 @@ def create_app(
                 ("link", "Link"),
                 ("source_title", "Feed title"),
                 ("summary", "Summary"),
+                ("ids", "Identifiers, when a webhook declares them"),
             )
         )
         return (
@@ -6283,7 +6304,7 @@ def create_app(
             values["link"],
             values["summary"],
             None,
-            (),
+            core.extract_ids(values["title"], values["summary"], values["link"], values["ids"]),  # as a source does
             source_title=values["source_title"],
         )
         matched = core.matched_products(item, policy)
@@ -6389,7 +6410,7 @@ def create_app(
         params = request.query_params
         # As typed, not trimmed: the pass reads an advisory's own text, and the Debian rule anchors its title, so a
         # preview that tidied the input would answer for an advisory the pass would judge differently.
-        values = {name: params.get(name) or "" for name in ("title", "link", "source_title", "summary")}
+        values = {name: params.get(name) or "" for name in ("title", "link", "source_title", "summary", "ids")}
         notices = ""
         if saved is not None:
             notices += _notice(f"Scope <code>{esc(saved)}</code> saved. The next pass reads it.", "ok")
