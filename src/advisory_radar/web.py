@@ -316,6 +316,10 @@ _RULE_CHOICES = (
                 "only in the panel until their exploitation is confirmed. An Adobe Commerce bulletin, and a warning "
                 "that nothing can measure again, is still sent. A CVE that nobody ever scores sends no message.",
             ),
+            (
+                "daily",
+                "As panel, and one message a day lists the new warnings of the panel. A day without one sends nothing.",
+            ),
             ("immediately", "Every warning sends a message; what the level rule suppresses is still not sent."),
         ),
     ),
@@ -1765,8 +1769,8 @@ def _seen_advisory(
             "<p>When this advisory was first seen, it was judged and no message was delivered for it, so a tag and a "
             f"message text were not recorded.{' What happened later is listed below.' if events else ''}</p>"
             + (
-                "<p>It was recorded as a warning, and <code>warnings: panel</code> keeps warnings here. If it becomes "
-                "critical while it is watched, or is added to CISA KEV later, one message is sent.</p>"
+                "<p>It was recorded as a warning, and the <code>warnings</code> setting keeps warnings here. If it "
+                "becomes critical while it is watched, or is added to CISA KEV later, one message is sent.</p>"
                 if outcome == "panel" and identifier.startswith("CVE-") and not told  # Only a CVE is watched.
                 else ""
             )
@@ -3750,13 +3754,13 @@ def create_app(
         recent = [
             (event_id, event)
             for event_id, event in core.delivery_events(state)
-            if _field(event.get("kind")) in {"escalation", "adobe", "adobe-kev"}
+            if _field(event.get("kind")) in {"escalation", "adobe", "adobe-kev", "summary"}
         ][:20]
         if recent:
             body += (
                 "<h2>Recent notifications</h2>"
-                "<p class='muted small'>Escalation and Adobe delivery events, newest first, independent of the "
-                "filters above. The first-seen record keeps its own row; these events are added beside it and "
+                "<p class='muted small'>Escalation, Adobe and daily summary delivery events, newest first, independent "
+                "of the filters above. The first-seen record keeps its own row; these events are added beside it and "
                 "never overwrite it.</p>" + _events_table(recent)
             )
         return page("Alerts", body, active="/alerts", actions=sign_out_form(request))
@@ -6101,6 +6105,12 @@ def create_app(
                 f"{'. ' + esc(sentence) if sentence else ''}</span></label>"
                 for value, title, sentence in rows
             )
+            if key == "warnings":
+                minutes = runtime.cfg.warnings_at
+                radios += (
+                    "<p class='muted small'>The time of the daily summary is "
+                    f"{minutes // 60:02d}:{minutes % 60:02d} local time (<code>warnings_at</code> in config.yml).</p>"
+                )
             return (
                 f"<fieldset><legend>{esc(legend)}</legend>"
                 f"<p class='muted small'>{live}: <b>{esc(in_force)}</b> ({origin}).</p>{radios}</fieldset>"
@@ -7202,7 +7212,7 @@ def create_app(
             # score at or above the floor or a high impact. For any other facts it records the verdict and sends
             # nothing.
             rises = level == "warning" and core.warning_is_news(facts, thresholds)
-            panel = cfg.warnings == "panel"
+            panel = cfg.warnings != "immediately"
             # A failed lookup changes nothing for a watched CVE unless the facts already decide it.
             rises = rises and not lookup_failed
             escalates = level == "critical" or (rises and not panel)
@@ -7210,6 +7220,11 @@ def create_app(
             measurable = bool(escalated) or cvss is not None
             kept = panel and level == "warning" and not escalation and measurable
             fate = "recorded in the panel and no message is sent" if kept else "sent as a warning"
+            # As ``core.queue_summary`` judges it: an unread catalogue alone does not list a CVE.
+            listed = kept and cfg.warnings == "daily"
+            listed = listed and core.level_of(facts, False, True, thresholds=thresholds)[0] != "suppressed"
+            if listed:
+                fate = "recorded in the panel and listed in the next daily summary"
             decisions = {
                 "kev": "the CVE is in the CISA KEV catalog: exploitation observed in the wild.",
                 "ssvc": "CISA records active exploitation (SSVC).",
@@ -7305,7 +7320,11 @@ def create_app(
                 )
             elif level == "suppressed" or kept:
                 # Nothing is sent, so naming a route would describe a message that never exists.
-                destination = "<p class='muted'>No message is sent, so nothing is routed.</p>"
+                destination = (
+                    "<p class='muted'>No message of its own is sent. The summary is routed by its tag alone.</p>"
+                    if listed
+                    else "<p class='muted'>No message is sent, so nothing is routed.</p>"
+                )
             else:
 
                 def rules_matching(*keys: str) -> list[str]:

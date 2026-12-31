@@ -239,7 +239,7 @@ THRESHOLD_KEYS = ("critical_cvss", "critical_epss", "suppress_below_cvss")
 #: What makes a CVE critical from its score alone (``level_rule``), the default first; see ``core.critical_reason``.
 LEVEL_RULES = ("takeover", "cvss")
 #: What happens to an advisory judged a warning (``warnings``), the default first.
-WARNINGS = ("panel", "immediately")
+WARNINGS = ("panel", "immediately", "daily")
 
 
 @dataclass(frozen=True)
@@ -393,8 +393,11 @@ class Config:
     #: Per-source blocks resolved at load time, keyed by source id. Empty for a configuration that states no
     #: override, so the global block judges every message exactly as before this key existed.
     source_thresholds: Mapping[str, Thresholds] = field(default_factory=dict)
-    #: One of ``WARNINGS``: record a warning in the panel without a message, or send it.
+    #: One of ``WARNINGS``: record a warning in the panel without a message, send it, or record it and name it in one
+    #: summary a day.
     warnings: str = WARNINGS[0]
+    #: When ``daily`` builds its summary, in minutes since local midnight.
+    warnings_at: int = 8 * 60
     #: Whether the advisories a pass delivers to one routing group travel as one digest message. Off by
     #: default, so an installation that never enables it sends exactly the messages it sent before.
     digest: bool = False
@@ -487,6 +490,7 @@ _TOP_KEYS = {
     "level_rule",
     "include_login_required",
     "warnings",
+    "warnings_at",
     "digest",
     "quiet_hours",
     "language",
@@ -1228,6 +1232,13 @@ def config_from_document(
     include_login = _bool_option(document.get("include_login_required", False), "include_login_required")
     warnings = document.get("warnings", WARNINGS[0])
     _require(isinstance(warnings, str) and warnings in WARNINGS, f"warnings must be one of {', '.join(WARNINGS)}")
+    try:
+        # YAML reads an unquoted 18:30 as the number 1110, so a value that is not text is refused and not guessed.
+        raw_time = document.get("warnings_at")
+        raw_time = "08:00" if raw_time in (None, "") else str.strip(raw_time)
+        warnings_at = parse_quiet_hours(f"{raw_time}-{raw_time}").start
+    except (TypeError, ValueError) as exc:
+        raise ConfigError('warnings_at must look like "08:00": a 24-hour HH:MM time in quotes') from exc
     thresholds = _thresholds(
         document.get("thresholds"), base=Thresholds(level_rule=level_rule, include_login_required=include_login)
     )
@@ -1359,6 +1370,7 @@ def config_from_document(
         thresholds=thresholds,
         source_thresholds=source_thresholds,
         warnings=warnings,
+        warnings_at=warnings_at,
         digest=digest,
         quiet_hours=quiet_hours,
         language=language,
