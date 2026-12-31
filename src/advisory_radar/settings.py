@@ -1,7 +1,7 @@
 """The settings overlay: a small JSON document applied over the YAML configuration.
 
 ``settings.json`` lives beside the state file (the writable volume), not beside the YAML
-(``/config`` is mounted read-only), and holds only the fourteen keys the UI may change. The
+(``/config`` is mounted read-only), and holds only the thirteen keys the UI may change. The
 overlay is merged into the YAML *before* ``config.load_config`` validates, so a value the
 YAML would refuse is refused with the same message.
 
@@ -57,7 +57,6 @@ OVERLAY_KEYS = frozenset(
         "level_rule",
         "include_login_required",
         "warnings",
-        "warnings_at",
     }
 )
 #: Notifier keys that carry a credential: only a whole-value environment reference is accepted. One owner:
@@ -111,7 +110,7 @@ def added_source_reference_error(entry: dict, allowed: frozenset[str]) -> str | 
 def validate_settings(settings: object) -> dict:
     """Refuse an overlay the runtime could not apply, without repeating the config validator.
 
-    Only rules specific to the overlay live here: the fourteen-key allowlist, the reference-only secret
+    Only rules specific to the overlay live here: the thirteen-key allowlist, the reference-only secret
     rule, the shape of a YAML source's ``enabled``/``tag``/``thresholds``/``interval`` edit, and the shape of
     a complete source the overlay adds, whose url may embed no reference. Values the YAML validator checks --
     a poll interval, a per-source interval, a hidden-host list, a threshold number, a notifier's keys and its

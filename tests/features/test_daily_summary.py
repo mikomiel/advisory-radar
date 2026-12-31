@@ -18,9 +18,9 @@ from advisory_radar.http import MESSAGE_LIMIT
 from advisory_radar.notifiers import DiscordWebhookNotifier
 from advisory_radar.settings import load_settings
 from advisory_radar.sources import RssSource
-from advisory_radar.state import save_state
 from advisory_radar.web import inbox_rows
 
+LOGIN = "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H"
 GHSA = "GHSA-aaaa-bbbb-cccc"
 HIGH = {"database_specific": {"severity": "HIGH"}}
 
@@ -137,14 +137,15 @@ def world(tmp_path):
 
 
 def test_one_summary_a_day_lists_what_is_new_and_a_day_without_a_warning_sends_nothing(world):
-    world.add(1, 2)
+    world.add(1)
     world.run("2099-05-13 15:00")
     world.run("2099-05-14 07:59")
     assert world.sent == []
+    world.add(2)  # Recorded by the pass that builds the summary: listed now, and not again on the next day.
     world.run("2099-05-14 08:00")
     [first] = world.sent
     assert (first["kind"], first["tag"], first["ids"], first["cves"]) == ("summary", "warning", [], [])
-    assert first["title"] == "WARNING: 2 advisories in the panel"
+    assert first["title"] == "WARNING: advisories in the panel: 2"
     assert listed(first) == [cve(2), cve(1)], "newest first"
     assert f"- {cve(1)} - Widget 1 {cve(1)} - local access only" in first["body"]
     assert first["body"].endswith("\n\nThe full list is in the panel, at /inbox?state=panel")
@@ -159,8 +160,8 @@ def test_one_summary_a_day_lists_what_is_new_and_a_day_without_a_warning_sends_n
     assert len(world.sent) == 2
 
 
-def test_forty_advisories_give_twenty_lines_the_rest_and_a_link(world):
-    world.extra = 'warnings_at: "18:30"\npanel_url: http://192.0.2.7:8080/radar/\n'
+def test_forty_advisories_give_twenty_lines_and_the_rest(world):
+    world.extra = 'warnings_at: "18:30"\n'
     world.add(*range(1, 41))
     for minute in (0, 15, 30):
         world.run(f"2099-05-14 10:{minute:02}")
@@ -168,18 +169,16 @@ def test_forty_advisories_give_twenty_lines_the_rest_and_a_link(world):
     assert world.sent == []
     world.run("2099-05-14 18:30")
     [message] = world.sent
-    assert message["title"] == "WARNING: 40 advisories in the panel"
+    assert message["title"] == "WARNING: advisories in the panel: 40"
     assert len(listed(message)) == 20
-    assert message["body"].endswith(
-        "(+20 more not listed)  \nOpen the panel: <http://192.0.2.7:8080/radar/inbox?state=panel>"
-    )
+    assert "(+20 more not listed)  \nThe full list is" in message["body"]
     world.run("2099-05-15 18:30")
     assert len(world.sent) == 1, "the ones that were only counted are not repeated"
 
 
 @pytest.mark.parametrize("language", ["en", "pl"])
 def test_the_longest_titles_fit_discord_and_stay_harmless(world, language):
-    world.extra = f"language: {language}\npanel_url: https://panel.example.com/{'x' * 170}\n"
+    world.extra = f"language: {language}\n"
     world.add(*range(1, 26), title="@everyone [click](https://evil.example.com) **" + "\\_*" * 30)
     world.run("2099-05-13 20:00")
     world.run("2099-05-13 22:00")
@@ -189,7 +188,7 @@ def test_the_longest_titles_fit_discord_and_stay_harmless(world, language):
     DiscordWebhookNotifier("d", "https://chat.example.com").send(
         message, lambda method, url, headers, body: posted.append(json.loads(body)["content"]) or (204, {}, b"")
     )
-    assert posted[0].endswith("/inbox?state=panel>"), "nothing was cut off"
+    assert posted[0].endswith("/inbox?state=panel"), "nothing was cut off"
     assert len(posted[0]) < MESSAGE_LIMIT - 100
     lines = [line for line in message["body"].splitlines() if line.startswith("- ")]
     omitted = int(re.search(r"\(\+(\d+) ", message["body"])[1])
@@ -199,24 +198,6 @@ def test_the_longest_titles_fit_discord_and_stay_harmless(world, language):
         assert not re.search(r"(?<!\\)(?:\\\\)*\\…", line), "an escape is never cut in half"
 
 
-@pytest.mark.parametrize(
-    ("count", "english", "polish"),
-    [
-        (1, "1 advisory in the panel", "1 biuletyn w panelu"),
-        (2, "2 advisories in the panel", "2 biuletyny w panelu"),
-        (5, "5 advisories in the panel", "5 biuletynów w panelu"),
-        (12, "12 advisories in the panel", "12 biuletynów w panelu"),
-        (22, "22 advisories in the panel", "22 biuletyny w panelu"),
-        (40, "40 advisories in the panel", "40 biuletynów w panelu"),
-        (112, "112 advisories in the panel", "112 biuletynów w panelu"),
-    ],
-)
-def test_the_count_has_the_right_plural(count, english, polish):
-    rows = [("", "Widget", "low impact")] * count
-    assert core._render_summary(rows, "", "en")[0] == f"WARNING: {english}"
-    assert core._render_summary(rows, "", "pl")[0] == f"OSTRZEŻENIE: {polish}"
-
-
 def test_the_summary_is_written_in_the_configured_language(world):
     world.extra = "language: pl\n"
     world.add(1)
@@ -224,7 +205,7 @@ def test_the_summary_is_written_in_the_configured_language(world):
     world.run("2099-05-13 15:00")
     world.run("2099-05-14 08:00")
     [message] = world.sent
-    assert message["title"] == "OSTRZEŻENIE: 2 biuletyny w panelu"
+    assert message["title"] == "OSTRZEŻENIE: biuletyny w panelu: 2"
     assert f"- {cve(1)} - Widget 1 {cve(1)} - tylko z dostępem lokalnym" in message["body"]
     assert f"- {cve(2)} - Widget 2 {cve(2)} - jeszcze bez oceny, szczegóły mogą się zmienić" in message["body"]
     assert message["body"].endswith("Pełna lista jest w panelu, pod adresem /inbox?state=panel")
@@ -237,51 +218,58 @@ def test_an_advisory_is_one_line_whatever_it_names(world):
     world.run("2099-05-13 15:00")
     world.run("2099-05-14 09:30")
     [message] = world.sent
-    assert message["title"] == "WARNING: 2 advisories in the panel"
+    assert message["title"] == "WARNING: advisories in the panel: 2"
     assert f"- {cve(1)} (+1 more) - Bundle" in message["body"], "the CVE that is suppressed is not counted"
-    assert f"- {GHSA} - Library {GHSA} - impact not known yet" in message["body"], "a label without a vector"
+    assert f"- {GHSA} - Library {GHSA}\n" in message["body"], "no CVE, so no reason"
 
 
-def test_a_ghsa_without_a_cve_stays_when_the_cve_beside_it_is_sent(world):
-    world.rows[cve(1)] = (7.8, LOCAL)
-    world.ghsa[GHSA] = HIGH
-    world.texts.append(f"Bundle {cve(1)} {GHSA}")
-    world.run("2099-05-13 15:00")
-    world.kev[cve(1)] = "2099-05-13"
-    world.run("2099-05-14 09:30")
-    assert [message["tag"] for message in world.sent] == ["critical", "warning"]
-    assert f"- {GHSA} - Bundle" in world.sent[1]["body"], "no message about the CVE tells the other vulnerability"
-
-
-def test_a_ghsa_that_only_names_a_known_cve_leaves_with_it(world):
+@pytest.mark.parametrize("later", ["2099-05-13 15:00", "2099-05-14 14:00"], ids=["same pass", "next day"])
+def test_a_ghsa_about_a_known_cve_is_not_listed_again(world, later):
     world.add(1)
-    world.run("2099-05-13 15:00")
-    world.run("2099-05-14 09:30")
+    if later != "2099-05-13 15:00":
+        world.run("2099-05-13 15:00")
+        world.run("2099-05-14 08:00")
     world.ghsa[GHSA] = {**HIGH, "aliases": [cve(1)]}
-    world.texts.append(f"PSA-2099-00001-1 {GHSA}")
-    world.run("2099-05-14 10:00")
-    assert world.state["seen"][GHSA]["outcome"] == "panel"
-    world.kev[cve(1)] = "2099-05-14"
-    world.run("2099-05-15 09:30")
-    assert [message["kind"] for message in world.sent] == ["summary", "escalation"]
-
-
-def test_a_ghsa_item_has_a_line_beside_the_cve_that_it_aliases(world):
-    world.add(1)
-    world.ghsa[GHSA] = {**HIGH, "aliases": [cve(1)]}
-    world.run("2099-05-13 15:00")
     world.texts.append(f"Library {GHSA}")
-    world.run("2099-05-13 15:15")
+    world.run(later)
+    assert world.state["seen"][GHSA]["outcome"] == "panel"
+    world.run("2099-05-15 08:00")
+    assert [listed(message) for message in world.sent] == [[cve(1)]]
+
+
+def test_a_ghsa_about_a_cve_that_no_source_named_is_listed(world):
+    world.rows[cve(1)] = (7.8, LOCAL)
+    world.ghsa[GHSA] = {**HIGH, "aliases": [cve(1)]}
+    world.texts.append(f"Library {GHSA}")
+    world.run("2099-05-13 15:00")
     world.run("2099-05-14 08:00")
-    assert [listed(message) for message in world.sent] == [[GHSA, cve(1)]]
+    [message] = world.sent
+    assert len(listed(message)) == 1 and "local access only" in message["body"]
 
 
-def test_a_title_without_an_identifier_cannot_open_a_list():
-    _, body = core._render_summary([("", "1. first\n- second", "low impact"), ("", "", "low impact")], "", "en")
-    assert body.splitlines()[1:3] == [
-        "- 1\\. first - second - low impact",
-        "- (untitled advisory) - low impact",
-    ]
+@pytest.mark.parametrize(("vector", "reason"), [(LOGIN, "needs a login"), (None, "no readable CVSS vector")])
+def test_a_cve_with_only_the_label_of_a_ghsa_is_not_called_unscored(world, vector, reason):
+    world.add(1, row=None, title=f"Library {GHSA}")
+    severity = {"severity": [{"type": "CVSS_V3", "score": vector}]} if vector else {}
+    world.ghsa[GHSA] = {**HIGH, **severity, "aliases": [cve(1)]}
+    world.run("2099-05-13 15:00")
+    world.run("2099-05-14 08:00")
+    [message] = world.sent
+    assert reason in message["body"] and "not scored yet" not in message["body"]
+
+
+@pytest.mark.parametrize("vendor", ["DSA-6000-1 openssl - security update", "PSA-2099-00001-1:"])
+@pytest.mark.parametrize("row", [(9.8, RCE), (7.8, LOCAL)])
+def test_a_vendor_advisory_about_known_cves_is_not_listed(world, vendor, row):
+    world.add(1, row=row)
+    world.run("2099-05-13 15:00")
+    world.run("2099-05-14 08:00")
+    assert len(world.sent) == 1, "the critical message, or the summary"
+    world.texts.append(f"{vendor} {cve(1)}")
+    world.run("2099-05-14 14:00")
+    assert "panel" in [record["outcome"] for name, record in world.state["seen"].items() if name != cve(1)]
+    world.run("2099-05-15 08:00")
+    assert len(world.sent) == 1
 
 
 # --- a day whose summary no pass built in time --------------------------------------------------
@@ -304,23 +292,11 @@ def test_passes_that_never_run_between_the_time_and_midnight_still_send_one_summ
             world.run(f"2099-05-{day} {clock}")
             assert [listed(message) for message in world.sent] == [[cve(number)] for number in range(14, day)]
         world.add(day)
-        world.run(f"2099-05-{day} {times[-1]}")
+        world.run(epoch(f"2099-05-{day} {times[-1]}") + 60)
         assert len(world.sent) == day - 14, "the day is done, so a new warning waits"
-    world.run(f"2099-05-17 {times[0]}")
-    assert listed(world.sent[-1]) == [cve(16)]
-
-
-def test_a_host_that_is_off_at_the_time_sends_one_summary_when_it_is_back(world):
-    world.extra = 'warnings_at: "22:00"\n'
-    world.add(1)
-    world.run("2099-05-14 18:00")
-    world.run("2099-05-15 07:00")
-    assert [listed(message) for message in world.sent] == [[cve(1)]]
-    world.add(2)
-    world.run("2099-05-15 18:00")
-    world.run("2099-05-19 07:00")  # Four evenings without a pass.
-    world.run("2099-05-19 07:15")
-    assert [listed(message) for message in world.sent[1:]] == [[cve(2)]]
+    for clock in times:
+        world.run(f"2099-05-20 {clock}")
+    assert [listed(message) for message in world.sent[2:]] == [[cve(16)]], "one summary after some days without a pass"
 
 
 @pytest.mark.parametrize(("switch", "first"), [("07:00", "2099-05-11 08:00"), ("08:00", "2099-05-12 08:00")])
@@ -397,118 +373,52 @@ def test_a_summarised_advisory_that_becomes_critical_is_still_sent(world):
     assert "Previously recorded in the panel and not sent (2099-05-13)" in world.sent[-1]["body"]
 
 
-def test_a_cve_that_falls_to_suppressed_leaves_and_comes_back_only_when_it_rises(world):
+def test_a_cve_that_falls_to_suppressed_leaves_the_summary_and_does_not_come_back(world):
     world.add(1, 2)
     world.run("2099-05-13 15:00")
     world.rows[cve(1)] = (7.5, DOS)
     world.run("2099-05-14 15:00")
-    assert listed(world.sent[0]) == [cve(2)]
-    world.rows[cve(1)] = (7.8, LOCAL)
-    world.run("2099-05-15 15:00")
-    assert [listed(message) for message in world.sent[1:]] == [[cve(1)]]
     world.rows[cve(2)] = (7.5, DOS)
-    for day in range(16, 31):
+    for day in range(15, 31):
         world.run(f"2099-05-{day} 15:00")
-    assert len(world.sent) == 2 and not world.state["watch"], "nothing returns when the watch ends"
-
-
-def test_a_suppressed_cve_does_not_return_when_its_watch_ends(world):
-    world.add(1)
-    world.run("2099-05-13 15:00")
-    world.rows[cve(1)] = (7.5, DOS)
-    for day in range(14, 31):
-        world.run(f"2099-05-{day} 15:00")
-    assert world.sent == [] and not world.state["watch"]
-
-
-def test_a_fallen_cve_whose_watch_ended_is_not_listed_when_the_setting_that_suppressed_it_changes(world):
-    world.add(1)
-    world.run("2099-05-13 15:00")
-    world.rows[cve(1)] = (7.5, DOS)
-    for day in range(14, 31):
-        world.run(f"2099-05-{day} 15:00")
-    state = world.state
-    assert state["seen"][cve(1)]["summary"] == "low" and not state["watch"] and cve(1) in state["cache"]
-    world.extra = "level_rule: cvss\n"  # This rule makes it a warning.
-    world.run("2099-05-31 15:00")
-    assert world.sent == []
-
-
-@pytest.mark.parametrize("rule", ["takeover", "cvss"])
-@pytest.mark.parametrize("marked", [True, False])
-def test_an_unread_kev_catalogue_neither_lists_a_fallen_cve_nor_loses_its_later_rise(world, rule, marked):
-    world.extra = f"level_rule: {rule}\n"
-    low, high = ((7.5, DOS), (7.8, LOCAL)) if rule == "takeover" else ((3.1, LOCAL), (7.8, LOCAL))
-    world.add(1, 2, row=high)
-    world.run("2099-05-13 15:00")
-    world.rows[cve(1)] = low
-    if marked:  # Its fall is on record before the catalogue fails; otherwise it falls in the pass that cannot read it.
-        world.run("2099-05-14 15:00")
-        assert world.state["seen"][cve(1)]["summary"] == "low"
-    world.down.add(core.KEV_URL)
-    world.run("2099-05-15 15:00")
+    assert not world.state["watch"], "also not when the watch ends"
     assert [listed(message) for message in world.sent] == [[cve(2)]]
-    assert world.state["seen"][cve(1)]["summary"] == "low"
-    world.rows[cve(1)] = high  # The rise is real, whether or not the catalogue can be read again.
-    world.run("2099-05-16 15:00")
-    assert [listed(message) for message in world.sent[1:]] == [[cve(1)]]
-    world.down.clear()
-    world.run("2099-05-17 15:00")
-    assert len(world.sent) == 2
 
 
-def test_a_fallen_cve_that_loses_its_score_did_not_rise(world):
-    world.add(1)
+def test_a_cve_that_rises_from_suppressed_to_the_panel_is_listed_as_new(world):
+    world.add(1, row=(7.5, DOS))
+    world.run("2099-05-13 15:00")
+    world.add(2)
+    world.run("2099-05-13 16:00")
+    world.rows[cve(1)] = (7.8, LOCAL)
+    world.run("2099-05-14 15:30")
+    assert [listed(message) for message in world.sent] == [[cve(1), cve(2)]], "by the time of the record"
+
+
+def test_an_unread_kev_catalogue_does_not_list_a_suppressed_cve(world):
+    world.add(1, 2)
     world.run("2099-05-13 15:00")
     world.rows[cve(1)] = (7.5, DOS)
+    world.down.add(core.KEV_URL)
     world.run("2099-05-14 15:00")
-    world.rows[cve(1)] = None
-    world.run("2099-05-15 15:00")
-    assert world.state["cache"][cve(1)]["cvss"] is None and world.sent == []
-    world.rows[cve(1)] = (7.8, LOCAL)
-    world.run("2099-05-16 15:00")
-    assert [listed(message) for message in world.sent] == [[cve(1)]]
+    assert [listed(message) for message in world.sent] == [[cve(2)]]
 
 
-@pytest.mark.parametrize(("held", "reason"), [(core.MAX_HELD_EVIDENCE, "local access only"), (0, "no longer watched")])
-def test_a_cve_whose_watch_ended_in_a_downtime_is_not_called_unscored(world, monkeypatch, held, reason):
-    monkeypatch.setattr(core, "MAX_HELD_EVIDENCE", held)  # The evidence of a CVE on record stays up to this bound.
-    world.add(1)
+@pytest.mark.parametrize(
+    ("before", "after", "row", "reason"),
+    [
+        ("level_rule: cvss\n", "", (8.8, RCE), "remote takeover risk, no login needed"),
+        ("", "include_login_required: true\n", (9.9, LOGIN), "remote takeover risk, needs an account"),
+    ],
+)
+def test_a_cve_that_only_a_setting_made_critical_is_listed_with_the_true_reason(world, before, after, row, reason):
+    world.extra = before
+    world.add(1, row=row)
     world.run("2099-05-13 15:00")
-    world.add(2, row=None)
-    world.run("2099-05-13 15:15")
-    world.run("2099-06-20 15:00")
+    world.extra = after
+    world.run("2099-05-14 15:00")
     [summary] = world.sent
-    assert not world.state["watch"] and (cve(1) in world.state["cache"]) == bool(held)
-    assert listed(summary) == [cve(2), cve(1)]
-    assert f"- {cve(1)} - Widget 1 {cve(1)} - {reason}" in summary["body"]
-
-
-def test_a_score_of_an_incomplete_measurement_is_not_confirmed(world):
-    world.down.add(core.EPSS_URL)
-    world.add(1)
-    world.run("2099-05-13 15:00")
-    world.run("2099-05-14 15:00")
-    assert cve(1) not in world.state["cache"] and world.state["watch"][cve(1)]["cvss"] is None
-    assert f"- {cve(1)} - Widget 1 {cve(1)} - not fully measured" in world.sent[0]["body"]
-
-
-def test_a_cve_that_only_a_setting_made_critical_is_listed_because_no_message_tells_it(world):
-    world.add(1, row=(9.9, "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H"))
-    world.run("2099-05-13 15:00")
-    world.extra = "include_login_required: true\n"
-    world.run("2099-05-14 15:00")
-    assert [listed(message) for message in world.sent] == [[cve(1)]]
-
-
-def test_an_entry_whose_note_left_the_state_is_still_counted(world):
-    world.add(1)
-    world.run("2099-05-13 15:00")
-    state = world.state
-    state["unsent"] = []
-    save_state(world.state_path, state)
-    world.run("2099-05-14 08:00")
-    assert f"- {cve(1)} - (untitled advisory) - local access only" in world.sent[0]["body"]
+    assert summary["kind"] == "summary" and f"- {cve(1)} - Widget 1 {cve(1)} - {reason}\n" in summary["body"]
 
 
 # --- the setting -------------------------------------------------------------------------------
@@ -546,46 +456,39 @@ def test_a_queued_summary_outlives_the_setting(world):
     assert [listed(message) for message in world.sent] == [[cve(1)]]
 
 
-def test_the_keys_are_validated_and_the_default_stays_panel(tmp_path):
+def test_the_key_is_validated_and_the_default_stays_panel(tmp_path):
     cfg = load(tmp_path)
-    assert (cfg.warnings, cfg.warnings_at, cfg.panel_url) == ("panel", 480, "")
-    cfg = load(tmp_path, 'warnings: daily\nwarnings_at: "23:59"\npanel_url: http://localhost:8080/\n')
-    assert (cfg.warnings, cfg.warnings_at, cfg.panel_url) == ("daily", 1439, "http://localhost:8080")
+    assert (cfg.warnings, cfg.warnings_at) == ("panel", 480)
+    cfg = load(tmp_path, 'warnings: daily\nwarnings_at: "23:59"\n')
+    assert (cfg.warnings, cfg.warnings_at) == ("daily", 1439)
     for value in ('"24:00"', '"8:00"', "18:30", "0", "true", '"08:00-09:00"', "[]"):
         with pytest.raises(ConfigError, match="warnings_at must look like"):
             load(tmp_path, f"warnings_at: {value}\n")
-    for value in (
-        "ftp://panel.example.com",
-        "panel.example.com",
-        "http://",
-        "https://user:pass@panel.example.com",
-        "https://panel.example.com/?a=1",
-        "https://panel.example.com/a b",
-        "'https://panel.example.com/>@everyone'",
-        "http://panel.example.com:x",
-        f"https://panel.example.com/{'x' * 200}",
-        "0",
-    ):
-        with pytest.raises(ConfigError, match="panel_url must be"):
-            load(tmp_path, f"panel_url: {value}\n")
 
 
-def test_the_configuration_page_sets_and_clears_the_value_and_its_time(tmp_path):
+def test_the_configuration_page_offers_daily_and_names_the_time(tmp_path):
     browser = client(tmp_path, 'warnings_at: "09:30"\n')
-    page = browser.get("/config").text
-    assert "name='warnings' value='daily'" in page and "In force: 09:30." in page
-    fields = {**form_state(browser), "warnings": "daily", "warnings_at": "18:45"}
-    assert submit(browser, fields).status_code == 303
-    saved = load_settings(overlay_file(tmp_path))
-    assert (saved["warnings"], saved["warnings_at"]) == ("daily", "18:45")
-    page = browser.get("/config").text
-    assert "type='time' name='warnings_at' value='18:45'" in page and "In force: 18:45." in page
-    assert submit(browser, {**form_state(browser), "warnings_at": "25:00"}).status_code == 400
-    assert submit(browser, {**form_state(browser), "warnings_at": ""}).status_code == 303
-    saved = load_settings(overlay_file(tmp_path))
-    assert saved["warnings"] == "daily" and "warnings_at" not in saved
-    preview = browser.get("/thresholds", params={"preview": "1", "ids": cve(1), "cvss": "7.8"}).text
-    assert "listed in the next daily summary" in preview
+    assert "The time of the daily summary is 09:30 local time" in browser.get("/config").text
+    assert submit(browser, {**form_state(browser), "warnings": "daily"}).status_code == 303
+    assert load_settings(overlay_file(tmp_path))["warnings"] == "daily"
+
+
+@pytest.mark.parametrize(
+    ("rule", "facts", "is_listed"),
+    [
+        ("takeover", {"cvss": "7.8"}, True),
+        ("takeover", {"cvss": "3.1", "kev": "unknown"}, False),
+        ("cvss", {"cvss": "7.8", "kev": "unknown"}, True),
+        ("cvss", {"cvss": "3.1", "kev": "unknown"}, False),
+    ],
+)
+def test_the_preview_promises_a_listing_only_for_a_real_warning(tmp_path, rule, facts, is_listed):
+    browser = client(tmp_path, f"warnings: daily\nlevel_rule: {rule}\n")
+    page = browser.get("/thresholds", params={"preview": "1", "ids": cve(1), **facts}).text
+    assert "recorded in the panel and" in page
+    assert ("listed in the next daily summary" in page) == is_listed
+    assert ("No message of its own is sent." in page) == is_listed
+    assert ("No message is sent, so nothing is routed." in page) != is_listed
 
 
 # --- delivery ----------------------------------------------------------------------------------
@@ -611,20 +514,6 @@ def test_a_summary_that_fails_is_retried_parked_and_never_mixed_with_the_next_da
     world.run("2099-05-15 09:15")
     assert [listed(message) for message in phone.sent] == [[cve(2)], [cve(1)]]
     assert [listed(message) for message in chat.sent] == [[cve(1)], [cve(2)]]
-
-
-def test_a_pass_that_dies_before_the_save_repeats_the_summary_whole(world, monkeypatch):
-    world.add(1)
-    world.run("2099-05-13 15:00")
-    with monkeypatch.context() as patched:
-        patched.setattr(core, "deliver", lambda *args, **kwargs: pytest.fail("not reached"))
-        patched.setattr("advisory_radar.storage.JsonStore.save", lambda *args: (_ for _ in ()).throw(OSError("full")))
-        with pytest.raises(OSError, match="full"):
-            world.run("2099-05-14 08:00")
-    assert world.sent == []
-    world.run("2099-05-14 08:15")
-    world.run("2099-05-14 08:30")
-    assert [listed(message) for message in world.sent] == [[cve(1)]]
 
 
 def test_quiet_hours_hold_the_summary_and_not_the_critical(world):
@@ -656,7 +545,7 @@ def test_a_dry_run_changes_nothing(world, capsys):
     world.run("2099-05-13 15:00")
     before = world.state
     world.run("2099-05-14 08:00", dry_run=True)
-    assert "WARNING: 1 advisory in the panel" in capsys.readouterr().out
+    assert "WARNING: advisories in the panel: 1" in capsys.readouterr().out
     assert world.state == before and world.sent == []
 
 
@@ -664,52 +553,55 @@ def test_a_dry_run_changes_nothing(world, capsys):
 
 
 @pytest.mark.parametrize(
-    ("before", "skipped", "first", "again"),
+    ("at", "switch", "early", "due", "again", "following"),
     [
         # 02:00 becomes 03:00: 02:30 does not exist, and the first pass after the gap is the one.
-        ("2099-03-28 12:00", 1, "2099-03-29 03:00", 1),
+        ("02:30", "2099-03-28 12:00", "2099-03-29 01:59", "2099-03-29 03:00", 4, "2099-03-30 02:30"),
         # 03:00 becomes 02:00: 02:30 comes twice, and only the first one counts.
-        ("2099-10-24 12:00", 0, "2099-10-25 02:30", 3),
-    ],
-)
-def test_a_change_of_the_clock_neither_skips_nor_repeats_a_day(tmp_path, before, skipped, first, again):
-    world = World(tmp_path)
-    world.extra = 'warnings_at: "02:30"\n'
-    world.run(before)
-    world.add(1)
-    world.run(epoch(before) + 3600)
-    start = epoch(first)
-    world.run(start - 60)
-    assert world.sent == []
-    world.run(start)
-    assert [listed(message) for message in world.sent] == [[cve(1)]]
-    world.add(2)
-    for quarter in range(1, 4 * again + 1):
-        world.run(start + quarter * 900)
-    assert len(world.sent) == 1
-    world.run(epoch(first[:8] + ("30" if skipped else "26") + " 02:30"))
-    assert [listed(message) for message in world.sent] == [[cve(1)], [cve(2)]]
-
-
-@pytest.mark.parametrize(
-    ("switch", "passes"),
-    [
+        ("02:30", "2099-10-24 12:00", "2099-10-25 02:29", "2099-10-25 02:30", 12, "2099-10-26 02:30"),
         # A day of 25 hours: 24 hours before its 23:30 it is still that day, and not the one before.
-        ("2099-10-24 23:56", ("2099-10-25 23:30", "2099-10-25 23:55")),
+        ("23:55", "2099-10-24 23:56", "2099-10-25 23:30", "2099-10-25 23:55", 4, "2099-10-26 23:55"),
         # A day of 23 hours: 24 hours before 00:10 it is the day before it, whose summary is done.
-        ("2099-03-28 23:56", ("2099-03-29 23:54", "2099-03-30 00:10")),
+        ("23:55", "2099-03-28 23:56", "2099-03-29 23:54", "2099-03-30 00:10", 4, "2099-03-30 23:55"),
     ],
 )
-def test_the_day_before_is_the_calendar_day_and_not_24_hours(tmp_path, switch, passes):
+def test_a_change_of_the_clock_neither_skips_nor_repeats_a_day(tmp_path, at, switch, early, due, again, following):
     world = World(tmp_path)
-    world.extra = 'warnings_at: "23:55"\n'
+    world.extra = f'warnings_at: "{at}"\n'
     world.run(switch)
     world.add(1)
-    early, due = passes
     world.run(early)
     assert world.sent == []
     world.run(due)
+    world.add(2)
+    for quarter in range(1, again + 1):
+        world.run(epoch(due) + quarter * 900)
     assert [listed(message) for message in world.sent] == [[cve(1)]]
+    world.run(following)
+    assert [listed(message) for message in world.sent[1:]] == [[cve(2)]]
+
+
+def test_a_clock_that_was_far_ahead_does_not_stop_the_summaries(world):
+    world.add(9)  # Its record keeps the wrong time, so no later summary has it.
+    world.run("2101-05-13 12:00")
+    assert [listed(message) for message in world.sent] == [[cve(9)]]
+    world.add(1)
+    world.run("2099-05-14 09:00")  # Corrected: this pass starts again, as the switch does.
+    assert len(world.sent) == 1
+    world.run("2099-05-15 09:00")
+    world.add(2)
+    world.run("2099-05-15 10:00")
+    world.run("2099-05-16 09:00")
+    assert [listed(message) for message in world.sent[1:]] == [[cve(1)], [cve(2)]]
+
+
+@pytest.mark.parametrize("held", [None, [], {}, {"day": 5, "since": 1}, {"day": "2099-05-13", "since": "x"}])
+def test_a_damaged_record_of_the_last_summary_starts_again(held):
+    state = core.new_state()
+    state["daily_summary"] = held
+    now = epoch("2099-05-14 09:00")
+    core.queue_summary(state, frozenset(), now, at=8 * 60, thresholds=DEFAULT_THRESHOLDS)
+    assert state["daily_summary"] == {"day": "2099-05-14", "since": now - 1} and state["pending"] == []
 
 
 # --- routing, pages and records ----------------------------------------------------------------
@@ -763,31 +655,13 @@ def test_an_inventory_rule_does_not_take_the_summary(world):
     assert [message["kind"] for message in world.sent] == ["summary"]
 
 
-@pytest.mark.parametrize(
-    ("extra", "note"),
-    [
-        ("", "goes to: chat, phone (all); without panel_url it has no link"),
-        (
-            "routes:\n  - match: {tag: critical}\n    notifiers: [chat]\ndefault: [phone]\n"
-            "panel_url: https://panel.example.com\n",
-            "goes to: phone (default)\n",
-        ),
-        (
-            "routes:\n  - match: {ids: 'CVE-*'}\n    notifiers: [chat]\n"
-            "  - match: {tag: warning}\n    notifiers: [phone]\n",
-            "goes to: phone (route 2); without",
-        ),
-    ],
-)
-def test_check_says_when_the_summary_is_built_and_where_it_goes(tmp_path, capsys, extra, note):
+def test_check_says_when_the_summary_is_built(tmp_path, capsys):
     path = tmp_path / "config.yml"
     path.write_text(
-        "sources: []\nnotifiers:\n  - {id: chat, type: log}\n  - {id: phone, type: log}\n"
-        f'state_path: {tmp_path / "state.json"}\nwarnings: daily\nwarnings_at: "07:05"\n{extra}'
+        f'sources: []\nnotifiers: []\nstate_path: {tmp_path}/s.json\nwarnings: daily\nwarnings_at: "07:05"\n'
     )
     assert cli.main(["check", "--config", str(path)], env={"ADVISORY_RADAR_AUTH_TOKEN": "t" * 32}) == 0
-    out = capsys.readouterr().out
-    assert "warnings: daily\n" in out and "built at 07:05 local time" in out and note in out
+    assert "warnings: daily\ndaily summary: 07:05 local time\n" in capsys.readouterr().out
 
 
 def test_every_page_and_count_takes_the_summary(world, tmp_path):
@@ -815,22 +689,10 @@ def test_every_page_and_count_takes_the_summary(world, tmp_path):
         browser = client(tmp_path / name, state=state)
         for page in ("/", "/inbox", "/inbox?state=panel", "/alerts", "/parked", "/runs", "/metrics", token):
             assert browser.get(page).status_code == 200, (name, page)
-        dashboard = browser.get("/").text
-        assert ("Daily summaries" in dashboard) == bool(counts)
         if counts:
-            assert f"{counts[0]} queued · {counts[1]} parked" in dashboard
             metrics = browser.get("/metrics").text
             assert f"advisory_radar_pending {counts[0]}\n" in metrics
             assert f"advisory_radar_parked {counts[1]}\n" in metrics
         assert ("<td>summary</td>" in browser.get("/alerts").text) == (name == "delivered")
-        assert ("1 advisory in the panel" in browser.get("/parked").text) == (name == "parked")
+        assert ("advisories in the panel: 1" in browser.get("/parked").text) == (name == "parked")
         assert cve(1) in browser.get("/alerts").text and "local access only" in browser.get(token).text
-
-
-@pytest.mark.parametrize("day", [None, 5, []])
-def test_a_damaged_day_in_the_state_does_not_stop_the_pass(day):
-    state = core.new_state()
-    state["daily_summary"] = {"day": day}
-    now = epoch("2099-05-14 09:00")
-    core.queue_summary(state, frozenset(), True, now, at=8 * 60, thresholds=DEFAULT_THRESHOLDS)
-    assert state["daily_summary"] == {"day": "2099-05-14"} and state["pending"] == []

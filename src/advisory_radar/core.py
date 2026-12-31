@@ -4114,65 +4114,50 @@ def sweep_kev(
 # --------------------------------------------------------------------------
 # The daily summary of the panel (``warnings: daily``)
 
-#: The characters of a title in one line of the summary, most first; the first row that fits all lines is used.
-_SUMMARY_ROOMS = (60, 40, 24, 12)
+#: The characters of a title in one line of the summary.
+_SUMMARY_TITLE = 40
 
 
-def _due_day(now: int, at: int) -> str:
+def _due_day(now: int, at: int) -> datetime.date:
     """The last local day whose summary is due: today from ``at`` (minutes since midnight) on, before it yesterday."""
     local = datetime.datetime.fromtimestamp(now)
-    day = local.date()
-    if local.hour * 60 + local.minute < at:
-        day -= datetime.timedelta(days=1)  # The calendar day: a day with a change of the clock has 23 or 25 hours.
-    return day.isoformat()
-
-
-def start_summary(state: dict, now: int, at: int) -> None:
-    """Note that ``warnings: daily`` is on. What the panel holds at that moment is never listed: it is no news.
-
-    The day that is due at that moment counts as done, so the switch itself sends nothing.
-
-    ``summary`` in a ``seen`` record is ``done`` once no later summary may name the identifier, and ``low`` for a CVE
-    that fell to suppressed, which may still rise while it is watched.
-    """
-    if isinstance(state.get("daily_summary"), dict):
-        return
-    state["daily_summary"] = {"day": _due_day(now, at)}
-    for record in state["seen"].values():
-        if isinstance(record, dict) and record.get("outcome") == "panel":
-            record["summary"] = "done"
+    # The calendar day: a day with a change of the clock has 23 or 25 hours.
+    return local.date() - datetime.timedelta(days=local.hour * 60 + local.minute < at)
 
 
 def queue_summary(
     state: dict,
     kev: frozenset[str],
-    kev_known: bool,
     now: int,
     *,
     at: int,
     thresholds: Thresholds,
     source_thresholds: Mapping[str, Thresholds] | None = None,
-    panel_url: str = "",
     language: str = DEFAULT_LANGUAGE,
 ) -> None:
-    """Queue the summary of the last day that is due (``_due_day``), once, in the first pass that finds it due.
+    """Queue one message about what the panel got since the last summary, in the first pass that finds a day due.
 
-    That pass can come after midnight. Days that no pass saw are not made up for: one summary covers them. A stored day
-    after the due one is done too: the clock went back, or ``at`` was moved to a later time.
-
-    The day is taken whether or not there is anything to list, so a warning recorded later that day waits for the next
-    one. The message names no identifier in its fields: it is about the panel, and it neither claims a CVE nor counts
-    as its delivery. The marks and the message are saved together, so a pass that dies before the save repeats both.
+    ``daily_summary`` has the last ``day`` that is done, also when it had nothing to list, and the time of that pass
+    (``since``). The first pass under ``daily`` only writes it, so the older panel is never listed. A stored day can be
+    one ahead, after a change of the clock or of ``at``, and is still done. One further ahead comes from a wrong clock,
+    so the count starts again. The message names no CVE in its fields: it is not the delivery of one.
     """
     day = _due_day(now, at)
-    done = state["daily_summary"].get("day")
-    if isinstance(done, str) and done >= day:
+    held = state.get("daily_summary")
+    held = held if isinstance(held, dict) else {}
+    done, since = held.get("day"), held.get("since")
+    ahead = (day + datetime.timedelta(days=1)).isoformat()
+    if not isinstance(done, str) or not isinstance(since, int) or done > ahead:
+        # One second back, so that the next summary has the records of this pass.
+        state["daily_summary"] = {"day": day.isoformat(), "since": now - 1}
         return
-    state["daily_summary"]["day"] = day
-    rows = _summary_rows(state, kev, kev_known, thresholds, source_thresholds, language)
+    if done >= day.isoformat():
+        return
+    state["daily_summary"] = {"day": day.isoformat(), "since": now}
+    rows = _summary_rows(state, kev, since, now, thresholds, source_thresholds, language)
     if not rows:
         return
-    title, body = _render_summary(rows, panel_url, language)
+    title, body = _render_summary(rows, language)
     entry = {"kind": "summary", "tag": "warning", "title": title, "body": body, "link": "", "source": "summary"}
     state["pending"].append(_queued({**entry, "ids": [], "cves": [], "levels": {}, "scores": {}}, now))
     LOG.info("summary: %d advisory(ies) in the panel since the last one", len(rows))
@@ -4181,145 +4166,80 @@ def queue_summary(
 def _summary_rows(
     state: dict,
     kev: frozenset[str],
-    kev_known: bool,
+    since: int,
+    now: int,
     thresholds: Thresholds,
     source_thresholds: Mapping[str, Thresholds] | None,
     language: str,
 ) -> list[tuple[str, str, str]]:
-    """(identifiers, title, reason) of each advisory the next summary lists, newest first; marks what it settles.
+    """(identifiers, title, reason) of each advisory that went to the panel after ``since``, newest first.
 
-    One note of ``state["unsent"]`` is one advisory. A CVE leaves when a message about it is queued, parked, sent or
-    dropped, when KEV lists it (its message is due) and when its last measurement suppresses it. One that only a changed
-    setting made critical stays, because that sends no message. An advisory leaves with the last of its CVEs, unless it
-    also names a GHSA that is not known to alias one: no message about a CVE tells that.
-
-    As in ``reevaluate``, an unread KEV catalogue alone makes no warning of a CVE that its measurement suppresses, and
-    one that fell comes back only with what ``warning_is_news`` calls news.
+    One note of ``state["unsent"]`` is one advisory. A CVE is left out when a message about it is queued, parked, sent
+    or dropped, when KEV lists it (its message is due) and when its last measurement suppresses it. An advisory leaves
+    with the last of its CVEs. One that only a changed setting made critical stays, because that sends no message.
     """
     seen, watch, cache = state["seen"], state["watch"], state["cache"]
-    waiting = {
+    left = {
         identifier
         for identifier, record in seen.items()
-        if isinstance(record, dict)
-        and record.get("outcome") == "panel"
-        and record.get("summary") != "done"
-        and (record.get("summary") != "low" or identifier in watch)
+        if isinstance(record, dict) and record.get("outcome") == "panel" and since < _event_at(record) <= now
     }
-    groups: list[tuple[list[str], Mapping]] = []
-    left = set(waiting)
-    for note in _dicts(state.get("unsent")):
-        own = [identifier for identifier in _stored_list(note.get("ids")) if identifier in left]
-        if own:
-            left.difference_update(own)
-            groups.append((own, note))
-    groups += [([identifier], {}) for identifier in sorted(left)]  # Its note left the state: still counted.
-
-    def cves_of(own: Sequence[str]) -> list[str]:
-        """The CVEs of an advisory: its own, or else those that its GHSA aliases, which an earlier one brought."""
-        return [identifier for identifier in own if identifier.startswith("CVE-")] or [
-            cve for identifier in own for cve in _stored_list((cache.get(identifier) or {}).get("cves"))
-        ]
-
-    deliveries = state.get("deliveries")
-    events = deliveries.values() if isinstance(deliveries, dict) else ()
     told = {
         cve
-        for entry in (*state["pending"], *state.get("parked", ()), *events)
-        if isinstance(entry, dict)
+        for entry in (*state["pending"], *state.get("parked", ()), *(event for _, event in delivery_events(state)))
         for cve in _stored_list(entry.get("cves"))
     }
-    facts = {cve: _held_facts(state, cve) for own, _ in groups for cve in cves_of(own)}
-
-    def rules_of(cve: str) -> tuple[float | None, Thresholds]:
-        entry = watch.get(cve) or {}
-        return entry.get("advisory_cvss"), _entry_thresholds(entry, thresholds, source_thresholds)
-
     rows = []
-    for own, note in groups:
+    for note in _dicts(state.get("unsent")):
+        own = [identifier for identifier in _stored_list(note.get("ids")) if identifier in left]
+        left.difference_update(own)
+        named = [identifier for identifier in own if identifier.startswith("CVE-")]
+        ghsas = [identifier for identifier in own if identifier.startswith("GHSA-")]
+        cves = named or [cve for ghsa in ghsas for cve in _stored_list((cache.get(ghsa) or {}).get("cves"))]
+        if not named and (not ghsas or (cves and all(cve in seen for cve in cves))):
+            continue  # Another advisory about CVEs that are on record already.
         live = []
-        for cve in cves_of(own):
-            fallback, rules = rules_of(cve)
-            settled = "done"
-            if cve not in told:
-                if cve in kev:
-                    continue
-                level, _ = level_of(facts[cve], False, True, fallback, thresholds=rules)
-                fell = cve in own and seen[cve].get("summary") == "low"
-                if level == "suppressed" or (fell and level == "warning" and not warning_is_news(facts[cve], rules)):
-                    settled = "low"
-                else:
-                    live.append(cve)
-            if cve in own:
-                seen[cve]["summary"] = settled
-        others = [identifier for identifier in own if not identifier.startswith("CVE-")]
-        for identifier in others:
-            seen[identifier]["summary"] = "done"
-        separate = [name for name in others if name.startswith("GHSA-") and not (cache.get(name) or {}).get("cves")]
-        if cves_of(own) and not live and not separate:
+        for cve in cves:
+            entry = watch.get(cve) or {}
+            rules = _entry_thresholds(entry, thresholds, source_thresholds)
+            facts = _held_facts(state, cve)
+            label = _label_score(state, cve) if facts.cvss is None else None
+            # As in ``reevaluate``, an unread KEV catalogue alone makes no warning.
+            level, why = level_of(facts, False, True, label, thresholds=rules)
+            if cve not in told and cve not in kev and level != "suppressed":
+                impact = ", ".join(_impact(level, Decider(cve, facts, why, label), "", True, rules, language))
+                live.append(((RANK[level], _cvss_floor(facts)), cve, impact))
+        if cves and not live:
             continue
-        if live:
-            # The CVE with the highest score speaks, as in a message about the advisory.
-            lead = max(live, key=lambda cve: _cvss_floor(facts[cve]))
-            reason, fields = _detail(facts[lead], kev_known, *rules_of(lead))
-            if lead not in watch and not facts[lead].complete:
-                reason = "unwatched"  # Its measurement left the state with the watch, so nothing is said about it.
-        else:
-            # An advisory without a CVE has nothing but its note: the vectors, or not even those. Beside a CVE that
-            # left, the vectors can be the ones of that CVE.
-            vectors = [["", "", None, text] for text in _stored_list(note.get("vectors")) if not cves_of(own)]
-            scored = CveFacts(thresholds.critical_cvss, None, None, None, True, evidence={"cvss": vectors})
-            reason, fields = _detail(scored, kev_known, None, thresholds) if vectors else ("unknown", {})
-        names = [*(cve for cve in live if cve in own), *separate]
-        names = names or [name for name in others if not name.startswith("src:")]
-        first = _inline(lead if live and lead in names else next(iter(names), ""))
+        # The CVE with the highest score speaks, as in a message about the advisory. Without a CVE nothing does.
+        _, lead, reason = max(live, key=lambda row: row[0], default=(None, "", ""))
+        names = [cve for _, cve, _ in live] if named else ghsas
+        first = _inline(lead if named else ghsas[0])
         if names[1:]:
             first = messages.text(language, "ids.more", ids=first, count=len(names) - 1)
-        rows.append(
-            (
-                max(_event_at(seen[identifier]) for identifier in own),
-                first,
-                _subject(str(note.get("title") or ""), str(note.get("link") or "")),
-                messages.text(language, f"impact.{reason}", **fields),
-            )
-        )
+        heading = _subject(str(note.get("title") or ""), str(note.get("link") or ""))
+        rows.append((max(_event_at(seen[identifier]) for identifier in own), (first, heading, reason)))
     # Stable on the reversed list: of two advisories of one pass the later record goes first.
-    return [row[1:] for row in sorted(reversed(rows), key=lambda row: -row[0])]
+    return [row for _, row in sorted(reversed(rows), key=lambda row: -row[0])]
 
 
-def _render_summary(rows: Sequence[tuple[str, str, str]], panel_url: str, language: str) -> tuple[str, str]:
-    """(title, body) of the summary: one line per advisory, how many are not listed, and where the panel is.
+def _render_summary(rows: Sequence[tuple[str, str, str]], language: str) -> tuple[str, str]:
+    """(title, body) of the summary, within the limits of a digest (``delivery``), which Discord shows whole.
 
-    It has the limits of a digest (``delivery``), which Discord shows whole. ``PushoverNotifier`` cuts earlier, so the
-    count is in the title too. The titles get shorter before a line is left out.
+    ``PushoverNotifier`` cuts earlier, so the count is in the title too.
     """
-    title = messages.level_title(
-        language, "warning", messages.text(language, f"summary.title.{messages.plural(len(rows))}", count=len(rows))
-    )
-    where = (
-        messages.text(language, "summary.open", link=f"<{panel_url}/inbox?state=panel>")
-        if panel_url
-        else messages.text(language, "summary.where")
-    )
-
-    def line(named: str, heading: str, reason: str, room: int) -> str:
-        # After an identifier the heading starts no line, and without one it could open a list of its own.
-        shown = _cap(_inline(heading) if named else inert(_md(heading)), room)
-        shown = shown or messages.text(language, "digest.untitled")
-        return "- " + " - ".join(part for part in (named, shown, reason) if part)
-
-    def build(lines: Sequence[str]) -> str:
+    title = messages.level_title(language, "warning", messages.text(language, "summary.title", count=len(rows)))
+    lines = []
+    for named, heading, reason in rows[: delivery.DIGEST_MAX_LINES]:
+        shown = _cap(_inline(heading), _SUMMARY_TITLE) or messages.text(language, "digest.untitled")
+        lines.append("- " + " - ".join(part for part in (named, shown, reason) if part))
+    while True:
         omitted = len(rows) - len(lines)
         tail = [messages.text(language, "digest.omitted", count=omitted)] if omitted else []
-        return "\n" + "\n".join(lines) + "\n\n" + _BREAK.join([*tail, where])
-
-    lines: list[str] = []
-    for room in _SUMMARY_ROOMS:
-        lines = [line(*row, room) for row in rows[: delivery.DIGEST_MAX_LINES]]
-        if len(title) + len(build(lines)) <= delivery.DIGEST_BODY_LIMIT:
-            break
-    while lines and len(title) + len(build(lines)) > delivery.DIGEST_BODY_LIMIT:
+        body = "\n" + "\n".join(lines) + "\n\n" + _BREAK.join([*tail, messages.text(language, "summary.where")])
+        if len(title) + len(body) <= delivery.DIGEST_BODY_LIMIT:
+            return title, body
         lines.pop()
-    return title, build(lines)
 
 
 # --------------------------------------------------------------------------

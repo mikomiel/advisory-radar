@@ -459,10 +459,6 @@ def _run_pass(
         state.setdefault("panel_since", now)  # For the dashboard's upgrade notice.
     else:
         state.pop("panel_since", None)
-    if cfg.warnings == "daily":
-        core.start_summary(state, now, cfg.warnings_at)
-    else:
-        state.pop("daily_summary", None)
     core._prune(state, now)
     if not dry_run:
         # After ownership was settled above, which reads the snapshots it is about to move.
@@ -932,14 +928,14 @@ def _run_pass(
         core.queue_summary(
             state,
             kev,
-            kev_known,
             now,
             at=cfg.warnings_at,
             thresholds=cfg.thresholds,
             source_thresholds=cfg.source_thresholds,
-            panel_url=cfg.panel_url,
             **language_kwargs,
         )
+    else:
+        state.pop("daily_summary", None)
 
     # Also a gap that an earlier pass found: the source is broken until it ends, even when this pass did not read it.
     gap = any(source.id in window_gaps for source in sources)

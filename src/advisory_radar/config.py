@@ -240,19 +240,6 @@ THRESHOLD_KEYS = ("critical_cvss", "critical_epss", "suppress_below_cvss")
 LEVEL_RULES = ("takeover", "cvss")
 #: What happens to an advisory judged a warning (``warnings``), the default first.
 WARNINGS = ("panel", "immediately", "daily")
-#: An address that ``panel_url`` may hold: no userinfo, query or fragment, and no character of markup.
-_PANEL_URL = re.compile(r"https?://[^\s<>\"'`\\|()@?#]+", re.ASCII)
-
-
-def _is_panel_url(value: object) -> bool:
-    if not isinstance(value, str) or len(value) > 200 or not _PANEL_URL.fullmatch(value) or not value.isprintable():
-        return False
-    try:
-        parts = urllib.parse.urlsplit(value)
-        _ = parts.port
-    except ValueError:
-        return False
-    return bool(parts.hostname) and value.isascii()
 
 
 @dataclass(frozen=True)
@@ -411,8 +398,6 @@ class Config:
     warnings: str = WARNINGS[0]
     #: When ``daily`` builds its summary, in minutes since local midnight.
     warnings_at: int = 8 * 60
-    #: The address of this web UI for the link in the summary; empty is no link. Never fetched.
-    panel_url: str = ""
     #: Whether the advisories a pass delivers to one routing group travel as one digest message. Off by
     #: default, so an installation that never enables it sends exactly the messages it sent before.
     digest: bool = False
@@ -506,7 +491,6 @@ _TOP_KEYS = {
     "include_login_required",
     "warnings",
     "warnings_at",
-    "panel_url",
     "digest",
     "quiet_hours",
     "language",
@@ -822,7 +806,7 @@ def load_document(path: Path, *, settings: dict | None = None) -> dict:
 
 
 def _merge_settings(document: dict, settings: dict) -> None:
-    """Overlay the fourteen writable keys onto the raw YAML document, in place."""
+    """Overlay the thirteen writable keys onto the raw YAML document, in place."""
     from .settings import validate_settings  # lazy: settings.py imports ConfigError from this module
 
     validate_settings(settings)
@@ -871,7 +855,7 @@ def _merge_settings(document: dict, settings: dict) -> None:
         document["poll_interval"] = settings["poll_interval"]
     if "hidden_source_hosts" in settings:
         document["hidden_source_hosts"] = settings["hidden_source_hosts"]
-    for key in ("level_rule", "include_login_required", "warnings", "warnings_at"):
+    for key in ("level_rule", "include_login_required", "warnings"):
         if key in settings:
             document[key] = settings[key]
     if "digest" in settings:
@@ -1255,12 +1239,6 @@ def config_from_document(
         warnings_at = parse_quiet_hours(f"{raw_time}-{raw_time}").start
     except (TypeError, ValueError) as exc:
         raise ConfigError('warnings_at must look like "08:00": a 24-hour HH:MM time in quotes') from exc
-    panel_url = "" if document.get("panel_url") is None else document["panel_url"]
-    _require(
-        panel_url == "" or _is_panel_url(panel_url),
-        "panel_url must be an http or https address of at most 200 characters, without a user name, a query or a "
-        "fragment",
-    )
     thresholds = _thresholds(
         document.get("thresholds"), base=Thresholds(level_rule=level_rule, include_login_required=include_login)
     )
@@ -1393,7 +1371,6 @@ def config_from_document(
         source_thresholds=source_thresholds,
         warnings=warnings,
         warnings_at=warnings_at,
-        panel_url=panel_url.rstrip("/"),
         digest=digest,
         quiet_hours=quiet_hours,
         language=language,

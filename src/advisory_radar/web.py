@@ -3478,8 +3478,6 @@ def create_app(
         left_by_budget = _budget_deferred(last)
         when = _when(last.get("at"))
         completed = _when(last.get("finished_at"))
-        # A summary names no identifier, so no inbox row and no tile above counts it.
-        summaries = [sum(entry.get("kind") == "summary" for entry in entries) for entries in (pending, parked)]
         successful = next(
             (run for run in reversed(runs) if isinstance(run, dict) and _number(run.get("code"), -1) == 0),
             None,
@@ -3538,17 +3536,6 @@ def create_app(
                     (
                         "Queued advisories",
                         f"{pending_count} <a class='small' href='/inbox?state=pending'>open the queue</a>",
-                    ),
-                    *(
-                        [
-                            (
-                                "Daily summaries",
-                                f"{summaries[0]} queued · {summaries[1]} parked "
-                                "<a class='small' href='/parked'>open the parked queue</a>",
-                            )
-                        ]
-                        if any(summaries)
-                        else []
                     ),
                     (
                         # Not "the oldest message": one entry with no clock could be older than every dated one.
@@ -5298,12 +5285,6 @@ def create_app(
                     overlay[key] = value == "true"
                 else:
                     overlay[key] = value  # judged by the merged validator, as a YAML value is
-            if "warnings_at" in form:
-                at = first(form, "warnings_at").strip()
-                if at:
-                    overlay["warnings_at"] = at
-                else:
-                    overlay.pop("warnings_at", None)
             return commit_overlay(request, overlay)
 
     def refuse_sources(request: Request, form: dict[str, list[str]], message: str):
@@ -6111,13 +6092,10 @@ def create_app(
                 for value, title, sentence in rows
             )
             if key == "warnings":
-                at = stored.get("warnings_at", "")
                 minutes = runtime.cfg.warnings_at
                 radios += (
-                    "<label>Time of the daily summary (local time)"
-                    f"<input type='time' name='warnings_at' value='{esc(at) if isinstance(at, str) else ''}'></label>"
-                    f"<p class='muted small'>In force: {minutes // 60:02d}:{minutes % 60:02d}. "
-                    "An empty field uses the YAML value.</p>"
+                    "<p class='muted small'>The time of the daily summary is "
+                    f"{minutes // 60:02d}:{minutes % 60:02d} local time (<code>warnings_at</code> in config.yml).</p>"
                 )
             return (
                 f"<fieldset><legend>{esc(legend)}</legend>"
@@ -7228,7 +7206,10 @@ def create_app(
             measurable = bool(escalated) or cvss is not None
             kept = panel and level == "warning" and not escalation and measurable
             fate = "recorded in the panel and no message is sent" if kept else "sent as a warning"
-            if kept and cfg.warnings == "daily":
+            # As ``core.queue_summary`` judges it: an unread catalogue alone does not list a CVE.
+            listed = kept and cfg.warnings == "daily"
+            listed = listed and core.level_of(facts, False, True, thresholds=thresholds)[0] != "suppressed"
+            if listed:
                 fate = "recorded in the panel and listed in the next daily summary"
             decisions = {
                 "kev": "the CVE is in the CISA KEV catalog: exploitation observed in the wild.",
@@ -7325,7 +7306,11 @@ def create_app(
                 )
             elif level == "suppressed" or kept:
                 # Nothing is sent, so naming a route would describe a message that never exists.
-                destination = "<p class='muted'>No message is sent, so nothing is routed.</p>"
+                destination = (
+                    "<p class='muted'>No message of its own is sent. The summary is routed by its tag alone.</p>"
+                    if listed
+                    else "<p class='muted'>No message is sent, so nothing is routed.</p>"
+                )
             else:
 
                 def rules_matching(*keys: str) -> list[str]:
