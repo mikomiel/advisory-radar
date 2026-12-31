@@ -136,6 +136,19 @@ def test_login_and_dashboard(tmp_path):
     assert "Wrong token" in bad.text
 
 
+def test_the_dashboard_says_when_nvd_rejected_the_configured_key(tmp_path):
+    client, token, runtime = make_app_client(tmp_path)
+    signed_in(client, token)
+    state = json.loads(runtime.cfg.state_path.read_text())
+    state["nvd_key_rejected"] = True
+    save_state(runtime.cfg.state_path, state)
+    assert "NVD API key" not in client.get("/").text  # no key is configured any more
+    object.__setattr__(runtime.cfg, "nvd_api_key", "secret-key-value")
+    page = client.get("/").text
+    assert "NVD API key" in page and "rejected" in page
+    assert "secret-key-value" not in page
+
+
 def test_pages_render_timestamps_as_utc_dates(tmp_path):
     client, token = make_client(tmp_path)
     signed_in(client, token)

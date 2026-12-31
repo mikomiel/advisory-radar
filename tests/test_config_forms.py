@@ -11,15 +11,17 @@ import html
 import json
 import logging
 import re
+import time
 from pathlib import Path
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from advisory_radar import core, messages
+from advisory_radar import core, messages, web
 from advisory_radar.catalogue import NOTIFIER_SPECS, SOURCE_SPECS
 from advisory_radar.runtime import Runtime
+from advisory_radar.settings import save_settings
 from advisory_radar.state import state_lock
 from advisory_radar.web import create_app
 
@@ -165,8 +167,11 @@ NEW_FIELDS = {
     "discord_webhook": {"new:reference"},
     "webhook": {"new:reference", "new:secret"},
     "matrix_webhook": {"new:reference"},
+    "matrix": {"new:reference", "new:token", "new:room"},
     "ntfy": {"new:reference", "new:topic", "new:priority", "new:token", "new:username", "new:password"},
     "gotify": {"new:reference", "new:token", "new:priority"},
+    "pushover": {"new:reference", "new:key", "new:priority"},
+    "slack_webhook": {"new:reference"},
     "smtp": {
         "new:reference",
         "new:host",
@@ -251,8 +256,11 @@ ADD = {
     "discord_webhook": {"new:reference": "${NEW_URL}"},
     "webhook": {"new:reference": "${NEW_URL}", "new:secret": "${NEW_SECRET}"},
     "matrix_webhook": {"new:reference": "${NEW_URL}"},
+    "matrix": {"new:reference": "${NEW_URL}", "new:token": "${NEW_TOKEN}", "new:room": "!abc:example.org"},
     "ntfy": {"new:reference": "${NEW_URL}", "new:topic": "alerts", "new:priority": "4"},
     "gotify": {"new:reference": "${NEW_URL}", "new:token": "${NEW_TOKEN}", "new:priority": "6"},
+    "pushover": {"new:reference": "${NEW_TOKEN}", "new:key": "${NEW_KEY}", "new:priority": "-1"},
+    "slack_webhook": {"new:reference": "${NEW_URL}"},
     "smtp": {
         "new:reference": "${NEW_PASSWORD}",
         "new:host": "relay.example.net",
@@ -269,8 +277,11 @@ STORED = {
     "discord_webhook": {"url": "${NEW_URL}"},
     "webhook": {"url": "${NEW_URL}", "secret": "${NEW_SECRET}"},
     "matrix_webhook": {"url": "${NEW_URL}"},
+    "matrix": {"url": "${NEW_URL}", "token": "${NEW_TOKEN}", "room": "!abc:example.org"},
     "ntfy": {"url": "${NEW_URL}", "topic": "alerts", "priority": "4"},
     "gotify": {"url": "${NEW_URL}", "token": "${NEW_TOKEN}", "priority": "6"},
+    "pushover": {"token": "${NEW_TOKEN}", "key": "${NEW_KEY}", "priority": "-1"},
+    "slack_webhook": {"url": "${NEW_URL}"},
     "smtp": {
         "password": "${NEW_PASSWORD}",
         "host": "relay.example.net",
@@ -308,6 +319,9 @@ def test_every_type_can_be_added_with_the_fields_its_form_shows(tmp_path, kind):
         ("ntfy", {"new:topic": "alerts"}, "ntfy needs url"),
         ("smtp", {"new:host": "relay.example.net"}, "smtp needs from, to"),
         ("discord_webhook", {}, "discord_webhook needs url"),
+        ("pushover", {"new:reference": "${NEW_TOKEN}"}, "pushover needs key"),
+        ("slack_webhook", {}, "slack_webhook needs url"),
+        ("matrix", {"new:reference": "${NEW_URL}", "new:token": "${NEW_TOKEN}"}, "matrix needs room"),
     ],
 )
 def test_a_missing_required_key_is_named_in_words_and_nothing_is_written(tmp_path, kind, given, message):
@@ -415,7 +429,7 @@ def test_confirming_sends_one_real_message_through_the_running_notifier_and_show
     assert [item["url"] for item in page.sent] == [ENV["OPS_HOOK"]]
     payload = json.loads(page.sent[0]["body"])
     assert payload["topic"] == "advisories" and payload["title"] == TEST_TITLE
-    assert TEST_BODY in payload["message"]
+    assert TEST_BODY.replace("**", "") in payload["message"]
     assert "200" in response.text and "Accepted" in response.text
     assert "OPS-HOOK-VALUE" not in response.text, "the expanded destination is never shown"
 
@@ -530,7 +544,8 @@ def test_env_enabled_forms(tmp_path, e, v, on):
 @pytest.mark.parametrize("kind", NOTIFIER_SPECS)
 def test_a_notifier_that_runs_as_saved_is_not_marked_and_is_bound_whatever_its_type(tmp_path, kind):
     example = NOTIFIER_SPECS[kind].example
-    env = {name: "dummy-value" for name in re.findall(r"\$\{([A-Z_][A-Z0-9_]*)\}", yaml.safe_dump(example))}
+    names = re.findall(r"\$\{([A-Z_][A-Z0-9_]*)\}", yaml.safe_dump(example))
+    env = {name: "https://dummy.example.net/value" for name in names}
     page = Page(tmp_path, body=yaml.safe_dump({"sources": [], "notifiers": [example]}), extra_env=env)
     assert "not live yet" not in notifier_rows(page.get().text)[example["id"]]
     # Asked and never confirmed: an smtp notifier does not go through the recording transport.
@@ -888,6 +903,27 @@ def test_a_failed_probe_of_an_unsaved_source_gives_the_form_back_to_be_corrected
     assert "id='new-source'" in response.text and "id='settings'" in response.text, "the whole page, form open"
     assert [typed(response.text, name) for name in ("new:id", "new:url")] == ["vendor", FEED]
     assert not page.overlay_file.exists(), "a probe stores nothing"
+
+
+def test_a_kev_source_is_probed_without_a_url(tmp_path):
+    row = {
+        "cveID": "CVE-2099-1001",
+        "dateAdded": time.strftime("%Y-%m-%d", time.gmtime(NOW - 86400)),
+        "vendorProject": "Acme",
+        "product": "Widget",
+        "vulnerabilityName": "Acme Widget Injection Vulnerability",
+    }
+    body = json.dumps({"vulnerabilities": [row]}).encode()
+    page = Page(tmp_path, body=SOURCE_BODY, http=lambda method, url, headers, payload: (200, {}, body))
+    new = {"new:type": "kev", "new:id": "cisa"}
+    off = page.post("/config/sources/probe", **new)
+    assert "off: the watchlist has no products" in off.text and "id='new-source'" in off.text
+    product = {"id": "widget", "aliases": ["Widget"], "domains": []}
+    scope = {"schema": "security-watchlist.v1", "debian_source_packages": ["*"], "excluded_products": []}
+    (tmp_path / "watchlist.json").write_text(json.dumps({**scope, "products": [product]}))
+    answered = page.post("/config/sources/probe", **new)
+    assert "Answered with 1 entry." in answered.text and "Acme Widget Injection" in answered.text
+    assert not (tmp_path / "kev.json").exists(), "a probe stores nothing"
 
 
 def test_a_probe_that_cannot_start_for_a_missing_field_gives_the_form_back_too(tmp_path):
@@ -1393,3 +1429,258 @@ def test_url_secret_names_fails_closed_for_authority_delimiters_in_defaults(url,
     from advisory_radar.config import _url_secret_names
 
     assert _url_secret_names(url) == expected
+
+
+def test_a_room_alias_is_refused_with_the_reason_and_nothing_is_written(tmp_path):
+    page = Page(tmp_path, body=EMPTY)
+    given = {"new:reference": "${NEW_URL}", "new:token": "${NEW_TOKEN}", "new:room": "#ops:example.org"}
+    response = page.post("/config/notifiers", **{"new:id": "n", "new:type": "matrix", **given})
+    assert response.status_code == 400
+    assert "room is an alias" in response.text
+    assert not page.overlay_file.exists()
+
+
+# --- the ntfy credential check judges the entry the loader sees (#285) ---------------------------------
+
+NTFY = "sources: []\nnotifiers:\n  - id: ops\n    type: ntfy\n    url: ${OPS_HOOK}\n    topic: advisories\n"
+
+
+@pytest.mark.parametrize(
+    ("yaml_keys", "fields"),
+    [
+        ("    token: ${NEW_TOKEN}\n", {}),
+        ("    token: literal-token\n", {}),
+        ("    username: radar\n    password: ${NEW_PASSWORD}\n", {"field:ops:username": "radar"}),
+        ("    username: radar\n    password: literal-password\n", {"field:ops:username": "radar"}),
+        ("    username: radar\n    password: ${UNSET:-literal-password}\n", {"field:ops:username": "radar"}),
+    ],
+)
+def test_ntfy_row_saves_another_field_beside_yaml_owned_credentials(tmp_path, yaml_keys, fields):
+    page = Page(tmp_path, body=NTFY + yaml_keys + REFERENCES)
+    before = page.runtime.notifiers[0]._authorization
+    response = page.post("/config/notifiers", **{"enabled:ops": "1", "field:ops:topic": "alerts", **fields})
+    assert response.status_code == 303, response.text
+    assert page.runtime.notifiers[0].topic == "alerts"
+    assert page.runtime.notifiers[0]._authorization == before and before
+    assert "literal-" not in page.overlay_file.read_text()
+    assert "literal-" not in page.get().text
+
+
+def test_ntfy_row_keeps_an_overlay_owned_reference(tmp_path):
+    page = Page(tmp_path, body=NTFY + REFERENCES)
+    entry = {"id": "ops", "type": "ntfy", "url": "${OPS_HOOK}", "topic": "a", "token": "${NEW_TOKEN}"}
+    save_settings(page.overlay_file, {"notifiers": [entry]}, now=NOW)
+    page.runtime.reload(blocking=True)
+    response = page.post("/config/notifiers", **{"enabled:ops": "1", "field:ops:topic": "alerts"})
+    assert response.status_code == 303, response.text
+    assert page.overlay()["notifiers"][0]["token"] == "${NEW_TOKEN}"
+
+
+def test_ntfy_row_beside_a_literal_yaml_token_refuses_a_username_as_the_loader_would(tmp_path):
+    page = Page(tmp_path, body=NTFY + "    token: literal-token\n" + REFERENCES)
+    fields = {"enabled:ops": "1", "field:ops:topic": "alerts", "field:ops:username": "radar"}
+    response = page.post("/config/notifiers", **fields)
+    assert response.status_code == 400
+    assert "ops (ntfy): configure either token or username/password, not both." in response.text
+    assert "literal-token" not in response.text and not page.overlay_file.exists()
+
+
+def test_an_untouched_disabled_ntfy_row_does_not_block_the_form(tmp_path):
+    body = NTFY + "    enabled: false\n    username: radar\n" + REFERENCES
+    page = Page(tmp_path, body=body)
+    response = page.post("/config/notifiers", **{"field:ops:topic": "alerts", "field:ops:username": "radar"})
+    assert response.status_code == 303, response.text
+
+
+# --- the routes form never saves its redacted display text (#285) ---------------------------------------
+
+
+def _routed(key: str, value: str) -> str:
+    return CONFIG + f"routes:\n  - match: {{{key}: {value}}}\n    notifiers: [ops]\n"
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "secret"),
+    [
+        ("source", "HOOK-KEY-VALUE", "HOOK-KEY-VALUE"),
+        ("product", "x-HOOK-KEY-VALUE", "HOOK-KEY-VALUE"),
+        ("ids", "HOOK-KEY-VALUE*", "HOOK-KEY-VALUE"),
+        ("min_cvss", 7.125, "7.125"),
+        ("epss_gte", 0.4375, "0.4375"),
+    ],
+)
+@pytest.mark.parametrize("saved", [True, False], ids=["saved in the settings file", "written in the YAML"])
+def test_a_redacted_route_field_keeps_a_saved_value_and_copies_none_from_the_yaml(tmp_path, key, value, secret, saved):
+    page = Page(tmp_path, body=CONFIG if saved else _routed(key, value), extra_env={"HOOK_KEY": secret})
+    if saved:
+        save_settings(
+            page.overlay_file, {"routes": [{"match": {key: value}, "notifiers": ["ops"]}], "default": []}, now=NOW
+        )
+        page.runtime.reload(blocking=True)
+    before = page.runtime.cfg.routes
+    text = page.get().text
+    assert secret not in text
+    shown = html.unescape(re.search(rf"name='route:1:{key}'[^>]*? value='([^']*)'", text).group(1))
+    assert "[redacted]" in shown
+    response = page.post("/config/routes", **{f"route:1:{key}": shown, "route:1:notifiers": "ops"})
+    assert page.runtime.cfg.routes == before
+    assert secret not in response.text + page.get().text
+    if saved:
+        assert response.status_code == 303, response.text
+        assert "[redacted]" not in page.overlay_file.read_text()
+    else:
+        assert response.status_code == 400
+        assert f"routes[1]: match.{key} holds a configured secret" in response.text
+        assert not page.overlay_file.exists()
+
+
+@pytest.mark.parametrize(("row", "typed"), [(1, "[redacted]-edited"), (2, "[redacted]")])
+def test_display_text_that_matches_no_stored_route_value_is_refused(tmp_path, row, typed):
+    page = Page(tmp_path, body=_routed("source", "HOOK-KEY-VALUE"))
+    response = page.post("/config/routes", **{f"route:{row}:source": typed, f"route:{row}:notifiers": "ops"})
+    assert response.status_code == 400
+    assert f"routes[{row}]: match.source holds a configured secret" in response.text
+    assert "HOOK-KEY-VALUE" not in response.text and not page.overlay_file.exists()
+
+
+@pytest.mark.parametrize(
+    ("key", "typed", "secret"),
+    [("source", "HOOK-KEY-VALUE", "HOOK-KEY-VALUE"), ("ids", "HOOK-KEY-VALUE*", "HOOK-KEY-VALUE")]
+    + [(key, "0.4375", "0.4375") for key in ("min_cvss", "epss_gte")],
+)
+@pytest.mark.parametrize("written", [True, False], ids=["the value of the YAML", "a new value"])
+def test_a_typed_secret_never_enters_the_settings_file(tmp_path, key, typed, secret, written):
+    page = Page(tmp_path, body=_routed(key, typed) if written else CONFIG, extra_env={"HOOK_KEY": secret})
+    response = page.post("/config/routes", **{f"route:1:{key}": typed, "route:1:notifiers": "ops"})
+    assert response.status_code == 400
+    assert f"routes[1]: match.{key} holds a configured secret" in response.text
+    assert secret not in response.text and not page.overlay_file.exists()
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["the YAML has it", "the settings file has it"])
+def test_a_rotated_secret_is_not_copied_out_of_the_yaml(tmp_path, saved):
+    hook = tmp_path / "hook-key"
+    hook.write_text("OLD-KEY-VALUE\n")
+    body = _routed("source", "OLD-KEY-VALUE").replace("${HOOK_KEY}", "${HOOK_KEY_FILE}")
+    page = Page(tmp_path, body=body, extra_env={"HOOK_KEY_FILE": str(hook)})
+    if saved:
+        routes = [{"match": {"source": "OLD-KEY-VALUE"}, "notifiers": ["ops"]}]
+        save_settings(page.overlay_file, {"routes": routes, "default": []}, now=NOW)
+        assert page.post("/reload").status_code == 303
+    form = page.state()
+    hook.write_text("NEW-KEY-VALUE\n")
+    assert page.post("/reload").status_code == 303
+    assert "OLD-KEY-VALUE" not in page.runtime.cfg.secret_values
+    fields = {"route:1:source": "OLD-KEY-VALUE", "route:1:notifiers": "ops"}
+    response = page.client.post("/config/routes", data={**form, **fields}, follow_redirects=False)
+    if saved:
+        assert response.status_code == 303, "the settings file already has it, and the row is untouched"
+    else:
+        assert response.status_code == 400
+        assert "routes[1]: match.source holds a configured secret" in response.text
+        assert "OLD-KEY-VALUE" not in response.text
+        assert not page.overlay_file.exists()
+
+
+def test_a_secret_file_replaced_after_the_last_reload_is_known_to_the_routes_form(tmp_path):
+    secret = tmp_path / "ops-url"
+    secret.write_text("https://ntfy.example.net/OLD-SECRET\n")
+    page = Page(tmp_path, body=CONFIG.replace("OPS_HOOK", "OPS_URL_FILE"), extra_env={"OPS_URL_FILE": str(secret)})
+    secret.write_text("https://ntfy.example.net/NEW-SECRET\n")
+    fields = {"route:1:source": "https://ntfy.example.net/NEW-SECRET", "route:1:notifiers": "ops"}
+    response = page.post("/config/routes", **fields)
+    assert "routes[1]: match.source holds a configured secret" in response.text
+    assert "NEW-SECRET" not in response.text and not page.overlay_file.exists()
+
+
+def test_a_long_route_value_without_a_secret_is_saved(tmp_path):
+    page = Page(tmp_path)
+    pattern = "CVE-2099-" + "1" * 5000
+    response = page.post("/config/routes", **{"route:1:ids": pattern, "route:1:notifiers": "ops"})
+    assert response.status_code == 303
+    assert page.overlay()["routes"][0]["match"]["ids"] == pattern
+
+
+def test_a_process_secret_typed_into_a_route_is_not_shown_again(tmp_path):
+    page = Page(tmp_path)
+    response = page.post("/config/routes", **{"route:1:source": TOKEN, "route:1:notifiers": "ops"})
+    assert response.status_code == 400
+    assert "routes[1]: match.source holds a configured secret" in response.text
+    assert TOKEN not in response.text and not page.overlay_file.exists()
+
+
+def test_a_refused_routes_form_keeps_each_row_beside_its_stored_rule(tmp_path):
+    page = Page(tmp_path)
+    stored = [("HOOK-KEY-VALUE", "ops"), ("SMTP-PASSWORD-VALUE", "mail")]
+    routes = [{"match": {"source": source}, "notifiers": [notifier]} for source, notifier in stored]
+    save_settings(page.overlay_file, {"routes": routes, "default": []}, now=NOW)
+    page.runtime.reload(blocking=True)
+    typed = {"route:2:source": "[redacted]", "route:2:min_cvss": "abc", "route:2:notifiers": "mail"}
+    refused = page.post("/config/routes", **typed)  # row 1 is cleared
+    assert refused.status_code == 400
+    sources = re.findall(r"name='route:(\d+):source'[^>]*? value='([^']+)'", refused.text)
+    assert sources == [("2", "[redacted]")]
+    response = page.post("/config/routes", **{**typed, "route:2:min_cvss": "9"})
+    assert response.status_code == 303, response.text
+    rule = {"match": {"source": "SMTP-PASSWORD-VALUE", "min_cvss": 9.0}, "notifiers": ["mail"]}
+    assert page.overlay()["routes"] == [rule]
+
+
+def test_a_redacted_route_field_can_be_replaced(tmp_path):
+    page = Page(tmp_path, body=_routed("source", "HOOK-KEY-VALUE"))
+    response = page.post("/config/routes", **{"route:1:source": "nodejs", "route:1:notifiers": "ops"})
+    assert response.status_code == 303, response.text
+    assert page.overlay()["routes"][0]["match"] == {"source": "nodejs"}
+
+
+# --- a refused form and another process that saves before the refusal is drawn ----------------------------
+
+
+@pytest.mark.parametrize("other_settings", [{"digest": True}, {}], ids=["other settings", "only the revision moved"])
+@pytest.mark.parametrize(
+    ("action", "fields", "reason"),
+    [
+        pytest.param(
+            "/config/routes",
+            {"route:1:source": "[redacted]", "route:1:notifiers": "ops"},
+            "holds a configured secret",
+            id="routes: display text",
+        ),
+        pytest.param(
+            "/config/routes",
+            {"route:1:min_cvss": "abc", "route:1:notifiers": "ops"},
+            "must be a number",
+            id="routes: the validator",
+        ),
+        pytest.param("/config/notifiers", {"new:id": "n", "new:type": "ntfy"}, "ntfy needs", id="notifiers"),
+        pytest.param("/config/sources", {"new:type": "webhook", "new:interval": "30m"}, "needs an id", id="sources"),
+    ],
+)
+def test_a_refused_draft_never_gets_the_form_state_of_another_writers_save(
+    tmp_path, monkeypatch, action, fields, reason, other_settings
+):
+    page = Page(tmp_path, body=ONE)
+    form = {**page.state(), **fields}
+    plain = page.client.post(action, data=form, follow_redirects=False)
+    assert plain.status_code == 400 and reason in plain.text, "with no other writer the draft comes back"
+    given_back = submitted(plain.text, action)
+    assert {name: given_back[name] for name in ("fingerprint", "revision")} == {
+        name: form[name] for name in ("fingerprint", "revision")
+    }
+
+    read, saves = web.load_settings_document, []
+
+    def read_then_other_process_saves(path):
+        """The handler's own read, after which another instance on the same volume saves once."""
+        document = read(path)
+        if not saves:
+            saves.append(save_settings(path, other_settings, now=NOW))
+        return document
+
+    monkeypatch.setattr(web, "load_settings_document", read_then_other_process_saves)
+    refused = page.client.post(action, data=form, follow_redirects=False)
+
+    assert saves, "the other writer has to land between the read and the refusal"
+    assert refused.status_code == 409 and "changed since this page was loaded" in refused.text
+    assert "name='fingerprint'" not in refused.text and "name='revision'" not in refused.text
+    assert page.overlay() == other_settings

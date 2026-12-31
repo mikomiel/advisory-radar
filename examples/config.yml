@@ -56,6 +56,10 @@ sources:
     # thresholds:
     #   critical_cvss: 7.0
     # interval: 1h            # optional: this source's own poll pace (default: poll_interval)
+  # CVEs that enter the CISA KEV catalogue and name a product on your watchlist. Off, and shown as off on
+  # /sources, until the watchlist has products (docs/sources.md#cisa-kev-catalogue).
+  - id: cisa-kev
+    type: kev
   # - id: freshrss
   #   type: freshrss
   #   url: https://freshrss.example.com
@@ -116,6 +120,11 @@ notifiers:
   # - id: matrix
   #   type: matrix_webhook
   #   url: ${MATRIX_HOOKSHOT_WEBHOOK}
+  # - id: matrix-room
+  #   type: matrix          # client-server API, unencrypted rooms only
+  #   url: https://matrix.example.com
+  #   token: ${MATRIX_ACCESS_TOKEN}
+  #   room: "!abc:example.org"   # the room id, quoted; not a #alias
   # - id: ntfy
   #   type: ntfy
   #   url: https://ntfy.example.com
@@ -124,6 +133,14 @@ notifiers:
   #   # token: ${NTFY_TOKEN}
   #   # username: radar
   #   # password: ${NTFY_PASSWORD}
+  # - id: pushover
+  #   type: pushover
+  #   token: ${PUSHOVER_TOKEN}
+  #   key: ${PUSHOVER_USER_KEY}
+  #   priority: 0          # -2 to 1
+  # - id: slack
+  #   type: slack_webhook
+  #   url: ${SLACK_WEBHOOK_URL}
   # - id: mail
   #   type: smtp
   #   host: smtp.example.com

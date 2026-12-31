@@ -167,6 +167,7 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one():
             "carry_unchanged_diff": False,
             "require_reviewed_head": True,
             "allow_clean_refresh": True,
+            "human_approval_below": "write",
         },
         "paths": {
             "ordinary": [
@@ -177,6 +178,9 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one():
                 "docs/*.md",
                 "docs/screenshots/*.png",
                 "examples/config.yml",
+                "examples/*/README.md",
+                "examples/*/config.yml",
+                "examples/*/watchlist.json",
                 "src/advisory_radar/*.py",
                 "src/advisory_radar/*.json",
                 "src/advisory_radar/csaf_schema/*.json",
@@ -210,12 +214,50 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one():
                 "tests/test_source_admin.py",
                 "tests/test_source_caching.py",
                 "tests/test_thresholds.py",
+                "tests/test_ui.py",
+                "tests/test_updates.py",
                 "tests/test_versions.py",
                 "tests/test_watchlist.py",
                 "tests/test_watchlist_admin.py",
                 "tests/test_web.py",
                 "tests/test_window_problems.py",
+                "tests/features/test_*.py",
             ],
             "dependency_update_exemption": False,
         },
     }
+
+
+@pytest.mark.parametrize(
+    ("path", "ordinary"),
+    [
+        ("tests/features/test_new.py", True),
+        ("tests/test_core.py", True),
+        ("examples/devops-stack/watchlist.json", True),
+        ("tests/features/conftest.py", False),
+        ("tests/features/deeper/test_new.py", False),
+        ("tests/conftest.py", False),
+        ("tests/test_new.py", False),
+        ("tests/test_ci_hardening.py", False),
+        ("tests/test_ci_secret_scan.py", False),
+        ("tests/test_container_files.py", False),
+        ("tests/test_e2e_workflow.py", False),
+        ("tests/test_estate_guard.py", False),
+        ("tests/test_merge_guard_workflows.py", False),
+        ("tests/test_regressions.py", False),
+        ("tests/test_storage.py", False),
+        ("tests/test_workflow_pins.py", False),
+        ("examples/devops-stack/docker-compose.yml", False),
+        ("scripts/check_no_estate_identifiers.py", False),
+        (".github/workflows/ci.yml", False),
+        (".github/merge-guard.toml", False),
+        ("Dockerfile", False),
+        ("pyproject.toml", False),
+    ],
+)
+def test_only_product_paths_merge_without_a_person(path, ordinary):
+    """`*` stands for a part of one path segment, as in merge-guard."""
+    patterns = tomllib.loads((GITHUB / "merge-guard.toml").read_text())["paths"]["ordinary"]
+    assert not any("**" in pattern for pattern in patterns)
+    matches = [re.fullmatch(re.escape(pattern).replace(r"\*", "[^/]*"), path) for pattern in patterns]
+    assert any(matches) is ordinary

@@ -464,6 +464,8 @@ _NOTIFIER_KEYS = {
     "username",
     "use_tls",
     "implicit_tls",
+    # matrix
+    "room",
 }
 _TOP_KEYS = {
     "sources",
@@ -874,11 +876,11 @@ def _merge_settings(document: dict, settings: dict) -> None:
 
 
 #: Per notifier type, the keys that say where a credential is sent when the overlay may write them as plain
-#: text. Every other type sends its credential to a ``url`` that is itself a reference-only key
-#: (``NOTIFIER_SECRET_KEYS``), which the ``overlay_references`` allowlist already governs; only SMTP names its
-#: server in ``host``/``port`` and its TLS mode in ``use_tls``/``implicit_tls``, none of them a reference.
-#: ``tests/test_settings_overlay.py`` pins this table against every notifier builder, so a new type has to be
-#: classified here before it can ship.
+#: text. ``pushover`` has a fixed endpoint. Every other type sends its credential to a ``url`` that is itself a
+#: reference-only key (``NOTIFIER_SECRET_KEYS``), which the ``overlay_references`` allowlist already governs;
+#: only SMTP names its server in ``host``/``port`` and its TLS mode in ``use_tls``/``implicit_tls``, none of
+#: them a reference. ``tests/test_settings_overlay.py`` pins this table against every notifier builder, so a
+#: new type has to be classified here before it can ship.
 CREDENTIAL_DESTINATION_KEYS = {"smtp": ("host", "port", "use_tls", "implicit_tls")}
 _NOTIFIER_OWNED_CREDENTIALS = ("headers", *(key for key in NOTIFIER_SECRET_KEYS if key != "url"))
 
