@@ -18,6 +18,9 @@ request that named it together with the rest of its batch. It spent the time the
 its own a persistently slow CVE, or batch, would be first in every pass and the rest would never start. It is stored
 as ``deferred``, because no provider failed: it is asked again next pass, behind the CVEs that waited.
 
+No score. ``unscored`` lists the new CVEs that were measured and have no score yet: they are asked again ahead of their
+daily clock, after the classification, with at most ``NVD_PER_PASS`` of the requests the pass has left.
+
 Window. A watch entry is kept for ``core.REEVAL_WINDOW``, and up to ``EXTENDED_WINDOW`` while its enrichment is
 outstanding, so a CVE the passes could not measure in time is not dropped unmeasured. The counts and the oldest wait
 (``coverage``) are what the dashboard and the metrics show.
@@ -25,7 +28,7 @@ outstanding, so a CVE the passes could not measure in time is not dropped unmeas
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
 
 _DAY = 86400
@@ -42,6 +45,11 @@ PER_PASS = 10
 NVD_PER_PASS = 5
 #: A failed lookup waits this long, as a failed daily re-score does, instead of being asked again every pass.
 RETRY_AFTER = _DAY
+#: A watched CVE without a score is measured again this often, for this long after its message: a provider often
+#: publishes the score a few days after the advisory. Later, or once it has a score, it has the daily clock
+#: (``core.REEVAL_INTERVAL``).
+UNSCORED_INTERVAL = 2 * 3600
+UNSCORED_WINDOW = 3 * _DAY
 
 KEV_ONLY, DEFERRED, FAILED, MEASURED = "kev_only", "deferred", "failed", "measured"
 STATES = (MEASURED, KEV_ONLY, DEFERRED, FAILED)
@@ -165,6 +173,27 @@ def select(state: Mapping, now: int, limit: int = PER_PASS) -> list[str]:
                 if not queues[name]:
                     del queues[name]
     return picks
+
+
+def unscored(state: Mapping, now: int, limit: int, skip: Container[str] = ()) -> list[str]:
+    """The watched CVEs without a score to measure again ahead of their daily clock, the longest unasked first.
+
+    The last complete measurement (``state["cache"]``) says whether there is a score, or else the score the message was
+    sent with; a failed lookup is no score. A CVE that its daily clock already makes due is not listed here, and a
+    capped one belongs to ``select``. ``skip`` names the CVEs the caller leaves to the daily clock.
+    """
+    watch, cache = state["watch"], state["cache"]
+    waiting = [
+        cve
+        for cve, entry in watch.items()
+        if not entry.get("kev_only")
+        and cve not in skip
+        and UNSCORED_INTERVAL <= now - entry["last_eval"] < _DAY
+        and now - entry["since"] < UNSCORED_WINDOW
+        # An entry without the key was written before scores were recorded: its score counts as known.
+        and (cache.get(cve) or entry).get("cvss", 0) is None
+    ]
+    return sorted(waiting, key=lambda cve: (watch[cve]["last_eval"], cve))[: max(limit, 0)]
 
 
 def served(state: dict, picks: Sequence[str], outcomes: Mapping[str, str]) -> None:
