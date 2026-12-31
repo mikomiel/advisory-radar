@@ -334,13 +334,23 @@ Podman creates it.
 ### Stored notifier secrets
 
 The program can keep a notifier's credentials itself, in `secrets.json` beside `settings.json`
-(`/data/secrets.json` in the container). **This release has no form that writes the file.** The
-`/config` form that asks for a credential comes in the next change; until then only the program's own
-save function writes it. Do not edit the file by hand: a file that does not have exactly the shape the
-program writes counts as damaged, and every value in it as missing.
-The program never replaces such a file. A save that enters a credential is refused until you move the file
-away. After that, enter the credentials of every channel again. `watchlist:` and `state_path:` may not name
-this file.
+(`/data/secrets.json` in the container). You type them on `/config`, for a notifier added there: see
+[Stored notifier secrets](configuration.md#stored-notifier-secrets). Do not edit the file by hand: a file
+that does not have exactly the shape the program writes counts as damaged, and every value in it as missing.
+`/config` says so. The program never replaces such a file. A save that enters a credential is refused until
+you move the file away. After that, enter the credentials of every channel again. `watchlist:` and
+`state_path:` may not name this file.
+
+- **HTTPS or localhost only.** A credential can be typed when the browser's connection does not send it in
+  clear text. One of these has to be true:
+  - The request arrived over HTTPS. Behind a proxy that is `X-Forwarded-Proto: https` from an address in
+    `ADVISORY_RADAR_FORWARDED_ALLOW_IPS`; the header from any other peer is ignored.
+  - `ADVISORY_RADAR_PUBLIC_HTTPS=1` is set and `ADVISORY_RADAR_INSECURE_COOKIES` is not. Your browser then
+    returns the session cookie over HTTPS only.
+  - The page was opened as `localhost`, `127.0.0.1` or `[::1]`, on the host or through an SSH tunnel, and no
+    proxy header is present. A plain-HTTP proxy that adds none of `X-Forwarded-*`, `X-Real-IP`, `Forwarded` and
+    `Via` and sends a loopback `Host` cannot be told apart from that. nginx with only `proxy_pass http://127.0.0.1:8080`
+    is such a proxy, so do not put one in front of the UI without HTTPS.
 
 - **Rights.** The file is created and replaced with mode `0600`, owned by the user the service runs
   as. Another account on the host cannot read it; root, that user and anything running as either can.
@@ -533,10 +543,10 @@ container needs:
 | `ADVISORY_RADAR_AUTH_TOKEN_FILE` | Path of a file holding the login token (Docker/Podman secret). Set this or `ADVISORY_RADAR_AUTH_TOKEN`, never both: the process refuses to start. The file is read once at startup, so a rotated secret needs a restart |
 | `ADVISORY_RADAR_WEBHOOK_SECRET` | Bearer secret of the inbound `/webhooks/<id>` endpoint. Ingestion is off without it. Same 24-character minimum |
 | `ADVISORY_RADAR_WEBHOOK_SECRET_FILE` | Path of a file holding that secret. Same rules as `ADVISORY_RADAR_AUTH_TOKEN_FILE` |
-| `ADVISORY_RADAR_FORWARDED_ALLOW_IPS` | Comma-separated addresses or networks of the reverse proxy whose `X-Forwarded-For` is believed, for the login throttle. Default: loopback only. See below |
+| `ADVISORY_RADAR_FORWARDED_ALLOW_IPS` | Comma-separated addresses or networks of the reverse proxy whose `X-Forwarded-For` is believed, for the login throttle, and whose `X-Forwarded-Proto` is believed, for [typing a credential](#stored-notifier-secrets). Default: loopback only. See below |
 | `ADVISORY_RADAR_ROOT_PATH` | Optional URL subpath prefix (for example `/radar`) when served behind a prefix-stripping reverse proxy. Unset, empty, or `/` serves at root ([Serving under a URL subpath](#serving-under-a-url-subpath)) |
 | `ADVISORY_RADAR_CONFIG` | Config path (the image sets `/config/config.yml`) |
-| `ADVISORY_RADAR_PUBLIC_HTTPS` | `1` when TLS terminates in front of the container: sends HSTS. Off by default, because a wrong HSTS setting pins a browser to HTTPS |
+| `ADVISORY_RADAR_PUBLIC_HTTPS` | `1` when TLS terminates in front of the container: sends HSTS, and lets a [credential be typed](#stored-notifier-secrets). Off by default, because a wrong HSTS setting pins a browser to HTTPS |
 | `ADVISORY_RADAR_WEB_SECRETS` | `0` turns [stored notifier secrets](#stored-notifier-secrets) off. Unset or empty means on; a value that is not true or false stops startup |
 | `ADVISORY_RADAR_INSECURE_COOKIES` | `1` only for a plain-HTTP development instance: stops marking the session cookie `Secure` |
 | plus one per referenced secret | e.g. `DISCORD_WEBHOOK_URL`, `APPRISE_PASSWORD`, `FRESHRSS_TOKEN` |
@@ -875,7 +885,8 @@ replacing the newer document. A shared-volume multi-instance deployment is suppo
 that granularity — settings writes serialise, and each process applies a saved revision only
 when it reloads. Saving the notifier form strips non-reference `url`, `key`, `password`,
 `secret` and `token` values (literal YAML secrets stay in the YAML via `(id, type)`
-carry-over); typing a literal secret in the form is still refused. Pending and parked messages are not touched by a
+carry-over); a credential typed for a notifier added on the page goes to
+[`secrets.json`](#stored-notifier-secrets), and one typed for a YAML notifier is refused. Pending and parked messages are not touched by a
 reload. A reload re-reads the YAML and the overlay, so an edit to `config.yml` is picked
 up too; `web.host`, `web.port`, `state_path` and `storage` are refused rather than reported as
 applied, because they are bound when the process starts, and environment variables are

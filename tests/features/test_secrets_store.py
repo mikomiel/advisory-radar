@@ -189,6 +189,8 @@ def test_outer_whitespace_is_dropped_and_inner_spaces_stay():
         "https://127.0.0.1%2e/hook",
         "https://\u2460\u2461\u2466.0.0.1/hook",
         "https://hooks.example.com:abc/hook",
+        "https://user:placeholder@hooks.example.com/hook",
+        "https://hooks.example.com\\@other.example.com/hook",
         "https://hooks.example.com:99999/hook",
         "https://localhost/hook",
         "https://ntfy.localhost/hook",
@@ -764,7 +766,6 @@ def test_a_bad_field_is_refused_while_the_secret_is_missing(tmp_path):
     assert "switched off" in page.runtime.cfg.missing_secrets["phone"]
     before = page.overlay()
     fields = {"enabled:phone": "1", "field:phone:topic": "alerts"}
-    fields |= {"field:phone:url": MARKER, "field:phone:token": MARKER}
     assert page.post("/config/notifiers", **fields, **{"field:phone:priority": "high"}).status_code == 400
     assert page.overlay() == before
     assert page.post("/config/notifiers", **fields, **{"field:phone:priority": "4"}).status_code == 303
@@ -776,8 +777,7 @@ def test_a_stored_signing_secret_is_labelled_and_an_unchanged_save_keeps_it(tmp_
     save_settings(tmp_path / "settings.json", {"notifiers": [hook]}, now=NOW, secrets={"hook": values})
     page = Page(tmp_path, body=EMPTY_YAML)
     assert "secret=stored secret" in notifier_rows(page.get().text)["hook"]
-    fields = {"enabled:hook": "1", "field:hook:url": MARKER, "field:hook:secret": MARKER}
-    assert page.post("/config/notifiers", **fields).status_code == 303
+    assert page.post("/config/notifiers", **{"enabled:hook": "1"}).status_code == 303
     assert page.overlay()["notifiers"][0]["secret"] == MARKER and page.runtime.cfg.missing_secrets == {}
 
 
@@ -790,8 +790,10 @@ def test_an_unchanged_smtp_row_saved_from_the_page_keeps_its_secret(tmp_path):
     fields = {f"field:mail:{key}": str(smtp[key]) for key in ("host", "port", "use_tls", "username", "from", "to")}
     assert page.post("/config/notifiers", **{"enabled:mail": "1"}, **fields).status_code == 303
     assert page.runtime.cfg.missing_secrets == {}
-    assert page.post("/config/notifiers", **{"enabled:mail": "1"}, **{**fields, "field:mail:port": "465"})
-    assert "destination changed" in page.runtime.cfg.missing_secrets["mail"]
+    before = page.overlay_file.read_bytes()
+    refused = page.post("/config/notifiers", **{"enabled:mail": "1"}, **{**fields, "field:mail:port": "465"})
+    assert refused.status_code == 400 and "enter password again" in refused.text
+    assert page.overlay_file.read_bytes() == before and page.runtime.cfg.missing_secrets == {}
 
 
 def spellings(*values: str) -> set[str]:

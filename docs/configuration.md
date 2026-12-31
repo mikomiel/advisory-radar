@@ -625,7 +625,7 @@ process starts, and a change to one of them needs a restart.
 
 `settings.json` holds no secret. The overlay stores a notifier's `url`, `key`,
 `password`, `token` or signing `secret` only as a `${NAME}` or `${NAME_FILE}` reference or as
-the marker of a [stored secret](#stored-notifier-secrets),
+the marker of a [stored secret](#stored-notifier-secrets), whose value is in `secrets.json`. It
 refuses a literal value, and does not accept `headers` at all. Changing an environment
 variable still needs a restart, because the process reads the environment when it starts.
 
@@ -640,7 +640,7 @@ type added to the catalogue appears on the page without a separate edit.
 
 Choose a type (`/config?add_source=<type>#new-source` or `/config?add_notifier=<type>#new-notifier`)
 and the form that opens asks for that type's keys only. A required key is marked, a reference key
-takes `${NAME}` or `${NAME_FILE}`, and a key only the YAML can set, a `webhook` notifier's
+takes `${NAME}` or `${NAME_FILE}` (a notifier's also takes [the value itself](#stored-notifier-secrets)), and a key only the YAML can set, a `webhook` notifier's
 `headers`, is named as such. Every other key a configured entry carries stays as written when its
 row is saved.
 
@@ -649,8 +649,9 @@ typed, the reason, fresh form state and nothing written. So does a test of an un
 fails or cannot start, except that it gives back only the new-source block: the rows are drawn
 from what is saved, because the test was not about them and the page may be older than a save.
 Plain fields come back as typed. A credential field comes back only when it holds a whole
-`${NAME}` reference: a literal secret is refused and never shown again, and a reference is never
-replaced by the value it names. The Settings and Risk thresholds forms and the OPML
+`${NAME}` reference: a literal secret is never shown again, and a reference is never
+replaced by the value it names. Where a notifier's credential may be typed, its field always comes back
+empty and the page asks for the value again. The Settings and Risk thresholds forms and the OPML
 import are not catalogue-driven and still answer a refusal with a short page that keeps nothing of
 what was typed. A form that went stale is still refused with `409`, on the page it always had.
 
@@ -661,11 +662,23 @@ entry is not what is running, because it was edited or saved since the last relo
 
 ### Stored notifier secrets
 
-A credential of a notifier that only the overlay defines can be kept in `secrets.json` beside
-`settings.json` instead of in the environment. The form that asks for it comes in the next change: this
-release stores, checks and loads the values, and nothing on `/config` accepts one yet.
+A credential of a notifier that only the overlay defines, one added on `/config`, can be kept in
+`secrets.json` beside `settings.json` instead of in the environment. Type it in the credential field of the
+add form or of the notifier's row: a whole `${NAME}` or `${NAME_FILE}` is a reference as before, and anything
+else is stored as the credential itself. A notifier the YAML defines has no such field.
 [Deployment](deployment.md#stored-notifier-secrets) covers the file, its rights, backups, the switch
 `ADVISORY_RADAR_WEB_SECRETS` and what to do before a downgrade.
+
+- **Where it works.** The fields are there only when the browser's connection is HTTPS or goes to `localhost`
+  or a loopback address. Otherwise the page says why, and a posted value is refused.
+  [Deployment](deployment.md#stored-notifier-secrets) says how the program knows that behind a proxy.
+- **Write-only.** A field is always empty and says `stored on <date>` when a value exists. Leave it empty to
+  keep the value and type a new one to replace it. The box beside it removes the value. After any error type the
+  value again, because the page does not hold it.
+- **A new destination needs the credentials again.** When you change a key from the table below, enter every
+  stored credential of that notifier in the same save. Otherwise nothing is written.
+- **Removing a notifier.** The row of a notifier added here has **remove this notifier**, which also deletes its
+  stored values. While a routing rule or the default selection names it, the save is refused and says which.
 
 In `settings.json` the key holds the fixed marker `${ADVISORY_RADAR_STORED_SECRET}`. The marker is not a
 variable: it is never read from the environment and never listed under `overlay_references`. It is refused in
@@ -674,7 +687,10 @@ whose id the YAML defines. The value itself is used literally, so a `${NAME}` in
 
 A value has 8 to 4096 ASCII characters without control characters; an `ntfy` password may have others too. A
 stored `url` has to be `https` and may not name a private or local address, such as `.local`, `.internal` or
-`.home.arpa`. For a server on your own network keep `url: ${NAME}` and store its token.
+`.home.arpa`; the form also resolves its host and refuses a url whose host has no address at that moment.
+`allow_private_sources` is about sources and changes nothing
+here. A `url` that is a reference and an `smtp` `host` are not checked. For a server on your own network keep
+`url: ${NAME}` and store its token.
 A stored `smtp` password is used only with `use_tls` or `implicit_tls`.
 
 Every stored value belongs to the destination it was entered for:
@@ -689,7 +705,8 @@ Every stored value belongs to the destination it was entered for:
 | `pushover` | none, its server is fixed |
 
 So changing the overlay, in a browser session or in the file, cannot send a stored password to another
-server. Changing the destination back makes the value usable again. The keys are compared as they are
+server. The page refuses such a change; one made in the file makes the value count as missing, and changing the
+destination back makes it usable again. The keys are compared as they are
 written, so what a listed `${NAME}` in one of them holds stays the operator's decision. The table is about the
 credential, not about who reads the alerts: an ntfy `topic` or an smtp `to` can change, and the value is still
 used with the same server.
@@ -698,7 +715,8 @@ A value can be missing because it was never stored, its destination changed, `se
 switch is off. It is also missing when the save that entered it was interrupted, or when `settings.json` was
 restored from an older copy than `secrets.json`: enter the credential again then. The program still
 starts. The notifier makes no request, and its messages are treated like messages to a channel that is down:
-they are retried, then parked, and can be released once the secret is back. A second notifier on the same route still gets its own copy. `/config`, the dashboard and the log say
+they are retried, then parked, and can be released once the secret is back. A second notifier on the
+same route still gets its own copy. `/config`, the dashboard and the log say
 *secret missing* with the reason, a test message reports it, and `advisory-radar check` prints it and exits `1`.
 
 ### Which variables the overlay may reference

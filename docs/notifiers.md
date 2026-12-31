@@ -1,9 +1,9 @@
 # Notifiers
 Eleven notifier types are built in, and the table below is the whole catalogue: a **required** key has no
 default, an **optional** one may be left out. A **reference** key holds the name of an environment variable,
-written `${NAME}` or `${NAME_FILE}`, and never the secret itself: the settings page accepts nothing else for it,
-and it only names a variable the YAML lists under `overlay_references` (see `configuration.md`, "Which variables
-the overlay may reference"). A **YAML-only** key is one the settings page never writes, so it is set in the config
+written `${NAME}` or `${NAME_FILE}`. On the settings page it only names a variable the YAML lists under
+`overlay_references` (see `configuration.md`, "Which variables the overlay may reference"), and for a notifier
+added there it can hold the credential itself instead (see `configuration.md`, "Stored notifier secrets"). A **YAML-only** key is one the settings page never writes, so it is set in the config
 file; the page says so before anything is submitted. The same catalogue is on the `/config` page of the web UI.
 
 | Kind | Summary | Required keys | Optional keys | Reference keys | YAML-only keys |
@@ -34,18 +34,23 @@ The other channels get the Markdown.
 ## Adding a notifier from the web UI
 Open `/config#notifiers`. The table there lists every type with what it needs; **Add** opens a form for that
 type alone, with its required keys marked, one input for each reference key, and a note for each YAML-only key.
-A reference input takes `${NAME}` or `${NAME_FILE}`. A literal value is refused and is never shown again, so a
-failed save does not hand a secret back to the page: it keeps what you typed in the plain fields (topic, host,
-port and so on) and in a reference field only when that field holds a whole reference. The new notifier is
+A reference input takes `${NAME}` or `${NAME_FILE}`, or the credential itself when you opened the page over HTTPS
+or on localhost. A typed credential is never shown again, so a failed save keeps what you typed in the plain
+fields (topic, host, port and so on) and you type the credential again. Over plain HTTP the input takes a
+reference only and the page says why. The new notifier is
 stored in the settings overlay and is live after the reload that follows the save.
 
 A notifier whose credential the program stores itself (see `configuration.md`, "Stored notifier secrets") says
-`stored secret` in its row, and `secret missing` with the reason when the value cannot be used. This release has no
-input for such a value yet.
+`stored secret` in its row, and `secret missing` with the reason when the value cannot be used. `secrets.json` is
+not encrypted and backups of the data volume contain it; `${NAME_FILE}` is stronger.
 
-A row of a notifier that is already configured edits its enabled flag, its plain keys and, on a `webhook`, its
-signing `secret`. Its `url` and its other reference keys are set when the notifier is added: to point one
-somewhere else, add a new notifier and disable the old one, or edit the YAML. Saving keeps `headers` and YAML
+The row of a notifier added on the page edits its enabled flag, its plain keys and, where a credential may be
+typed, its credentials: an empty field keeps the value, and a box beside it removes it. A change of the server or
+of another part of the destination needs the stored credentials again in the same save. **Remove this notifier**
+deletes the entry and its stored credentials, unless a routing rule or the default selection names it.
+
+The row of a notifier the YAML defines edits its enabled flag, its plain keys and, on a `webhook`, its
+signing `secret` as a reference. To change its `url` or its other reference keys, edit the YAML. Saving keeps `headers` and YAML
 credentials (`url`, `key`, `password`, `token`, `secret`) in the YAML via `(id, type)` carry-over, stripping
 literal YAML secrets from `settings.json`.
 

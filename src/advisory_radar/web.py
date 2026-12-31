@@ -11,16 +11,19 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import heapq
 import hmac
 import html
+import ipaddress
 import json
 import logging
 import math
 import re
 import threading
 import time
+import traceback
 import urllib.parse
 import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -38,7 +41,18 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from itsdangerous import BadSignature, URLSafeSerializer
 
-from . import __version__, applicability, core, delivery, enrichment, feeds, inventory, pipeline, watchlist
+from . import (
+    __version__,
+    applicability,
+    core,
+    delivery,
+    enrichment,
+    feeds,
+    inventory,
+    pipeline,
+    secrets_store,
+    watchlist,
+)
 from .catalogue import NOTIFIER_SPECS, SOURCE_SPECS, NotifierSpec, SourceSpec
 from .config import (
     _ENV_RE,
@@ -1955,10 +1969,12 @@ def notifier_form_keys(spec: NotifierSpec) -> tuple[str, ...]:
     return tuple(key for key in (*spec.required, *spec.optional) if key not in skipped)
 
 
-#: The one credential-bearing key a configured notifier's row edits, as an environment reference: ``secret`` signs
-#: a generic webhook's requests, and a value that is not a whole ``${NAME}``/``${NAME_FILE}`` reference is refused
-#: when the overlay is saved. The merge carries ``headers`` and YAML-owned credential keys (``url``, ``secret``,
-#: ``password``, ``token``, ``key``) over by ``(id, type)``; the others remain add-only.
+#: The one credential-bearing key the row of a YAML-defined notifier edits, as an environment reference: ``secret``
+#: signs a generic webhook's requests, and a value that is not a whole ``${NAME}``/``${NAME_FILE}`` reference is
+#: refused when the overlay is saved. The merge carries ``headers`` and YAML-owned credential keys (``url``,
+#: ``secret``, ``password``, ``token``, ``key``) over by ``(id, type)``; the others remain add-only. The row of a
+#: notifier that only the overlay defines offers every credential key while a value may be typed
+#: (``typed_secret_refusal``).
 NOTIFIER_REFERENCE_KEYS = ("secret",)
 
 
@@ -1975,6 +1991,41 @@ def notifier_reference_field(spec: NotifierSpec, key: str) -> str:
     is named for the key it fills.
     """
     return "new:reference" if key == spec.secret_keys[0] else f"new:{key}"
+
+
+#: The stored value is bound to the id as written, and a reference in it could change which channel that is.
+COMPOSED_ID_REFUSAL = "an id that contains ${NAME} works with references only; use a plain id to type a credential."
+
+
+def _credential_field(name: str) -> bool:
+    """Whether a field of the notifier form is a credential position, in the "new" block or in a row."""
+    block, _, rest = name.partition(":")
+    if name == "new:reference":
+        return True
+    return block in ("new", "field") and rest.rsplit(":", 1)[-1] in NOTIFIER_SECRET_KEYS
+
+
+def _typed_credentials(form: Mapping[str, list[str]]) -> list[str]:
+    """Every credential value a notifier form carries that is not a whole reference, wherever it was posted.
+
+    For redaction, so nothing is judged here. A value too short to be stored is left out: it is refused before
+    anything reads it, and replacing every occurrence of one or two characters would make a message unreadable.
+    """
+    return [
+        value.strip()
+        for name, values in form.items()
+        if _credential_field(name)
+        for value in values
+        if len(value.strip()) >= secrets_store.MIN_VALUE_LENGTH and not is_reference(value.strip())
+    ]
+
+
+def _credential_input(name: str, label: str) -> str:
+    """The input for a credential that may be typed: masked, never filled by the browser or by this page."""
+    return (
+        f"<input type='password' name='{esc(name)}' value='' autocomplete='new-password' "
+        f"placeholder='value or ${{NAME}}' aria-label='{esc(label)}'>"
+    )
 
 
 def notifier_catalogue_table() -> str:
@@ -1994,18 +2045,25 @@ def notifier_catalogue_table() -> str:
     )
 
 
-def new_notifier_form(spec: NotifierSpec, draft: Mapping[str, str] | None = None) -> str:
+def new_notifier_form(spec: NotifierSpec, draft: Mapping[str, str] | None = None, *, typed: bool = False) -> str:
     """The inputs that add one notifier of one type: that type's keys only, each marked required or optional.
 
     The enclosing form carries the CSRF token and the stale-edit state. A reference input is posted as
     ``new:reference`` for the type's first credential, the name the handler has always read, and as ``new:<key>``
     for each further one. ``draft`` is what the person typed before a refusal; a reference input gets its value
-    back only when it is a whole reference, so a literal that was refused is never sent back to the page.
+    back only when it is a whole reference, so a literal that was refused is never sent back to the page. ``typed``
+    makes the credential inputs accept the value itself too; those are always drawn empty.
     """
     draft = draft or {}
 
     def field(key: str, name: str, *, reference: bool = False) -> str:
         marks = ["required" if key in spec.required else "optional"]
+        if reference and typed:
+            marks.append("credential or reference")
+            return (
+                f"<label>{esc(key)} <span class='muted small'>({esc(', '.join(marks))})</span>"
+                f"{_credential_input(name, f'{key} of the new notifier')}</label>"
+            )
         if reference:
             marks.append("environment reference")
         value = draft.get(name, "")
@@ -2035,12 +2093,16 @@ def new_notifier_form(spec: NotifierSpec, draft: Mapping[str, str] | None = None
         for key in spec.yaml_only
     )
     reference_note = (
-        "<p class='muted small'>A reference field takes <code>${NAME}</code> or <code>${NAME_FILE}</code>: the "
+        "<p class='muted small'>A credential field takes the value itself, which this program then stores, or "
+        "<code>${NAME}</code> or <code>${NAME_FILE}</code>: the name of an environment variable listed under "
+        "<code>overlay_references</code> in the YAML file. What you type is never shown again, so after an error "
+        "you type it again. An id that contains <code>${NAME}</code> works with references only.</p>"
+        if typed
+        else "<p class='muted small'>A reference field takes <code>${NAME}</code> or <code>${NAME_FILE}</code>: the "
         "name of an environment variable, never the secret itself. The variable has to be listed under "
         "<code>overlay_references</code> in the YAML file, and a literal value is refused and never shown again.</p>"
-        if spec.secret_keys
-        else ""
     )
+    reference_note = reference_note if spec.secret_keys else ""
     example = yaml.safe_dump(spec.example, sort_keys=False)
     return (
         f"<h3 id='new-notifier'>New {esc(spec.kind)} notifier</h3>"
@@ -2916,6 +2978,26 @@ def _insecure_cookies(env: Mapping[str, str]) -> bool:
 def _public_https(env: Mapping[str, str]) -> bool:
     """Whether TLS terminates in front of this process, so HSTS may be sent (opt-in: a wrong HSTS pins a browser)."""
     return env.get("ADVISORY_RADAR_PUBLIC_HTTPS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _browser_connection_is_private(request: Request, env: Mapping[str, str]) -> bool:
+    """Whether what a browser sends with this request does not cross a network in clear text.
+
+    The scheme already went through uvicorn's trusted-proxy check (``forwarded_allow_ips``), so a header from an
+    untrusted peer has not changed it. A proxy that is not trusted for headers is covered by the operator's own
+    ``ADVISORY_RADAR_PUBLIC_HTTPS`` together with the ``Secure`` session cookie, which a browser returns over HTTPS
+    only. A loopback ``Host`` counts for a direct request alone: a proxy may put its upstream's name there, so any
+    sign of one makes the name no evidence of where the browser is.
+    """
+    if request.scope.get("scheme") == "https" or (_public_https(env) and not _insecure_cookies(env)):
+        return True
+    if any(name in ("forwarded", "via", "x-real-ip") or name.startswith("x-forwarded-") for name in request.headers):
+        return False
+    try:
+        host = urllib.parse.urlsplit(f"//{request.headers.get('host', '')}").hostname or ""
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def create_app(
@@ -4121,8 +4203,79 @@ def create_app(
         kind = entry.get("type")
         return NOTIFIER_SPECS.get(kind) if isinstance(kind, str) else None
 
+    def panel_notifier_ids(entries: object) -> set[str]:
+        """The ids of the notifiers only the overlay defines: the page may store their credentials and remove them.
+
+        Read from the YAML itself, because the merged list does not say who owns an entry. A file that cannot be
+        read gives no id, so nothing is offered.
+        """
+        if runtime.config_path is None:
+            return set()
+        try:
+            defined = load_document(runtime.config_path).get("notifiers")
+        except ConfigError:
+            return set()
+        owned = [entry.get("id") for entry in (defined if isinstance(defined, list) else []) if isinstance(entry, dict)]
+        return {
+            entry["id"]
+            for entry in (entries if isinstance(entries, list) else [])
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] not in owned
+        }
+
+    def typed_secret_refusal(request: Request) -> str:
+        """Why this request may not carry a typed credential, or "" when it may. Judged when drawing and when saving."""
+        instead = "Use a ${NAME} or ${NAME_FILE} reference instead."
+        if not secrets_store.enabled(runtime.environment):
+            return f"Typing a credential on this page is switched off by {secrets_store.SWITCH_VARIABLE}. {instead}"
+        if not _browser_connection_is_private(request, env):
+            return (
+                "A credential can be typed on this page only over HTTPS or on localhost, because this connection "
+                f"would send it in clear text. {instead}"
+            )
+        return ""
+
+    def credential_fields(
+        entry: dict, spec: NotifierSpec, record: Mapping | None, draft: Mapping[str, str] | None, *, typed: bool
+    ) -> str:
+        """The credentials of a notifier only the overlay defines: what is set, an input, and a way to remove it.
+
+        Without ``typed`` there is no input, but a stored value can still be removed. A webhook's ``secret`` keeps
+        its reference field then (see ``notifier_row_references``).
+        """
+        identifier, parts, enabled = entry["id"], [], secrets_store.enabled(runtime.environment)
+        for key in spec.secret_keys:
+            value = entry.get(key)
+            stored = value == STORED_SECRET_MARKER
+            if not typed and not stored:
+                continue
+            if stored:
+                day = _day_text(record["set_at"]) if record and key in record["values"] else ""
+                status = f"stored on {day}" if day else "stored value missing" if enabled else "stored, switched off"
+            else:
+                status = str(value) if is_reference(value) else "not set"
+            box = f"remove-secret:{identifier}:{key}"
+            remove = (
+                f"<label class='check'><input type='checkbox' name='{esc(box)}' value='1'"
+                f"{' checked' if draft and box in draft else ''} aria-label='Remove {esc(key)} of {esc(identifier)}'>"
+                f"remove {esc(key)}</label>"
+                if value is not None
+                else ""
+            )
+            name = f"{esc(key)} <span class='small'>({esc(status)})</span>"
+            field = (
+                f"<label>{name}{_credential_input(f'field:{identifier}:{key}', f'{key} for {identifier}')}</label>"
+                if typed
+                else f"<span class='muted small'>{name}</span>"
+            )
+            parts.append(f"<div>{field}{remove}</div>")
+        return " ".join(parts)
+
     def notifier_form_entries(
-        entries, running: Mapping[str, tuple[Notifier, dict]] | None = None, draft: Mapping[str, str] | None = None
+        entries,
+        running: Mapping[str, tuple[Notifier, dict]] | None = None,
+        draft: Mapping[str, str] | None = None,
+        *,
+        typed: bool = False,
     ) -> str:
         """One block per configured notifier: enabled, the keys its type reads, and its secret reference.
 
@@ -4131,14 +4284,16 @@ def create_app(
         built from an entry that has been edited or saved since. ``None`` (a runtime with no configuration file)
         marks nothing. ``draft`` is the refused submission of this very form: every row shows what was typed in it,
         the way the save would have read it (a box missing from the submission is unchecked), and a reference field
-        gets only a whole reference back.
+        gets only a whole reference back. ``typed`` says whether this request may carry a typed credential.
         """
         rows = []
         stored = runtime.stored_secrets()
+        panel = panel_notifier_ids(entries)
         for entry in entries:
             if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
                 continue
             identifier = entry["id"]
+            typing = typed and "$" not in identifier  # see ``COMPOSED_ID_REFUSAL``
             spec = notifier_spec(entry)
             missing = missing_secret(entry, stored)
             enabled = enabled_flag(entry, runtime.environment) if draft is None else f"enabled:{identifier}" in draft
@@ -4164,8 +4319,11 @@ def create_app(
                 f"value='{esc(shown) if is_reference(shown) else ''}' "
                 f"placeholder='${{NAME}}' aria-label='{esc(key)} reference for {esc(identifier)}'></label>"
                 for key in (notifier_row_references(spec) if spec else ())
+                if identifier not in panel or not (typing or entry.get(key) == STORED_SECRET_MARKER)
                 for shown in [entry.get(key, "") if draft is None else draft.get(f"field:{identifier}:{key}", "")]
             )
+            if spec and identifier in panel:
+                references += credential_fields(entry, spec, stored.records.get(identifier), draft, typed=typing)
             unknown = "" if spec else "a type outside the catalogue: only its enabled flag can be changed here"
             note = "; ".join(part for part in (notifier_notes(entry), esc(unknown), esc(missing)) if part)
             pending = (
@@ -4184,13 +4342,20 @@ def create_app(
                 if checked
                 else ""
             )
+            removing = " checked" if draft and f"remove:{identifier}" in draft else ""
+            remove = (
+                f"<label class='check'><input type='checkbox' name='remove:{esc(identifier)}' value='1'{removing} "
+                f"aria-label='Remove {esc(identifier)}'>remove this notifier</label>"
+                if identifier in panel
+                else ""
+            )
             rows.append(
                 "<div class='notifier'><div class='notifier-head'>"
                 f"<b>{esc(identifier)}</b><span class='muted'>{esc(entry.get('type', ''))}</span>{pending}"
                 f"<label class='check'><input type='checkbox' name='enabled:{esc(identifier)}' value='1'{checked} "
                 f"aria-label='Enabled {esc(identifier)}'>enabled</label>{test_button}"
                 f"</div><div class='field-grid'>{fields} {references}</div>"
-                f"<p class='muted small'>{note or 'no secret reference recorded'}</p></div>"
+                f"<p class='muted small'>{note or 'no secret reference recorded'}</p>{remove}</div>"
             )
         return "".join(rows)
 
@@ -4911,6 +5076,7 @@ def create_app(
         *,
         notice: str = "",
         refuse: Callable[[str], HTMLResponse] | None = None,
+        secrets: Mapping[str, Mapping[str, str]] | None = None,
         check: Callable[[list[str]], str] | None = None,
     ):
         """Validate, build, save and apply one overlay; nothing is written when any step refuses.
@@ -4926,7 +5092,9 @@ def create_app(
         for -- validation, a build, or the file's own rules -- and draws the page the caller wants instead of the
         bare "Not saved" one, so a form can give itself back with what was typed. ``check`` goes with it: it gets the
         secrets of the live and of the new configuration right before the write and returns why the overlay must not
-        be written, or an empty string.
+        be written, or an empty string. ``secrets`` holds the credentials typed in this save, by notifier id and key.
+        The candidate is built with them as they would be stored, and the revision is mandatory: a value replaced by
+        another moves no fingerprint.
         """
         if runtime.config_path is None or runtime.overlay_path is None:
             return page(
@@ -4938,6 +5106,8 @@ def create_app(
             )
         try:
             expected_revision = submitted_revision(form_body(request))
+            if secrets and expected_revision is None:
+                raise ValueError("no revision")
         except ValueError:
             return page(
                 "Not saved",
@@ -4947,13 +5117,20 @@ def create_app(
                 actions=sign_out_form(request),
                 status_code=400,
             )
-        values = list(secret_values(runtime.cfg))
+        values = [*secret_values(runtime.cfg), *(value for new in (secrets or {}).values() for value in new.values())]
         candidate = None
         try:
             document = load_document(runtime.config_path, settings=overlay)
-            candidate = config_from_document(
-                document, runtime.config_path, runtime.environment, stored=runtime.stored_secrets()
-            )
+            stored_values = runtime.stored_secrets()
+            if secrets:
+                coming = stored_values.revision + 1
+                stored_values = StoredSecrets(
+                    secrets_store.updated_records(
+                        stored_values.records, overlay, secrets, now=int(clock()), revision=coming
+                    ),
+                    revision=coming,
+                )
+            candidate = config_from_document(document, runtime.config_path, runtime.environment, stored=stored_values)
             values += secret_values(candidate)
             pipeline.build_plugins(candidate, runtime.environment)
         except (ConfigError, ValueError, KeyError) as exc:
@@ -4971,7 +5148,13 @@ def create_app(
         if refuse is not None and check is not None and (reason := check(values)):
             return refuse(reason)
         try:
-            stored = save_settings(runtime.overlay_path, overlay, now=int(clock()), expected_revision=expected_revision)
+            stored = save_settings(
+                runtime.overlay_path,
+                overlay,
+                now=int(clock()),
+                expected_revision=expected_revision,
+                secrets=secrets,
+            )
         except StaleSettings:
             return page(
                 "Not saved",
@@ -5358,18 +5541,67 @@ def create_app(
             return RedirectResponse("/login", status_code=303)
         return probe_result(request, form_body(request), active="/sources")
 
+    def typed_url_problem(url: str) -> str:
+        """Why a typed url may not be stored, or "" when its host has only public addresses now.
+
+        A send does not judge the address again, so a host that no lookup answers for is refused too.
+        """
+        found: list[str] = []
+
+        def looked_up(host: str) -> list[str]:
+            found.extend(resolve(host))
+            return found
+
+        if private_destination(url, looked_up):
+            return (
+                "the url leads to a private or local address, and a typed url may not. Use a ${NAME} reference for a "
+                "server on your own network; its other credentials can be typed."
+            )
+        return "" if found else "the host of the url has no address now, so the url was not stored. Try again later."
+
     @app.post("/config/notifiers", dependencies=[Depends(require_csrf)])
     def save_notifiers_form(request: Request):
         if not require_auth(request):
             return RedirectResponse("/login", status_code=303)
         form = form_body(request)
-        with SETTINGS_LOCK:
-            overlay, revision = saved_overlay()
-            base, _ = form_document(overlay)
-            stale = stale_form(request, form, base)
-            if stale is not None:
-                return stale
-            return _save_notifiers(request, overlay, base, form)
+        typed = _typed_credentials(form)
+        no_typing = typed_secret_refusal(request)
+        # Before anything judges the form: whatever goes wrong below, the log does not get what was typed.
+        if typed and runtime._redactor is not None:
+            runtime._redactor.add(typed)
+        try:
+            # Outside the lock: a lookup answers at the resolver's pace. A url that is refused anyway is not looked up.
+            local = {}
+            spec = NOTIFIER_SPECS.get(first(form, "new:type"))
+            added = {notifier_reference_field(spec, "url")} if spec and "url" in spec.secret_keys else set()
+            for name in form if not no_typing else ():
+                if name in added or (name.startswith("field:") and name.endswith(":url")):
+                    with contextlib.suppress(ConfigError):
+                        url = secrets_store.clean_value("url", "url", first(form, name))
+                        local[url] = typed_url_problem(url)
+            with SETTINGS_LOCK:
+                overlay, revision = saved_overlay()
+                base, _ = form_document(overlay)
+                stale = stale_form(request, form, base)
+                if stale is not None:
+                    return stale
+                return _save_notifiers(request, overlay, base, form, no_typing, local)
+        except Exception as exc:
+            if not typed:
+                raise
+            # The server logs an unhandled exception with its text, through a logger the redaction does not cover.
+            # The place it was raised says what to look at and holds no value.
+            where = traceback.extract_tb(exc.__traceback__)[-1]
+            LOG.error("saving notifiers failed: %s in %s line %s", type(exc).__name__, where.name, where.lineno)
+        return page(
+            "Save failed",
+            "<p>The save failed with an internal error, and the log names the place. Open "
+            "<a href='/config'>the configuration page</a> to see what is stored before you try again; a credential "
+            "has to be typed again.</p>",
+            active="/config",
+            actions=sign_out_form(request),
+            status_code=500,
+        )
 
     def notifier_test_page(request: Request, body: str, *, status_code: int = 200, headers=None):
         return page(
@@ -5505,17 +5737,66 @@ def create_app(
         return notifier_test_page(request, f"<h2>{safe_text(running.id)}</h2>{notice}")
 
     def refuse_notifier(request: Request, form: dict[str, list[str]], message: str):
-        """The configuration page again, with the notifier form as it was submitted and the reason it was refused."""
-        return render_config(
-            request, draft=form_draft(form), draft_section="notifiers", problem=message, status_code=400
-        )
+        """The configuration page again, with the notifier form as it was submitted and the reason it was refused.
 
-    def _save_notifiers(request: Request, overlay: dict, base: dict, form: dict):
+        A typed credential is not part of what is given back, so the page says that it has to be typed again. A whole
+        reference is: some rows have a reference field even when others take a typed value, and an empty one clears it.
+        """
+        draft = {name: value for name, value in form_draft(form).items() if not _credential_field(name)}
+        entered = {name: first(form, name).strip() for name in form if _credential_field(name)}
+        draft.update((name, value) for name, value in entered.items() if is_reference(value))
+        if any(entered.values()) and not typed_secret_refusal(request):
+            message = f"{sentence(message)} A credential field that is empty again has to be filled in again."
+        return render_config(request, draft=draft, draft_section="notifiers", problem=message, status_code=400)
+
+    def notifier_users(base: dict, identifier: str) -> list[str]:
+        """The routing rules that name this notifier, as the routes form numbers them, and the default selection."""
+
+        used = expand_text(identifier)
+
+        def selects(selection: object) -> bool:
+            return isinstance(selection, list) and any(expand_text(value) == used for value in selection)
+
+        routes = base.get("routes")
+        users = [
+            f"routing rule {index}"
+            for index, route in enumerate(routes if isinstance(routes, list) else [], start=1)
+            if isinstance(route, dict) and selects(route.get("notifiers"))
+        ]
+        return [*users, "the default notifiers"] if selects(base.get("default")) else users
+
+    def _save_notifiers(
+        request: Request, overlay: dict, base: dict, form: dict, no_typing: str, local: Mapping[str, str]
+    ):
+        """``local`` says of each typed url why its address may not be used, or "" when it may."""
         entries = []
+        panel = panel_notifier_ids(base.get("notifiers"))
+        records = runtime.stored_secrets().records
+        entered: dict[str, dict[str, str]] = {}
+
+        def set_credential(entry: dict, key: str, value: str) -> None:
+            """A whole reference stays one; anything else is a typed value, whose place the marker takes."""
+            if is_reference(value) and value != STORED_SECRET_MARKER:
+                entry[key] = value
+            else:
+                entry[key] = STORED_SECRET_MARKER
+                entered.setdefault(entry["id"], {})[key] = value
+
         for entry in base.get("notifiers") or []:
             if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
                 continue
             identifier = entry["id"]
+            if f"remove:{identifier}" in form:
+                if identifier not in panel:
+                    return refuse_notifier(request, form, f"{identifier} is defined in the YAML file; remove it there.")
+                users = notifier_users(base, identifier)
+                if users:
+                    return refuse_notifier(
+                        request,
+                        form,
+                        f"{identifier} is used by {' and '.join(users)}; change the routes first, then remove it.",
+                    )
+                continue  # the save drops its stored credentials with it
             updated = dict(entry)
             # headers stay in the YAML (the overlay may not store a mapping that can carry a credential) and
             # are carried over by id when the overlay is merged.
@@ -5539,7 +5820,37 @@ def create_app(
                         updated[key] = value
                     else:
                         updated.pop(key, None)
-                for key in notifier_row_references(spec):
+                for key in spec.secret_keys if identifier in panel else ():
+                    value = first(form, f"field:{identifier}:{key}").strip()
+                    if f"remove-secret:{identifier}:{key}" in form:
+                        if value:
+                            return refuse_notifier(
+                                request, form, f"{identifier}: either enter {key} or remove it, not both."
+                            )
+                        updated.pop(key, None)
+                    elif value:
+                        set_credential(updated, key, value)
+                    elif (
+                        (no_typing or "$" in identifier)  # a composed id takes references only, wherever it is saved
+                        and key in notifier_row_references(spec)
+                        and entry.get(key) != STORED_SECRET_MARKER
+                    ):
+                        updated.pop(key, None)  # the reference field shows what is set, so an empty one clears it
+                marked = stored_secret_keys(updated)
+                if (
+                    marked
+                    and identifier not in entered
+                    and secrets_store.destination_changed(entry, updated, records.get(identifier))
+                ):
+                    # With a value entered, ``updated_records`` asks for the ones that are lacking.
+                    return refuse_notifier(
+                        request,
+                        form,
+                        f"{identifier}: the destination changed, so enter {', '.join(marked)} again in the same save. "
+                        "A stored credential is sent only to the destination it was entered for."
+                        + (f" {no_typing}" if no_typing else ""),
+                    )
+                for key in notifier_row_references(spec) if identifier not in panel else ():
                     value = first(form, f"field:{identifier}:{key}").strip()
                     if value:
                         updated[key] = value
@@ -5547,12 +5858,14 @@ def create_app(
                         # An empty field stores no key: the merge carries a YAML secret over by id, so this form
                         # cannot strip a credential the file owns, exactly as it cannot delete a YAML header.
                         updated.pop(key, None)
-                missing = [k for k in spec.required if k not in updated and not (k in spec.secret_keys and k in entry)]
+                # A credential the YAML owns is not copied into the overlay, so the entry still has it.
+                owned = () if identifier in panel else spec.secret_keys
+                missing = [k for k in spec.required if k not in updated and not (k in owned and k in entry)]
                 missing = missing if updated["enabled"] else []
                 if missing:
                     return refuse_notifier(request, form, f"{identifier} ({spec.kind}) needs {', '.join(missing)}.")
                 # Judge what the loader will see: the merge carries a YAML credential dropped above back in.
-                merged = {**{key: entry[key] for key in spec.secret_keys if key in entry}, **updated}
+                merged = {**{key: entry[key] for key in owned if key in entry}, **updated}
                 credentials = ("token", "username", "password")
                 # The loader does not build a disabled entry, so one this save leaves as it was is not judged.
                 if spec.kind == "ntfy" and (
@@ -5580,9 +5893,27 @@ def create_app(
         if problem:
             return refuse_notifier(request, form, problem)
         if new is not None:
+            for key in NOTIFIER_SPECS[new["type"]].secret_keys:
+                if key in new:
+                    set_credential(new, key, new[key])
             entries.append(new)
+        if entered and no_typing:
+            return refuse_notifier(request, form, no_typing)
+        for identifier, values in entered.items():
+            if "$" in identifier:
+                return refuse_notifier(request, form, f"{identifier}: {COMPOSED_ID_REFUSAL}")
+            kind = next(entry["type"] for entry in entries if entry["id"] == identifier)
+            for key, value in values.items():
+                try:
+                    clean = secrets_store.clean_value(kind, key, value)
+                except ConfigError as exc:
+                    return refuse_notifier(request, form, f"{identifier}: {exc}")
+                if key == "url" and (problem := local.get(clean, "the url was not checked. Save it again.")):
+                    return refuse_notifier(request, form, f"{identifier}: {problem}")
         overlay["notifiers"] = entries
-        return commit_overlay(request, overlay, refuse=lambda message: refuse_notifier(request, form, message))
+        return commit_overlay(
+            request, overlay, refuse=lambda message: refuse_notifier(request, form, message), secrets=entered
+        )
 
     @app.post("/config/routes", dependencies=[Depends(require_csrf)])
     def save_routes_form(request: Request):
@@ -5854,7 +6185,11 @@ def create_app(
             banner += _notice(f"The overlay cannot be read: {overlay_error}", "critical")
         stored = runtime.stored_secrets()
         if stored.damaged:
-            banner += _notice(f"{esc(stored.problem)}. Stored secrets are treated as missing.", "critical")
+            banner += _notice(
+                f"{esc(stored.problem)}. Stored secrets are treated as missing, and no credential can be stored. Move "
+                "that file away, then enter the credentials again.",
+                "critical",
+            )
         if problem:
             banner += _notice(
                 f"Not saved: {esc(sentence(problem))} Nothing was written and the live configuration is unchanged. "
@@ -5948,9 +6283,20 @@ def create_app(
             if chosen_source is not None
             else ""
         )
+        no_typing = typed_secret_refusal(request)
+        secrets_note = (
+            esc(no_typing)
+            if no_typing
+            else "A notifier added on this page can keep its credentials here: type the value itself instead of a "
+            "reference. It is never shown again. An empty field keeps what is stored, and after an error you type the "
+            "value again. The values are in <code>secrets.json</code> on the data volume. <b>The file is not "
+            "encrypted, and backups of the data volume contain it.</b> ${NAME_FILE} is stronger, because it keeps the "
+            "value off the volume. A typed url has to be https and public. A new destination (server, port, TLS, user "
+            "name or room) needs the credentials again in the same save."
+        )
         chosen = NOTIFIER_SPECS.get(add_notifier)
         new_notifier = (
-            new_notifier_form(chosen, draft_notifiers)
+            new_notifier_form(chosen, draft_notifiers, typed=not no_typing)
             if chosen is not None
             else "<h3>New notifier</h3><p class='muted small'>Choose a type in the table above: its form opens "
             "here with only the keys that type reads.</p>"
@@ -6070,17 +6416,18 @@ def create_app(
             "<h2 id='notifiers'><span class='sec-num'>04</span>Notifiers</h2>"
             "<p class='muted small'>Every type can be added here, and only a header has to be written in the YAML "
             "file. A <b>reference</b> key holds the name of an environment variable, written ${NAME} or "
-            "${NAME_FILE}, never the secret itself, and the variable has to be listed under "
+            "${NAME_FILE}, and the variable has to be listed under "
             "<code>overlay_references</code> in the YAML file. A <b>YAML only</b> key is never written by this "
-            "page. A row below edits its plain keys and a webhook's signing secret; its url and its other "
-            "references are set when the notifier is added, so to point one elsewhere add a new notifier and "
-            "disable the old one, or edit the YAML. An smtp notifier whose password the YAML holds keeps its "
-            "host, port and TLS flags from the YAML too, so a saved edit cannot send that password "
-            "elsewhere. Any notifier whose YAML entry holds a credential alongside its <code>url</code> keeps "
-            "that <code>url</code> from the YAML, and literal YAML secrets stay in the YAML.</p>"
+            "page. The row of a notifier the YAML defines edits its plain keys and a webhook's signing secret; its "
+            "url and its other references are not edited here, and those of a notifier added here are "
+            "set when the notifier is added or, where typing is possible, in its row. An smtp notifier whose "
+            "password the YAML holds keeps its host, port and TLS flags from the YAML too, so a saved edit cannot "
+            "send that password elsewhere. Any notifier whose YAML entry holds a credential alongside its "
+            "<code>url</code> keeps that <code>url</code> from the YAML, and literal YAML secrets stay in the YAML.</p>"
+            f"<p class='muted small'>{secrets_note}</p>"
             f"{notifier_catalogue_table()}"
             f'<form method="post" action="/config/notifiers">{csrf}{form_state}'
-            f"{notifier_form_entries(notifiers, running, draft_notifiers)}"
+            f"{notifier_form_entries(notifiers, running, draft_notifiers, typed=not no_typing)}"
             f"{new_notifier}"
             "<button class='btn btn-primary'>Save notifiers</button></form>"
             "<h2 id='routes'><span class='sec-num'>05</span>Routes</h2>"

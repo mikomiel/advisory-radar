@@ -846,7 +846,7 @@ def _without_stored_markers(settings: dict, document: dict) -> dict:
                 _require(
                     entry.get("id") not in yaml_ids,
                     f"settings: notifier {entry.get('id')!r} is defined in the YAML config, so it cannot use a stored "
-                    "secret; write its credentials in the YAML",
+                    "secret; rename the one in the YAML, or remove this one from settings.json",
                 )
                 _require(
                     "$" not in str(entry.get("id")),
