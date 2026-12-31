@@ -357,6 +357,14 @@ def _matches_product(text: str, host: str, product) -> bool:
     return False
 
 
+def _match_text(item: Item) -> str:
+    """The text that product names are looked up in."""
+    text = f"{item.title} {item.summary} {item.source_title}"
+    if match := DSA_RE.match(item.title):
+        text += f" {match.group(2)} - security update"  # one form for aliases: some feeds write the title with "--"
+    return text
+
+
 def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     """The ids of the configured watchlist products this item matches, sorted.
 
@@ -364,9 +372,7 @@ def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     records the result on the queued message so routing can match on it later.
     """
     host = _host(item.link)
-    text = f"{item.title} {item.summary} {item.source_title}"
-    if match := DSA_RE.match(item.title):
-        text += f" {match.group(2)} - security update"  # one form for aliases: some feeds write the title with "--"
+    text = _match_text(item)
     return tuple(sorted(product.id for product in policy.products if _matches_product(text, host, product)))
 
 
@@ -381,7 +387,7 @@ def filter_reason(item: Item, policy: Policy) -> str:
     page that explains a scope cannot disagree with the pass that applies it.
     """
     host = _host(item.link)
-    text = f"{item.title} {item.summary} {item.source_title}"
+    text = _match_text(item)
     by_id = {product.id: product for product in policy.products}
     for excluded in policy.excluded_products:
         product = by_id.get(excluded)
@@ -407,8 +413,9 @@ def filter_reason(item: Item, policy: Policy) -> str:
         return ""
     if host == "docs.gitlab.com":  # its feed lists every patch release
         text = f"{item.title} {item.summary}".lower()
-        if not item.explicit and (
-            GITLAB_NO_SECURITY_FIXES in text or not any(keyword in text for keyword in NGINX_KEYWORDS)
+        # What the vendor says of the release counts more than a CVE of an earlier one that the post mentions.
+        if GITLAB_NO_SECURITY_FIXES in text or not (
+            item.explicit or any(keyword in text for keyword in NGINX_KEYWORDS)
         ):
             return "gitlab-no-security-fix"
     return ""

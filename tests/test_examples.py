@@ -10,6 +10,7 @@ disabled: ``enabled: false`` drops the entry from the configuration, and its ``$
 operator turns it on.
 """
 
+import dataclasses
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -206,6 +207,9 @@ def _debian_products(policy, package: str) -> tuple[str, ...]:
         item = core.Item("g", title, "https://lists.debian.org/x", "", None, ())
         assert core.filter_reason(item, policy) == ""
         found.add(core.matched_products(item, policy))
+        for product in core.matched_products(item, policy):
+            excluding = dataclasses.replace(policy, excluded_products=(product,))
+            assert core.filter_reason(item, excluding) == "excluded-product"
     [products] = found
     return products
 

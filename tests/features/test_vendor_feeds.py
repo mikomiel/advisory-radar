@@ -238,7 +238,10 @@ def test_only_a_plain_host_is_shown(location, shown):
         ("These versions resolve a number of regressions and bugs.", "gitlab-no-security-fix"),
         ("This patch release does not include any security fixes.", "gitlab-no-security-fix"),
         ("Security fixes. CVE-2099-0001 - synthetic issue impacts GitLab CE/EE", ""),
-        ("Update: CVE-2099-0001 was fixed before. This patch release does not include any security fixes.", ""),
+        (
+            "Update: CVE-2099-0001 was fixed before. This patch release does not include any security fixes.",
+            "gitlab-no-security-fix",
+        ),
         ("Security fixes. We have requested a CVE ID and will update this post.", ""),
     ],
 )
