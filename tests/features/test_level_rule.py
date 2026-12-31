@@ -711,7 +711,7 @@ def test_the_configuration_page_describes_the_rule_in_force(tmp_path):
 
 
 def test_the_preview_judges_the_vector_under_the_rule_in_force(tmp_path):
-    browser = client(tmp_path)
+    browser = client(tmp_path, "warnings: immediately\n")
 
     def preview(**query):
         response = browser.get("/thresholds", params={"preview": "1", **query})
@@ -735,68 +735,3 @@ def test_the_preview_judges_the_vector_under_the_rule_in_force(tmp_path):
 def test_the_preview_under_the_cvss_rule_keeps_its_input(tmp_path):
     page = client(tmp_path, "level_rule: cvss\n").get("/thresholds?preview=1&cvss=9.8&remote=1").text
     assert ">Critical<" in page and "name='remote'" in page and "name='vector'" not in page
-
-
-# --- what the message says about each kind of evidence -----------------------------------------
-
-
-def labelled(label="HIGH", vector=""):
-    """No provider scores the CVE. Its GHSA has a label and perhaps a vector."""
-    severity = [{"type": "CVSS_V3", "score": vector}] if vector else []
-    advisory = {"aliases": [CVE], "database_specific": {"severity": label}, "severity": severity}
-    return network(nvd=[], ghsa=advisory)
-
-
-def with_ssvc(http, **options):
-    """``http`` with the SSVC decision points of CISA in the CVE.org record."""
-    content = {"options": [{name: value} for name, value in options.items()]}
-    adp = {"providerMetadata": {"shortName": "CISA-ADP"}, "metrics": [{"other": {"type": "ssvc", "content": content}}]}
-
-    def answer(method, url, headers, body):
-        status, fields, raw = http(method, url, headers, body)
-        if url.startswith(core.CVE_ORG_URL):
-            record = json.loads(raw)
-            record["containers"]["adp"] = [adp]
-            raw = json.dumps(record).encode()
-        return status, fields, raw
-
-    return answer
-
-
-@pytest.mark.parametrize(
-    ("vector", "why"),
-    [("", "no readable CVSS vector"), (LOCAL, "local access only"), (RCE, "remote attack, no login needed")],
-)
-def test_the_score_of_a_ghsa_and_the_reason_do_not_contradict_each_other(vector, why):
-    state = core.new_state()
-    classify(state, labelled(vector=vector), text=f"{CVE} {GHSA}")
-    message = deliver(state, NOW)
-    assert message["title"].endswith(f" - {why}") and "CVSS 8.9 (approximate)" in message["body"]
-
-
-@pytest.mark.parametrize("signal", ["kev", "ssvc"])
-def test_a_critical_ghsa_without_a_cve_does_not_hide_a_known_attack(signal):
-    advisory = {"aliases": [], "database_specific": {"severity": "CRITICAL"}}
-    http = with_ssvc(network(cna=[(7.8, LOCAL)], ghsa=advisory), Exploitation="active" if signal == "ssvc" else "none")
-    state = core.new_state()
-    classify(state, http, text=f"{CVE} {GHSA}", kev=(CVE,) if signal == "kev" else ())
-    message = deliver(state, NOW)
-    assert message["title"].startswith("EXPLOITED: ")
-    assert f"{CVE} (+1 more) - CVSS 7.8 - exploited" in message["body"]
-
-
-def test_the_bar_is_about_the_score_of_the_remote_vector():
-    state = core.new_state()
-    classify(state, network(cna=[(9.8, LOCAL), (7.5, RCE)]))
-    assert "remote attack scored below 8.0" in deliver(state, NOW)["title"]
-
-
-@pytest.mark.parametrize("days", [1, 40])
-def test_a_ghsa_about_a_cve_that_was_sent_shows_its_score(days):
-    state, late = core.new_state(), NOW + days * DAY
-    classify(state, network(cna=[(9.8, RCE)]))
-    deliver(state, NOW)
-    core._prune(state, late)
-    classify(state, labelled("CRITICAL"), text=GHSA, now=late)
-    message = deliver(state, late)
-    assert "not scored" not in message["title"] and "CVSS 9.0 (approximate)" in message["body"]

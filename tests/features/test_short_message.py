@@ -184,11 +184,11 @@ def test_the_same_message_in_polish():
 
 
 def test_an_escalation_says_what_the_reader_was_told_before():
-    assert escalation("critical", facts(7.8, LOCAL), "kev", before="low_impact")["lines"] == [
+    assert escalation("critical", facts(7.8, LOCAL), "kev", before="panel")["lines"] == [
         "NOW EXPLOITED: nginx advisory - local access only",
         "CVE-2099-10002 - CVSS 7.8 - exploited (CISA KEV)",
         "Affected: unknown. Fixed version: unknown",
-        "Previously recorded and not sent (2099-05-14)",
+        "Previously recorded in the panel and not sent (2099-05-14)",
         f"<{LINK}>",
     ]
     assert escalation("critical", facts(cwe=["CWE-94"]), "takeover", language="pl")["lines"] == [
@@ -237,6 +237,7 @@ def every_message(**options):
             yield escalation("critical", found, "kev", before=before, **options)
             if before in ("suppressed", "low_impact"):  # What a rise to warning can start from.
                 yield escalation("warning", found, None, before=before, kev=None, **options)
+    yield escalation("warning", UNREAD, None, before="panel", unmeasured={longest: UNREAD, **MANY}, **options)
 
 
 @pytest.mark.parametrize("link", [LINK, LONG_LINK], ids=["link", "long-link"])
@@ -725,3 +726,13 @@ def test_a_message_that_an_earlier_release_queued_is_delivered_unchanged():
 
     core.deliver(state, [Channel()], None, NOW)
     assert sent == [(old["title"], old["body"])] and state["pending"] == []
+
+
+def test_a_late_kev_addition_uses_the_evidence_that_is_still_on_record():
+    state = core.new_state()
+    state["seen"][CVE] = {"at": NOW - DAY, "outcome": "panel"}
+    core.sweep_kev(state, {CVE: NOW // DAY}, NOW, thresholds=TAKEOVER)
+    assert impact(checked(state["pending"].pop())) == "impact not known yet"
+    state["cache"][CVE] = {"at": NOW - DAY, "evidence": facts(cwe=["CWE-78"]).evidence}
+    core.sweep_kev(state, {CVE: NOW // DAY}, NOW, thresholds=TAKEOVER)
+    assert impact(checked(state["pending"].pop())) == RUNS_CODE

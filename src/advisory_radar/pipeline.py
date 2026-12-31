@@ -452,7 +452,14 @@ def _run_pass(
     core._ensure_ownership(state)
     _reset_validators_on_policy_change(state, policy)
     state.setdefault("parked", [])
-    core._prune(state, now)
+    # ``warnings: panel``: a new warning is recorded and not queued. What is already queued is delivered as before.
+    panel = cfg.warnings == "panel"
+    if panel:
+        state.setdefault("panel_since", now)  # For the dashboard's upgrade notice.
+    else:
+        state.pop("panel_since", None)
+    owed = core.send_unmeasured(state, now, thresholds=cfg.thresholds, **language_kwargs)
+    core._prune(state, now, owed)
     if not dry_run:
         # After ownership was settled above, which reads the snapshots it is about to move.
         retention.retire_deliveries(state, cfg.state_path, now)
@@ -518,6 +525,7 @@ def _run_pass(
         source_thresholds=cfg.source_thresholds,
         work=work,
         outcomes=outcomes,
+        panel=panel,
         **language_kwargs,
     )
     enrichment.served(state, work, outcomes)
@@ -755,6 +763,7 @@ def _run_pass(
             last_ok=_last_success(state, source.id),
             # Once the pass budget is spent the rest is carried to the next pass rather than looked up.
             out_of_time=intel.out_of_time,
+            panel=panel,
         )
         if left and intel.out_of_time():
             budget_carried += len(left)  # carried either way; the spent budget makes the pass incomplete
@@ -910,6 +919,7 @@ def _run_pass(
             thresholds=cfg.thresholds,
             source_thresholds=cfg.source_thresholds,
             unscored=True,
+            panel=panel,
             **language_kwargs,
         )
     core.record_kev(state, kev, kev_known, kev_added, now)

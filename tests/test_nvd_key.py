@@ -186,7 +186,10 @@ def test_the_header_means_nothing_when_no_key_was_sent():
 
 def test_a_rejected_key_sends_a_low_advisory_and_the_state_remembers_until_nvd_accepts(tmp_path: Path):
     path = tmp_path / "config.yml"
-    path.write_text(f"sources: []\nnotifiers: []\nstate_path: {tmp_path}/state.json\nnvd_api_key: secret-key-value\n")
+    path.write_text(
+        f"sources: []\nnotifiers: []\nstate_path: {tmp_path}/state.json\n"
+        "nvd_api_key: secret-key-value\nwarnings: immediately\n"
+    )
     cfg = load_config(path, {})
     nvd = [REJECTED]
     notifier = Notifier()

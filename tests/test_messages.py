@@ -65,7 +65,8 @@ def write_config(tmp_path: Path, extra: str = "", notifiers: str = ONE_NOTIFIER,
     )
     path = tmp_path / "config.yml"
     path.write_text(
-        f"sources:\n{source}{notifiers}state_path: {tmp_path}/state.json\nwatchlist: {tmp_path}/watchlist.json\n{extra}"
+        f"sources:\n{source}{notifiers}state_path: {tmp_path}/state.json\nwatchlist: {tmp_path}/watchlist.json\n"
+        f"warnings: immediately\n{extra}"
     )
     return path
 
