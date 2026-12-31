@@ -378,197 +378,46 @@ def test_the_preview_answers_as_a_real_pass_does(tmp_path, name, row, points, ke
         assert ("recorded and watched and no message" in result) is (fate == "suppressed")
 
 
-def test_the_preview_of_an_advisory_without_a_cve_answers_as_a_real_pass_does(tmp_path):
-    browser = client(tmp_path)
-    ghsa, other = "GHSA-aaaa-bbbb-cccc", "GHSA-dddd-eeee-ffff"
-    for severity, score, ids, tag in (
-        ("CRITICAL", "9.0", ghsa, "critical"),
-        ("HIGH", "8.9", ghsa, None),
-        ("HIGH", "8.9", f"{ghsa} {other}", "warning"),
-    ):
-        state = core.new_state()
-        base = network(ghsa={"database_specific": {"severity": severity}})
-
-        def http(method, url, headers, body, base=base):
-            return (503, {}, b"") if other in url else base(method, url, headers, body)
-
-        intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
-        item = core.Item("g1", "Note", "https://vendor.example.com/a", ids, NOW, tuple(ids.split()))
-        core.classify_new(
-            state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=TAKEOVER, panel=True
-        )
-        assert [entry["tag"] for entry in state["pending"]] == ([tag] if tag else [])
-        query = {"preview": "1", "ids": ids, "cvss": score} | ({"lookup_failed": "1"} if other in ids else {})
-        result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
-        condition = "it names no CVE" + (" and no other id is rated higher" if other in ids else "")
-        assert f">{(tag or 'warning').capitalize()}, if {condition}<" in result
-        assert ("no message is sent" in result) is (tag is None) and "CVEs unscored" not in result
+GHSA, OTHER = "GHSA-aaaa-bbbb-cccc", "GHSA-dddd-eeee-ffff"
 
 
 @pytest.mark.parametrize("rule", ["takeover", "cvss"])
 @pytest.mark.parametrize(
-    ("ids", "score", "severity", "extra", "sent"),
-    [
-        ("GHSA-aaaa-bbbb-cccc", "3.9", "LOW", {"kev": "yes"}, False),
-        ("GHSA-aaaa-bbbb-cccc", "3.9", "LOW", {"ssvc": "active", "epss": "0.95"}, False),
-        ("GHSA-aaaa-bbbb-cccc", "3.9", "LOW", {"automatable": "yes", "impact": "total", "vector": DOS}, False),
-        ("GHSA-aaaa-bbbb-cccc", "9.0", "", {"lookup_failed": "1"}, True),
-        ("PSA-2099-00001-1", "3.0", "", {}, True),
-        ("PSA-2099-00001-1", "8.9", "", {}, True),
-        ("PSA-2099-00001-1", "9.8", "", {"kev": "yes"}, True),
-    ],
+    "ids",
+    [GHSA, f"{GHSA} {OTHER}", f"{CVE} {GHSA}", f"{CVE} CVE-2099-0002", "PSA-2099-00001-1", f"{CVE} DSA-9999-1", "x"],
 )
-def test_the_preview_of_ids_without_a_cve_uses_only_what_a_pass_can_know(
-    tmp_path, ids, score, severity, extra, sent, rule
-):
-    record = {"database_specific": {"severity": severity}}
-    if "vector" in extra:
-        record["severity"] = [{"type": "CVSS_V3", "score": extra["vector"]}]
-    base = network(ghsa=record)
-
-    def http(method, url, headers, body):
-        return (503, {}, b"") if "lookup_failed" in extra else base(method, url, headers, body)
-
-    numbers = TAKEOVER if rule == "takeover" else DEFAULT_THRESHOLDS
-    state = core.new_state()
-    intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
-    item = core.Item("g1", "Note", "https://vendor.example.com/a", ids, NOW, (ids,))
-    core.classify_new(
-        state, [item], intel, frozenset({CVE}), True, NOW, "", Policy((), (), ()), thresholds=numbers, panel=True
-    )
-    assert [entry["tag"] for entry in state["pending"]] == (["warning"] if sent else [])
-    assert state["watch"] == {}
-
-    query = {"preview": "1", "ids": ids, "cvss": score} | extra
+def test_the_preview_gives_no_level_for_anything_but_one_cve(tmp_path, ids, rule):
+    """One set of numbers cannot say what a pass finds in the records of these ids (the next test)."""
     browser = client(tmp_path, f"level_rule: {rule}\n")
-    result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
-    assert f">{'Warning' if sent else 'Suppressed'}, if it names no CVE<" in result
-    assert ("sent as a warning" in result) is sent
-    assert ("so it is recorded and no message is sent" in result) is not sent
-    assert not any(word in result for word in ("KEV catalog", "KEV: yes", "active", "95"))
+    for facts in ({}, {"cvss": "3.0", "vector": MINOR}, {"cvss": "9.8", "vector": RCE, "kev": "yes"}):
+        page = browser.get("/thresholds", params={"preview": "1", "ids": ids} | facts).text
+        result = page.split("<h2>Result</h2>")[1].split("</main>")[0]
+        assert "The level and the route cannot be predicted for these ids" in result
+        assert not any(word in result for word in (">Critical<", ">Warning<", ">Suppressed<", "Routing:", "Measured:"))
+
+    # The same CVE typed twice, or in lower case, is one CVE.
+    page = browser.get("/thresholds", params={"preview": "1", "ids": f"{CVE}, {CVE.lower()}", "kev": "yes"}).text
+    assert ">Critical<" in page and "cannot be predicted for these ids" not in page
 
 
-@pytest.mark.parametrize("failed", [False, True])
-def test_the_preview_of_a_ghsa_says_that_the_cve_in_its_record_decides(tmp_path, failed):
-    ghsa = "GHSA-aaaa-bbbb-cccc"
-    record = {"id": ghsa, "aliases": [CVE], "database_specific": {"severity": "HIGH" if failed else "CRITICAL"}}
-    base = network(cna=[(7.8, LOCAL)], nvd=[])
-
-    def http(method, url, headers, body):
-        if ghsa in url:
-            return 200, {}, json.dumps(record).encode()
-        return (503, {}, b"") if failed else base(method, url, headers, body)
-
-    state = core.new_state()
-    intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
-    item = core.Item("g1", "Note", "https://vendor.example.com/a", ghsa, NOW, (ghsa,))
-    core.classify_new(
-        state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=TAKEOVER, panel=True
-    )
-    assert state["pending"] == []  # the CVE in the record is a warning in the panel
-
-    browser = client(tmp_path)
-    query = {"preview": "1", "ids": ghsa, "cvss": "8.9" if failed else "9.0"} | (
-        {"lookup_failed": "1"} if failed else {}
-    )
-    result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
-    assert f">{'Warning' if failed else 'Critical'}, if it names no CVE<" in result
-    assert "a pass judges that CVE by its own score and vector" in result
-
-    # With the id and the numbers of that CVE the page answers as the pass did, without the condition.
-    query |= {"ids": f"{CVE} {ghsa}"} if failed else {"ids": f"{CVE} {ghsa}", "cvss": "7.8", "vector": LOCAL}
-    result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
-    assert ">Warning, if no other id is rated higher<" in result
-    assert "recorded in the panel and no message is sent" in result
-    assert "names no CVE" not in result
-
-
-@pytest.mark.parametrize("rule", ["takeover", "cvss"])
-@pytest.mark.parametrize("first", ["GHSA-aaaa-bbbb-cccc", CVE])
-def test_the_preview_of_several_ids_says_that_the_highest_level_decides(tmp_path, first, rule):
-    other = "GHSA-dddd-eeee-ffff"
-    base = network(cna=[(3.9, DOS)], ghsa={"database_specific": {"severity": "LOW"}})
-
-    def http(method, url, headers, body):
-        if other in url:
-            return 200, {}, json.dumps({"id": other, "database_specific": {"severity": "CRITICAL"}}).encode()
-        return base(method, url, headers, body)
-
-    numbers = TAKEOVER if rule == "takeover" else DEFAULT_THRESHOLDS
-    browser = client(tmp_path, f"level_rule: {rule}\n")
-
-    def sent(*ids):
+def test_the_record_of_a_ghsa_decides_what_its_numbers_mean():
+    """Why the preview refuses one: the same severity label gives each level, by what else the record says."""
+    sent = {}
+    for name, record in {
+        "remote": {"severity": [{"type": "CVSS_V3", "score": RCE}]},
+        "denial": {"severity": [{"type": "CVSS_V3", "score": DOS}]},
+        "withdrawn": {"withdrawn": "2099-01-01T00:00:00Z"},
+        "alias": {"aliases": [CVE], "severity": [{"type": "CVSS_V3", "score": RCE}]},
+    }.items():
         state = core.new_state()
+        http = network(cna=[(3.0, MINOR)], nvd=[], ghsa={"database_specific": {"severity": "HIGH"}} | record)
         intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
-        item = core.Item("g1", "Note", "https://vendor.example.com/a", " ".join(ids), NOW, ids)
-        core.classify_new(
-            state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=numbers, panel=True
-        )
-        return [entry["tag"] for entry in state["pending"]]
-
-    def shown(score, *ids):
-        query = {"preview": "1", "ids": " ".join(ids), "cvss": score} | ({"vector": DOS} if score == "3.9" else {})
-        return browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
-
-    assert sent(first) == [] and "no other id" not in shown("3.9", first)
-    assert sent(first, other) == ["critical"]
-    result = shown("3.9", first, other)
-    assert "no other id is rated higher<" in result and "the highest level decides" in result
-    # A critical result needs no such condition: nothing is rated higher.
-    if first != CVE:
-        result = shown("9.0", first, other)
-        assert ">Critical, if it names no CVE<" in result
-
-
-def test_the_preview_states_both_outcomes_when_one_of_several_ghsa_lookups_may_fail(tmp_path):
-    browser = client(tmp_path)
-    ghsa, other = "GHSA-aaaa-bbbb-cccc", "GHSA-dddd-eeee-ffff"
-    base = network(cna=[(7.8, LOCAL)], nvd=[], ghsa={"database_specific": {"severity": "HIGH"}})
-
-    def http(method, url, headers, body):
-        return (503, {}, b"") if other in url else base(method, url, headers, body)
-
-    for ids, sent in ((f"{CVE} {ghsa} {other}", ["warning"]), (f"{CVE} {other}", [])):
-        state = core.new_state()
-        intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
-        item = core.Item("g1", "Note", "https://vendor.example.com/a", ids, NOW, tuple(ids.split()))
+        item = core.Item("g1", "Note", "https://vendor.example.com/a", GHSA, NOW, (GHSA,))
         core.classify_new(
             state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=TAKEOVER, panel=True
         )
-        assert [entry["tag"] for entry in state["pending"]] == sent
-        query = {"preview": "1", "ids": ids, "cvss": "7.8", "vector": LOCAL, "lookup_failed": "1"}
-        result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
-        assert ("sent as a warning if a GHSA lookup failed" in result) is bool(sent)
-        assert ("Routing:" in result) is bool(sent)
-        assert "recorded in the panel" in result
-
-
-@pytest.mark.parametrize("rule", ["takeover", "cvss"])
-@pytest.mark.parametrize(("row", "label"), [((7.8, LOCAL), "HIGH"), ((3.0, MINOR), "LOW")], ids=["high", "low"])
-@pytest.mark.parametrize(("count", "sent"), [(5, []), (6, ["warning"])])
-def test_the_preview_knows_that_a_pass_asks_for_a_limited_number_of_ghsas(tmp_path, count, sent, row, label, rule):
-    names = [CVE, *(f"GHSA-aaaa-bbbb-ccc{digit}" for digit in "23456789"[:count])]
-    base = network(cna=[row], nvd=[])
-
-    def http(method, url, headers, body):
-        if "GHSA-" in url:
-            record = {"id": url.rsplit("/", 1)[1], "database_specific": {"severity": label}}
-            return 200, {}, json.dumps(record).encode()
-        return base(method, url, headers, body)
-
-    state = core.new_state()
-    intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
-    item = core.Item("g1", "Note", "https://vendor.example.com/a", " ".join(names), NOW, tuple(names))
-    numbers = TAKEOVER if rule == "takeover" else DEFAULT_THRESHOLDS
-    core.classify_new(
-        state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=numbers, panel=True
-    )
-    assert [entry["tag"] for entry in state["pending"]] == sent
-    query = {"preview": "1", "ids": " ".join(names), "cvss": str(row[0]), "vector": row[1]}
-    browser = client(tmp_path, f"level_rule: {rule}\n")
-    result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
-    assert ("sent as a warning" in result) is bool(sent)
-    assert ("No message is sent, so nothing is routed." in result) is not bool(sent)
+        sent[name] = [entry["tag"] for entry in state["pending"]]
+    assert sent == {"remote": ["critical"], "denial": [], "withdrawn": ["warning"], "alias": []}
 
 
 def test_the_preview_queues_no_escalation_after_a_failed_lookup(tmp_path):

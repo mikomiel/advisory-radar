@@ -7153,47 +7153,36 @@ def create_app(
         # one, the global block for a source that does not or an id this configuration does not define.
         thresholds = cfg.thresholds_for(source)
         takeover = thresholds.level_rule == "takeover"
-        if "preview" in request.query_params:
-            named = {identifier.upper() for identifier in identifiers if core.GHSA_RE.fullmatch(identifier)}
-            # An advisory whose ids name no CVE is judged by its own score, as ``core.judge`` does.
-            no_cve = bool(identifiers) and not any(core.CVE_RE.fullmatch(identifier) for identifier in identifiers)
-            no_cve = no_cve and not escalation
-            # Only a CVE has KEV, SSVC and EPSS, and without one only a GHSA record that was read has a score.
-            unscored = no_cve and (not named or (lookup_failed and len(named) == 1))
-            score, stated_vector = (None, "") if unscored else (cvss, vector)
-            in_kev = kev_choice == "yes" and not no_cve
-            points = {} if no_cve else {"Automatable": automatable, "Technical Impact": impact}
-            facts = core.CveFacts(
-                score,
-                None if no_cve else ssvc or None,
-                None if no_cve else epss,
-                None,
-                not lookup_failed,
-                remote_unauth=remote,
+        # An escalation is about one CVE, the one its watch entry is keyed by, and names no other identifier.
+        escalated = sorted({identifier.upper() for identifier in identifiers if core.CVE_RE.fullmatch(identifier)})
+        one_cve = not identifiers or {identifier.upper() for identifier in identifiers} == set(escalated[:1])
+        if "preview" in request.query_params and not escalation and not one_cve:
+            # A pass reads the record of each GHSA and vendor id, and ``core.judge`` rates every CVE by its own numbers.
+            # One typed set of numbers cannot stand for them, so the page gives no level instead of a wrong one.
+            result = "<h2>Result</h2>" + _notice(
+                "The level and the route cannot be predicted for these ids. The page looks nothing up, and the numbers "
+                "above are those of one CVE: an advisory-level score is not a CVE measurement. A pass reads the "
+                "records of the other ids, rates every CVE and every advisory without one, and the highest level "
+                "decides. Give exactly one CVE id, or no id.",
+                "warning",
             )
+        elif "preview" in request.query_params:
+            facts = core.CveFacts(cvss, ssvc or None, epss, None, not lookup_failed, remote_unauth=remote)
             if takeover:
                 # The typed score and vector are the one provider statement; without a vector it is an unreadable one.
-                stated = score is not None or stated_vector
+                stated = cvss is not None or vector
+                points = {"Automatable": automatable, "Technical Impact": impact}
                 evidence = {
-                    "cvss": [["preview", "", score, stated_vector]] if stated else [],
+                    "cvss": [["preview", "", cvss, vector]] if stated else [],
                     "ssvc": {point: value for point, value in points.items() if value},
                 }
                 facts = replace(facts, evidence=evidence)
             # An escalation never comes from an unread catalogue alone (``core.reevaluate``).
             kev_known = kev_choice != "unknown" or (takeover and escalation)
-            level, reason = core.level_of(facts, in_kev, kev_known, thresholds=thresholds)
+            level, reason = core.level_of(facts, kev_choice == "yes", kev_known, thresholds=thresholds)
             detail = core.level_detail(facts, kev_known, thresholds=thresholds)
-            if no_cve and score is not None:
-                level, reason, detail = core._ghsa_level(
-                    score, facts.evidence, not lookup_failed, kev_known, thresholds
-                )
-            # A pass asks for a limited number of GHSAs. An advisory that names more is never measured completely, so it
-            # is not suppressed, and the panel does not keep it.
-            too_many = not escalation and len(named) > core.MAX_ITEM_GHSA_LOOKUPS
-            if too_many and level == "suppressed":
-                level, detail = "warning", f"it names more than {core.MAX_ITEM_GHSA_LOOKUPS} GHSA ids"
-            line = core.metrics_line(score, facts.epss, None, facts.ssvc, in_kev)
-            if lookup_failed and not no_cve:  # as the pass marks a CVE it could not measure completely
+            line = core.metrics_line(cvss, epss, None, ssvc or None, kev_choice == "yes")
+            if lookup_failed:  # as the pass marks a CVE it could not measure completely
                 line = core.messages.text(core.DEFAULT_LANGUAGE, "judge.unscored", line=line, count=1)
             # ``core.reevaluate`` queues an escalation for a CVE that now judges critical, or warning with a measured
             # score at or above the floor or a high impact. For any other facts it records the verdict and sends
@@ -7203,22 +7192,10 @@ def create_app(
             # A failed lookup changes nothing for a watched CVE unless the facts already decide it.
             rises = rises and not lookup_failed
             escalates = level == "critical" or (rises and not panel)
-            # An escalation is about one CVE, the one its watch entry is keyed by, and names no other identifier.
-            escalated = sorted({identifier.upper() for identifier in identifiers if core.CVE_RE.fullmatch(identifier)})
             # Without a CVE id and without a score nothing can raise the advisory later, so the panel does not keep it.
-            # Nor does it keep one with a failed lookup, which is not repeated for an advisory without a CVE.
-            measurable = bool(escalated) or (score is not None and not (no_cve and lookup_failed))
-            measurable = measurable and not too_many
+            measurable = bool(escalated) or cvss is not None
             kept = panel and level == "warning" and not escalation and measurable
             fate = "recorded in the panel and no message is sent" if kept else "sent as a warning"
-            # With several GHSAs a real pass cannot keep the warning when one of them did not answer
-            # (``core._stays_measurable``), and the page cannot know which lookup failed.
-            either = kept and lookup_failed and bool(escalated) and len(named) > 1
-            if either:
-                fate = (
-                    "sent as a warning if a GHSA lookup failed, or recorded in the panel with no message "
-                    "if only the CVE lookup failed"
-                )
             decisions = {
                 "kev": "the CVE is in the CISA KEV catalog: exploitation observed in the wild.",
                 "ssvc": "CISA records active exploitation (SSVC).",
@@ -7232,10 +7209,8 @@ def create_app(
                 "login": "the vector says that anyone with a login can attack it over the network, with a high impact "
                 f"on confidentiality or integrity, and the score is at or above {core.LOGIN_CVSS}.",
             }
-            if reason == "takeover" and points == {"Automatable": "yes", "Technical Impact": "total"}:
+            if reason == "takeover" and automatable == "yes" and impact == "total":
                 decisions["takeover"] = "CISA rates it automatable with total impact (SSVC)."
-            # Only a CVE is watched. The record of an advisory without one is not read again.
-            recorded = "recorded" if no_cve else "recorded and watched"
             if reason in decisions:
                 why = decisions[reason]
             elif level == "critical":
@@ -7251,7 +7226,7 @@ def create_app(
                         else "so no escalation is queued"
                     )
                 elif level == "suppressed":
-                    outcome = f"so it is {recorded} and no message is sent"
+                    outcome = "so it is recorded and watched and no message is sent"
                 else:
                     outcome = f"so it is {fate}"
                 why = f"no critical rule matches ({detail}), {outcome}."
@@ -7280,19 +7255,14 @@ def create_app(
             elif level == "suppressed":
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and the item is below the "
-                    f"suppression floor, so it is {recorded} and no message is sent."
+                    "suppression floor, so it is recorded and watched and no message is sent."
                 )
             elif lookup_failed:
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and a lookup failed, so the "
                     f"item cannot be suppressed and is {fate}."
                 )
-            elif too_many:
-                why = (
-                    "no CVE, score or exploitation signal reaches the critical rules, and the item names more than "
-                    f"{core.MAX_ITEM_GHSA_LOOKUPS} GHSA ids, so a pass cannot measure all of them and it is {fate}."
-                )
-            elif score is None:
+            elif cvss is None:
                 # Suppression needs a measured score: without one the item is unknown, not low.
                 why = (
                     "no CVE, score or exploitation signal reaches the critical rules, and no score is known, so "
@@ -7319,7 +7289,7 @@ def create_app(
                     "above to see where it would go.",
                     "warning",
                 )
-            elif level == "suppressed" or (kept and not either):
+            elif level == "suppressed" or kept:
                 # Nothing is sent, so naming a route would describe a message that never exists.
                 destination = "<p class='muted'>No message is sent, so nothing is routed.</p>"
             else:
@@ -7456,32 +7426,9 @@ def create_app(
                             "first message told (its level and its score), which a preview does not read. If it is "
                             "sent, this is where it goes.</p>"
                         )
-            condition, conditions = "", []
-            if no_cve:
-                # A pass reads the CVEs that the OSV record or the advisory page names and judges those. The page asks
-                # no provider, so the answer for the typed ids holds only when there is none.
-                conditions.append("it names no CVE")
-                condition = _notice(
-                    "The ids above name no CVE, and this page looks nothing up. The result and its route are right "
-                    "only if the OSV record and the advisory name no CVE either. If they name one, a pass judges that "
-                    "CVE by its own score and vector, and the level can be different: add the CVE id and its numbers "
-                    "above. KEV, SSVC and EPSS are about a CVE, so they are not used here, and without a CVE only a "
-                    "GHSA record gives a score.",
-                    "warning",
-                )
-            if not escalation and level != "critical" and len({*escalated, *named}) > 1:
-                # ``core.judge`` rates each CVE and each GHSA without one by its own numbers. The highest level wins.
-                conditions.append("no other id is rated higher")
-                condition += _notice(
-                    "A pass rates each CVE and GHSA above by its own numbers, and the highest level decides. This page "
-                    "knows one set of numbers, so the result and its route are right only if they are those of the id "
-                    "with the highest level. Preview the ids one by one to compare them.",
-                    "warning",
-                )
-            if conditions:
-                label += ", if " + " and ".join(conditions)
             result = (
-                "<h2>Result</h2>" + condition + f"<p>{_badge(label, tone)} {esc(why)}</p>"
+                "<h2>Result</h2>"
+                f"<p>{_badge(label, tone)} {esc(why)}</p>"
                 f"<p class='muted small'>Measured: <code>{esc(line)}</code></p>" + destination
             )
         if takeover:

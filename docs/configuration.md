@@ -317,11 +317,9 @@ it used, and reads the live configuration without writing anything, so the link 
 Under `takeover` it also takes CISA's Automatable and Technical Impact values, judges that one
 vector (CVSS 3.x or 4.0) and assumes that no other provider gave one. Tick *a lookup failed* to preview a CVE that could
 not be measured completely. The login setting is the one in force, not an input of the page.
-With ids that name no CVE, for example only a GHSA id, the result is for an advisory that names no CVE, and the page says
-so. KEV, SSVC and EPSS are then not used, and the score counts only as that of a GHSA. If the OSV record or the advisory
-names a CVE, a pass judges that CVE instead: add its id and numbers to preview it. With no id at all, the numbers are
-judged as those of one CVE. With several CVE or GHSA ids, a pass rates each by its own numbers and the highest level
-decides, so a result below critical holds only if no other id is rated higher, and the page says so.
+The page previews one CVE: give its id, or no id. For a GHSA id, a vendor id or several CVE ids it says that the level and
+the route cannot be predicted. A pass reads the records of those ids and rates each CVE by its own numbers, and the page
+looks nothing up.
 A route that matches on identifiers needs them: without one the page says the destination
 cannot be predicted rather than guessing. A numeric or `kev` predicate needs the advisory's
 CVE id for the same reason: the classifier records a score per CVE it judged, so an
