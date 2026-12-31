@@ -1486,7 +1486,7 @@ def test_a_redacted_route_field_keeps_a_saved_value_and_copies_none_from_the_yam
         assert "[redacted]" not in page.overlay_file.read_text()
     else:
         assert response.status_code == 400
-        assert f"routes[1]: match.{key} holds [redacted]" in response.text
+        assert f"routes[1]: match.{key} holds a configured secret" in response.text
         assert not page.overlay_file.exists()
 
 
@@ -1495,8 +1495,22 @@ def test_display_text_that_matches_no_stored_route_value_is_refused(tmp_path, ro
     page = Page(tmp_path, body=_routed("source", "HOOK-KEY-VALUE"))
     response = page.post("/config/routes", **{f"route:{row}:source": typed, f"route:{row}:notifiers": "ops"})
     assert response.status_code == 400
-    assert f"routes[{row}]: match.source holds [redacted]" in response.text
+    assert f"routes[{row}]: match.source holds a configured secret" in response.text
     assert "HOOK-KEY-VALUE" not in response.text and not page.overlay_file.exists()
+
+
+@pytest.mark.parametrize(
+    ("key", "typed", "secret"),
+    [("source", "HOOK-KEY-VALUE", "HOOK-KEY-VALUE"), ("ids", "HOOK-KEY-VALUE*", "HOOK-KEY-VALUE")]
+    + [(key, "0.4375", "0.4375") for key in ("min_cvss", "epss_gte")],
+)
+@pytest.mark.parametrize("written", [True, False], ids=["the value of the YAML", "a new value"])
+def test_a_typed_secret_never_enters_the_settings_file(tmp_path, key, typed, secret, written):
+    page = Page(tmp_path, body=_routed(key, typed) if written else CONFIG, extra_env={"HOOK_KEY": secret})
+    response = page.post("/config/routes", **{f"route:1:{key}": typed, "route:1:notifiers": "ops"})
+    assert response.status_code == 400
+    assert f"routes[1]: match.{key} holds a configured secret" in response.text
+    assert secret not in response.text and not page.overlay_file.exists()
 
 
 def test_a_refused_routes_form_keeps_each_row_beside_its_stored_rule(tmp_path):
@@ -1533,7 +1547,7 @@ def test_a_redacted_route_field_can_be_replaced(tmp_path):
         pytest.param(
             "/config/routes",
             {"route:1:source": "[redacted]", "route:1:notifiers": "ops"},
-            "holds [redacted]",
+            "holds a configured secret",
             id="routes: display text",
         ),
         pytest.param(

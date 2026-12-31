@@ -5411,18 +5411,18 @@ def create_app(
             stored = configured[index - 1] if isinstance(configured, list) and index <= len(configured) else None
             stored = stored.get("match") if isinstance(stored, dict) else None
             stored = stored if isinstance(stored, dict) else {}
-            # The inputs show redacted text. An untouched one keeps a value that the settings file already has. A
-            # value of the YAML is not copied: it holds a credential, and the settings file must not get one.
+            # The inputs show redacted text. An untouched one keeps a value that the settings file already has. Any
+            # other value that holds a credential, typed or of the YAML, is refused: the file must not get one.
             for key in ("source", "product", "ids", "min_cvss", "epss_gte"):
                 value = first(form, f"{prefix}:{key}").strip()
                 written = str(stored.get(key, ""))
                 shown = pipeline.redact(written, secrets)
-                if saved is not None and shown != written and value == shown.strip():
+                if saved is not None and shown != written and value in (shown.strip(), written):
                     match[key] = stored[key]
-                elif "[redacted]" in value and value != written:
+                elif value != written and "[redacted]" in value or pipeline.redact(value, secrets) != value:
                     unshowable = unshowable or (
-                        f"routes[{index}]: match.{key} holds [redacted], the text shown in place of a secret; "
-                        "type the real value, or change the routes in the YAML"
+                        f"routes[{index}]: match.{key} holds a configured secret, or [redacted] in place of one; "
+                        "use another value, or change the routes in the YAML"
                     )
                     match[key] = value
             for key in ("source", "tag", "product", "ids"):
