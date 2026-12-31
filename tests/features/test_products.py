@@ -382,20 +382,32 @@ def test_a_stale_page_writes_nothing(panel, tmp_path):
         (web_module.ConfigError("too <b>large</b>"), 400),
     ],
 )
-def test_a_failed_second_step_is_named_and_can_be_repeated(panel, tmp_path, monkeypatch, error, status):
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_failed_second_step_takes_the_first_one_back(panel, tmp_path, monkeypatch, error, status, listed):
     def fail(*args, **kwargs):
         raise error
 
+    before = write_scope(tmp_path) if listed else None
     with monkeypatch.context() as patch:
         patch.setattr(web_module, "save_settings", fail)
         failed = pick(panel, product="n8n")
     assert failed.status_code == status
-    assert "Step 1 of 2, the watchlist: saved (products added: 1)" in failed.text
-    assert "Step 2 of 2, the sources, failed" in failed.text and "too <b>" not in failed.text
-    assert [row["id"] for row in read_scope(tmp_path)["products"]] == ["n8n"] and not added_urls(tmp_path)
-    url = "https://community.n8n.io/c/security-advisories/40.rss"
-    assert pick(panel, feed=f"n8n {url}").status_code == 303
-    assert added_urls(tmp_path) == [url]
+    assert "Nothing was changed" in failed.text and "too <b>" not in failed.text
+    assert (read_scope(tmp_path) if scope_path(tmp_path).exists() else None) == before
+    assert not added_urls(tmp_path)
+    assert pick(panel, product="n8n").status_code == 303
+    assert added_urls(tmp_path) == ["https://community.n8n.io/c/security-advisories/40.rss"]
+
+
+def test_a_first_step_that_cannot_be_taken_back_is_named(panel, tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        write_scope(tmp_path, excluded_products=["redis"])  # another writer, so there is nothing safe to put back
+        raise OSError("disk full")
+
+    monkeypatch.setattr(web_module, "save_settings", fail)
+    failed = pick(panel, product="n8n")
+    assert "it could not be undone" in failed.text and "Step 2 of 2, the sources, failed" in failed.text
+    assert read_scope(tmp_path)["excluded_products"] == ["redis"]
 
 
 def test_a_missing_or_wrong_form_token_is_refused(panel, tmp_path):

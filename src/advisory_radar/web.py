@@ -6542,9 +6542,10 @@ def create_app(
             if new_feeds and (runtime.config_path is None or runtime.overlay_path is None):
                 return refuse("this instance has no configuration file, so it cannot store a source.")
 
+            written = ""
             if scope != document:
                 try:
-                    watchlist.save_watchlist(target, lambda _current: scope, expected=expected)
+                    written = watchlist.save_watchlist(target, lambda _current: scope, expected=expected)
                 except watchlist.StaleDocument:
                     return changed()
                 except SourceError as exc:
@@ -6559,12 +6560,36 @@ def create_app(
                     )
             added = len(picked - present)
 
+            def undo_step_one() -> bool:
+                """Whether the watchlist is as it was: a product without its feeds looks covered and is not."""
+                try:
+                    if not written:
+                        return True
+                    if document is not None:
+                        watchlist.save_watchlist(target, lambda _current: document, expected=written)
+                        return True
+                    _, current = saved_scope()
+                    if current is None or watchlist.digest(current) != written:
+                        return False
+                    target.resolve().unlink()
+                    return True
+                except (watchlist.StaleDocument, SourceError, OSError):
+                    return False
+
             def sources_failed(reason: str, status_code: int = 400):
-                step_one = "saved" if scope != document else "needed no change"
+                if undo_step_one():
+                    return page(
+                        "Not saved",
+                        _notice(f"The sources could not be saved: {esc(reason)}. Nothing was changed.", "critical")
+                        + "<p>Open <a href='/watchlist/products'>the product picker</a> again to repeat it.</p>",
+                        active="/watchlist",
+                        actions=sign_out_form(request),
+                        status_code=status_code,
+                    )
                 return page(
                     "Sources not saved",
                     _notice(
-                        f"Step 1 of 2, the watchlist: {step_one} (products added: {added}). "
+                        f"Step 1 of 2, the watchlist: saved (products added: {added}), and it could not be undone. "
                         f"<b>Step 2 of 2, the sources, failed</b>: {esc(reason)}",
                         "critical",
                     )
