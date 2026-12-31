@@ -815,7 +815,7 @@ def on_record(age_days: int, outcome: str = "delivered", tag: str = "warning", c
         ("delivered", "critical", "sent as critical (2026-04-04)", "Example Server advisory"),
         ("dropped", "warning", "recorded (2026-04-04)", "Example Server advisory"),
         ("backlog", "", "recorded as older news and not sent (2026-04-04)", LATE),
-        ("suppressed", "", "recorded as LOW and not sent (2026-04-04)", LATE),
+        ("suppressed", "", "recorded and not sent (2026-04-04)", LATE),
     ],
 )
 def test_a_kev_addition_long_after_the_watch_ended_is_reported_exactly_once(tmp_path, outcome, tag, quoted, title):
@@ -839,7 +839,7 @@ def test_a_kev_addition_long_after_the_watch_ended_is_reported_exactly_once(tmp_
     [
         ("critical", "sent as critical (2026-04-04)"),
         ("warning", "sent as a warning (2026-04-04)"),
-        ("suppressed", "recorded as LOW and not sent (2026-04-04)"),
+        ("suppressed", "recorded and not sent (2026-04-04)"),
         (None, "recorded (2026-04-04)"),
     ],
 )
