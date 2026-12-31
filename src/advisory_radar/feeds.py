@@ -559,6 +559,9 @@ def _rss_2_export(root: ET.Element) -> FeedExport:
     return FeedExport(tuple(items), False)
 
 
+_PHP_PAGE_RE = re.compile(r"https?://((?:www\.)?php\.net/[\w./-]+)\Z", re.ASCII)
+
+
 def _atom_export(root: ET.Element) -> FeedExport:
     channel_title = _atom_text(root.find(f"{_ATOM}title"))
     # Only an alternate link is a public site. A rel="self" link is the subscription URL and can carry a
@@ -576,12 +579,12 @@ def _atom_export(root: ET.Element) -> FeedExport:
                 link = candidate.get("href", "")
                 break
         if not link:
-            # Out-of-line content (RFC 4287 §4.1.3): php.net's release entries name their page only here.
+            # Out-of-line content (RFC 4287 §4.1.3): php.net's release entries name their page only here. It is no link
+            # for a reader and can hold a feed credential, so no other host's is taken, and none with a query.
             content = node.find(f"{_ATOM}content")
-            source = content.get("src", "") if content is not None else ""
-            if source.startswith(("http://", "https://")):
-                # php.net spells these pages ``http://``, and a message prints only https links.
-                link = re.sub(r"^http://(?=(?:www\.)?php\.net/)", "https://", source)
+            page = _PHP_PAGE_RE.match(content.get("src", "")) if content is not None else None
+            if page:
+                link = f"https://{page[1]}"  # php.net spells it ``http://``, and a message prints only https links
         guid = _raw_text(node.find(f"{_ATOM}id")) or link
         title = _atom_text(node.find(f"{_ATOM}title"))
         if not guid or not title:

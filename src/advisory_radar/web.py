@@ -5853,6 +5853,7 @@ def create_app(
                 ("link", "Link"),
                 ("source_title", "Feed title"),
                 ("summary", "Summary"),
+                ("ids", "Identifiers, when a webhook declares them"),
             )
         )
         return (
@@ -5881,7 +5882,7 @@ def create_app(
             values["link"],
             values["summary"],
             None,
-            core.extract_ids(values["title"], values["summary"], values["link"]),  # as a feed entry gets them
+            core.extract_ids(values["title"], values["summary"], values["link"], values["ids"]),  # as a source does
             source_title=values["source_title"],
         )
         matched = core.matched_products(item, policy)
@@ -5987,7 +5988,7 @@ def create_app(
         params = request.query_params
         # As typed, not trimmed: the pass reads an advisory's own text, and the Debian rule anchors its title, so a
         # preview that tidied the input would answer for an advisory the pass would judge differently.
-        values = {name: params.get(name) or "" for name in ("title", "link", "source_title", "summary")}
+        values = {name: params.get(name) or "" for name in ("title", "link", "source_title", "summary", "ids")}
         notices = ""
         if saved is not None:
             notices += _notice(f"Scope <code>{esc(saved)}</code> saved. The next pass reads it.", "ok")

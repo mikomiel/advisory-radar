@@ -358,6 +358,9 @@ def test_the_preview_answers_with_the_rule_the_pass_applies(tmp_path):
     for link, verdict in (("https://nginx.org/a", "Out of scope"), ("https://nginx.org/CVE-2099-0001", "In scope")):
         page = client.get("/watchlist", params={"preview": "1", "title": "node.js module released", "link": link})
         assert verdict in page.text
+    news = {"preview": "1", "title": "node.js module released", "link": "https://nginx.org/a"}
+    declared = client.get("/watchlist", params={**news, "ids": "GHSA-2222-3333-4444"})
+    assert "In scope" in declared.text, "a webhook can declare what its text does not name"
     exclusions = write_scope(tmp_path / "excluding.json", excluded_products=["nodejs"])
     client, _ = make_client(tmp_path, exclusions)
     sign_in(client)
