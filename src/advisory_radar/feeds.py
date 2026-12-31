@@ -646,6 +646,9 @@ def _validators_of(response_headers: Mapping[str, str]) -> dict[str, str]:
 #: could split a configured secret and leave a prefix that redaction no longer recognises.
 MAX_LOCATION_CHARS = 200
 _REDIRECT_STATUSES = frozenset({301, 302, 307, 308})
+#: The only authority an error shows: a host name or a bracketed IPv6 literal, with an optional port. Any other
+#: spelling can carry a percent-encoded password that log redaction does not recognise.
+_PLAIN_AUTHORITY = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?")
 
 
 def _shown_location(location: str) -> str:
@@ -654,9 +657,12 @@ def _shown_location(location: str) -> str:
         parts = urllib.parse.urlsplit(location.strip())
     except ValueError:
         return "<invalid URL>"
-    if parts.scheme not in ("", "http", "https") or (parts.scheme and not parts.netloc) or "@" in parts.path:
+    path = urllib.parse.unquote(parts.path)
+    if parts.scheme not in ("", "http", "https") or (parts.scheme and not parts.netloc) or "@" in path:
         return "<invalid URL>"  # the userinfo of a malformed value sits in its path
     host = parts.netloc.rpartition("@")[2]
+    if parts.netloc and not _PLAIN_AUTHORITY.fullmatch(host):
+        return "<an address that cannot be shown>"
     shown = log_safe(urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", "")))
     if len(shown) > MAX_LOCATION_CHARS:
         origin = log_safe(urllib.parse.urlunsplit((parts.scheme, host, "", "", "")))

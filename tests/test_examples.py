@@ -153,6 +153,8 @@ def test_preset_watchlist_installed_before_first_pass_scopes_queue(preset, expec
     )
     assert code == 0
     assert f"watchlist: saved ({expected_products} product(s))" in capsys.readouterr().out
+    readme = (EXAMPLES / preset / "README.md").read_text(encoding="utf-8")
+    assert re.findall(r"saved \((\d+) product\(s\)\)", readme) == [str(expected_products)]
 
     policy = load_policy(tmp_path / "watchlist.json")
     watched_pkg = policy.debian_source_packages[0]

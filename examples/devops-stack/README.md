@@ -22,7 +22,7 @@ Starter configuration for teams operating Linux hosts, OpenSSH, OpenSSL, systemd
    chmod 600 .env
    ```
 
-3. Create the container and its `advisory-radar-data` volume without starting the scheduler, copy `watchlist.json` into container `/data` (do not copy to host `/data`), then start the stack and verify `check` reports `saved (13 product(s))` instead of `default`:
+3. Create the container and its `advisory-radar-data` volume without starting the scheduler, copy `watchlist.json` into container `/data` (do not copy to host `/data`), then start the stack and verify `check` reports `saved (14 product(s))` instead of `default`:
 
    ```bash
    docker compose create

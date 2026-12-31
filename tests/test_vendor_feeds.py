@@ -6,8 +6,8 @@ import datetime
 
 import pytest
 
-from advisory_radar import core, feeds, messages
-from advisory_radar.config import DEFAULT_THRESHOLDS
+from advisory_radar import core, feeds, messages, pipeline
+from advisory_radar.config import DEFAULT_THRESHOLDS, load_config
 from advisory_radar.pipeline import redact
 from advisory_radar.sources import RssSource
 
@@ -151,3 +151,78 @@ def test_a_malformed_location_shows_no_userinfo(location):
 def test_a_redirected_freshrss_names_its_location():
     with pytest.raises(feeds.FeedError, match="FreshRSS answered HTTP 301.*https://rss.example.com/api/"):
         feeds.fetch_feed(lambda *a: (301, {"Location": "https://rss.example.com/api/?t=x"}, b""), "http://rss", "t")
+
+
+# Built from parts so that the file holds no credential-like literal.
+ENCODED_AUTHORITY = "%3A".join(("user", "hunter2")) + "%40moved.example.com"
+UNSHOWN = "redirect not followed, Location: <an address that cannot be shown>"
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        f"https://{ENCODED_AUTHORITY}/f",
+        f"//{ENCODED_AUTHORITY}/f",
+        f"https://u@{ENCODED_AUTHORITY}/f",
+        f"///{ENCODED_AUTHORITY}/f",
+        ENCODED_AUTHORITY,
+    ],
+)
+def test_an_encoded_authority_is_not_shown_by_any_reader(location):
+    redirect = (301, {"Location": location}, b"")
+    page = b'<html><head><link rel="alternate" type="application/rss+xml" href="/f.xml"></head></html>'
+    first = b'{"version": "https://jsonfeed.org/version/1.1", "next_url": "/2", "items": []}'
+    url = "https://old.example.com/feed"
+    calls = {
+        "freshrss": lambda: feeds.fetch_feed(lambda *a: redirect, url, "t"),
+        "rss": lambda: feeds.fetch_rss(lambda *a: redirect, url),
+        "any": lambda: feeds.fetch_any(lambda *a: redirect, url),
+        "discovery": lambda: feeds.fetch_any(lambda m, u, *a: (200, {}, page) if u == url else redirect, url),
+        "pagination": lambda: feeds.fetch_any_pages(
+            lambda m, u, *a: (200, {}, first) if u == url else redirect, url, follow_next=True
+        ),
+    }
+    for name, call in calls.items():
+        with pytest.raises((feeds.FeedError, feeds.RssError)) as error:
+            call()
+        assert "hunter2" not in str(error.value), name
+        assert str(error.value).endswith((UNSHOWN, "Location: <invalid URL>")), name
+
+
+def test_a_pass_does_not_store_or_log_an_encoded_authority(tmp_path, caplog):
+    config = tmp_path / "config.yml"
+    config.write_text(
+        f"state_path: {tmp_path}/state.json\n"
+        "sources:\n  - {id: moved, type: rss, url: 'https://old.example.com/feed'}\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(config, {})
+
+    def http(method, url, headers=None, body=None):
+        return 301, {"Location": f"https://{ENCODED_AUTHORITY}/f"}, b""
+
+    pipeline.run_pass(
+        cfg,
+        [RssSource("moved", "https://old.example.com/feed")],
+        [],
+        http=http,
+        clock=lambda: float(NOW),
+        sleep=lambda s: None,
+    )
+    saved = str(cfg.store().load())
+    assert "cannot be shown" in saved
+    assert "hunter2" not in saved
+    assert "hunter2" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("location", "shown"),
+    [
+        ("https://moved.example.com:8443/f", "https://moved.example.com:8443/f"),
+        ("https://[2001:db8::1]:8443/f", "https://[2001:db8::1]:8443/f"),
+        ("https://moved_example/f", "<an address that cannot be shown>"),
+        ("https://moved.example.com:x1/f", "<an address that cannot be shown>"),
+    ],
+)
+def test_only_a_plain_host_is_shown(location, shown):
+    assert feeds._shown_location(location) == shown
