@@ -209,7 +209,7 @@ def test_a_reference_inside_a_longer_value_is_stored_and_sent_literally(secure):
 def test_an_unusable_value_is_refused_in_words_and_never_given_back(secure, kind, values, reason):
     refused = save(secure, **new_fields(kind, values=values))
     assert refused.status_code == 400 and reason in refused.text
-    assert "The credential fields are empty again: type their values again." in refused.text
+    assert "A credential field that is empty again has to be filled in again." in refused.text
     form = block(refused.text, "id='new-notifier'", "id='routes'")
     assert "name='new:id' value='n'" in form
     assert re.findall(r"type='password' name='([^']+)' value='([^']*)'", form) == [
@@ -312,6 +312,16 @@ def test_a_notifier_the_yaml_defines_gets_no_credential_field_and_no_removal(tmp
         assert refused.status_code == 400 and reason in refused.text
         assert NEW not in refused.text and OLD not in refused.text
         assert files(page) == (None, None)
+
+
+def test_a_refused_save_gives_the_reference_of_a_yaml_notifier_back(tmp_path):
+    page = browser(tmp_path, body=ONE_YAML)
+    broken = {"new:id": "n", "new:type": "gotify"}
+    for posted, shown in (("${ELSEWHERE}", "${ELSEWHERE}"), (NEW, ""), ("", "")):
+        refused = save(page, **{"enabled:hook": "1", "field:hook:secret": posted, **broken})
+        assert refused.status_code == 400 and NEW not in refused.text
+        assert f"name='field:hook:secret' value='{shown}'" in notifier_rows(refused.text)["hook"]
+        assert ("has to be filled in again" in refused.text) == bool(posted)
 
 
 # --- where a value may be typed --------------------------------------------------------------------------------

@@ -5563,14 +5563,14 @@ def create_app(
     def refuse_notifier(request: Request, form: dict[str, list[str]], message: str):
         """The configuration page again, with the notifier form as it was submitted and the reason it was refused.
 
-        A typed credential is not part of what is given back, so the page says that it has to be typed again.
+        A typed credential is not part of what is given back, so the page says that it has to be typed again. A whole
+        reference is: some rows have a reference field even when others take a typed value, and an empty one clears it.
         """
         draft = {name: value for name, value in form_draft(form).items() if not _credential_field(name)}
         entered = {name: first(form, name).strip() for name in form if _credential_field(name)}
-        if typed_secret_refusal(request):  # the fields are reference fields here, and a reference is given back
-            draft.update((name, value) for name, value in entered.items() if is_reference(value))
-        elif any(entered.values()):
-            message = f"{sentence(message)} The credential fields are empty again: type their values again."
+        draft.update((name, value) for name, value in entered.items() if is_reference(value))
+        if any(entered.values()) and not typed_secret_refusal(request):
+            message = f"{sentence(message)} A credential field that is empty again has to be filled in again."
         return render_config(request, draft=draft, draft_section="notifiers", problem=message, status_code=400)
 
     def notifier_users(base: dict, identifier: str) -> list[str]:
