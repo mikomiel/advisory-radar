@@ -230,7 +230,13 @@ def digest(document: object) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def save_watchlist(path: Path, build: Callable[[dict | None], dict], *, expected: str) -> str:
+def save_watchlist(
+    path: Path,
+    build: Callable[[dict | None], dict],
+    *,
+    expected: str,
+    before_write: Callable[[], None] | None = None,
+) -> str:
     """Validate, then atomically replace the document; returns the digest of what was written.
 
     ``build`` turns the document this save replaces (``None`` when there is none) into the one to write. It runs
@@ -242,6 +248,9 @@ def save_watchlist(path: Path, build: Callable[[dict | None], dict], *, expected
     replace an edit it never saw is refused instead of overwriting it. The target is read before it is
     replaced, so a path that points at another document -- the state file, the settings overlay -- is refused
     rather than overwritten with a watchlist.
+
+    ``before_write`` runs under the lock when nothing can refuse the document any more, right before it is replaced.
+    A caller that saves a second document with it does that there; raising keeps the watchlist as it is.
 
     The read, the check and the replacement happen under one lock on ``<document>.lock``, which is what makes the
     check mean anything: two processes that both read the same digest would otherwise both pass it and the later
@@ -284,5 +293,7 @@ def save_watchlist(path: Path, build: Callable[[dict | None], dict], *, expected
                 f"the watchlist would be {len(payload.encode('utf-8'))} bytes, more than the "
                 f"{MAX_WATCHLIST_BYTES} a save accepts; shorten a product's aliases or domains"
             )
+        if before_write is not None:
+            before_write()
         save_json(target, document)
         return digest(document)

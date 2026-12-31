@@ -62,11 +62,14 @@ is there. All other rows, packages and exclusions of a saved list stay, and the 
 
 ## When a save is refused
 
-The watchlist is saved first and the sources second. A page that is out of date, a list larger than
-16 KiB or a refused feed address writes nothing. If the sources cannot be saved, the watchlist is put
-back as it was. After a crash between the two steps, or when that is not possible, the products are in
-the list without their feeds. Open the picker again: it names every listed product whose security feed is not among your sources, and you
-can tick the missing feeds.
+A page that is out of date, a list larger than 16 KiB, a refused feed address or a settings file that
+cannot be written changes nothing. The sources are saved first and the watchlist right after them. If
+only the second write fails, or the program stops between the two, you have the new sources, and the
+picker still shows the products as not ticked. Tick them again to finish. Until then, the new sources
+use your list as it was; without a list, every advisory they carry is in scope.
+
+The picker also names every listed product whose security feed is not among your sources, for example
+because you removed the source. Tick the feed to add it.
 
 ## What the catalogue does not promise
 

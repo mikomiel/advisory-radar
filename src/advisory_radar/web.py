@@ -2541,6 +2541,14 @@ def _product_rows(products: Sequence[Mapping[str, object]]) -> str:
     return "".join(rows)
 
 
+class _SourcesRefused(Exception):
+    """The product picker's sources were not saved; carries the page that says why."""
+
+    def __init__(self, response):
+        super().__init__("sources refused")
+        self.response = response
+
+
 class _BadForm(ValueError):
     """A submitted form this page did not issue: refused with a message rather than guessed at."""
 
@@ -4721,6 +4729,15 @@ def create_app(
             "enabled notifier. <a href='/thresholds?kind=escalation'>Preview where an escalation goes.</a></p>"
         )
 
+    def apply_overlay(revision: int, values: list[str]) -> None:
+        """Make a saved overlay live; ``values`` are the secrets to keep out of the log."""
+        try:
+            runtime.reload(blocking=False)
+        except LockBusy:
+            LOG.info("settings revision %d saved; a pass holds the lock, so it is not live yet", revision)
+        except (ConfigError, SourceError, StoreUnavailable) as exc:
+            LOG.warning("settings revision %d saved but not applied: %s", revision, pipeline.redact(str(exc), values))
+
     def commit_overlay(
         request: Request,
         overlay: dict,
@@ -4728,6 +4745,7 @@ def create_app(
         notice: str = "",
         refuse: Callable[[str], HTMLResponse] | None = None,
         check: Callable[[list[str]], str] | None = None,
+        apply: bool = True,
     ):
         """Validate, build, save and apply one overlay; nothing is written when any step refuses.
 
@@ -4742,7 +4760,7 @@ def create_app(
         for -- validation, a build, or the file's own rules -- and draws the page the caller wants instead of the
         bare "Not saved" one, so a form can give itself back with what was typed. ``check`` goes with it: it gets the
         secrets of the live and of the new configuration right before the write and returns why the overlay must not
-        be written, or an empty string.
+        be written, or an empty string. ``apply=False`` leaves the reload to the caller, who calls ``apply_overlay``.
         """
         if runtime.config_path is None or runtime.overlay_path is None:
             return page(
@@ -4805,16 +4823,8 @@ def create_app(
                 actions=sign_out_form(request),
                 status_code=400,
             )
-        try:
-            runtime.reload(blocking=False)
-        except LockBusy:
-            LOG.info("settings revision %d saved; a pass holds the lock, so it is not live yet", stored["revision"])
-        except (ConfigError, SourceError, StoreUnavailable) as exc:
-            LOG.warning(
-                "settings revision %d saved but not applied: %s",
-                stored["revision"],
-                pipeline.redact(str(exc), values),
-            )
+        if apply:
+            apply_overlay(stored["revision"], values)
         if notice:
             return page(
                 "Sources imported",
@@ -6375,7 +6385,6 @@ def create_app(
                 ),
                 "warning",
             )
-        # Also what an interrupted save leaves behind: the products are written first, their feeds second.
         lacking = [
             product.name
             for product in catalogue.products
@@ -6443,11 +6452,12 @@ def create_app(
 
     @app.post("/watchlist/products", dependencies=[Depends(require_csrf)])
     def save_product_picks(request: Request):
-        """Add the ticked products to the scope, then their feeds to the sources.
+        """Add the feeds of the ticked products to the sources, then the products to the scope.
 
-        The scope is first because sources without a scope would judge everything they carry. The two documents are
-        not one transaction, so everything that can refuse is asked before the first write, and a failure of the
-        second write says that the first one stands.
+        The two documents are not one transaction. Everything that can refuse is asked before the first write, and
+        the scope is last: a product in the list without its feeds would look covered and bring no alert, while an
+        interrupted save leaves it unticked here. The new sources go live only after the scope is written, because
+        without a scope they would judge everything they carry.
         """
         if not require_auth(request):
             return RedirectResponse("/login", status_code=303)
@@ -6504,7 +6514,6 @@ def create_app(
             except SourceError as exc:
                 return refuse(esc(exc))
             expected = first(form, "scope")
-            # All three before the first write: the watchlist is written before the overlay checks its own revision.
             if (
                 revision != saved_revision
                 or first(form, "fingerprint") != form_fingerprint(base)
@@ -6542,66 +6551,23 @@ def create_app(
             if new_feeds and (runtime.config_path is None or runtime.overlay_path is None):
                 return refuse("this instance has no configuration file, so it cannot store a source.")
 
-            written = ""
-            if scope != document:
-                try:
-                    written = watchlist.save_watchlist(target, lambda _current: scope, expected=expected)
-                except watchlist.StaleDocument:
-                    return changed()
-                except SourceError as exc:
-                    return refuse(
-                        f"step 1 of 2, the watchlist, was refused: {esc(exc)}. Tick fewer products, or remove rows "
-                        "on <a href='/watchlist'>the watchlist</a>."
-                    )
-                except OSError as exc:
-                    return refuse(
-                        f"step 1 of 2 failed: <code>{esc(target)}</code> cannot be written ({esc(exc)}). Point "
-                        "<code>watchlist:</code> at a file on the writable data volume."
-                    )
             added = len(picked - present)
-
-            def undo_step_one() -> bool:
-                """Whether the watchlist is as it was: a product without its feeds looks covered and is not."""
-                try:
-                    if not written:
-                        return True
-                    if document is not None:
-                        watchlist.save_watchlist(target, lambda _current: document, expected=written)
-                        return True
-                    _, current = saved_scope()
-                    if current is None or watchlist.digest(current) != written:
-                        return False
-                    target.resolve().unlink()
-                    return True
-                except (watchlist.StaleDocument, SourceError, OSError):
-                    return False
+            sources_saved = False
 
             def sources_failed(reason: str, status_code: int = 400):
-                if undo_step_one():
-                    return page(
-                        "Not saved",
-                        _notice(f"The sources could not be saved: {esc(reason)}. Nothing was changed.", "critical")
-                        + "<p>Open <a href='/watchlist/products'>the product picker</a> again to repeat it.</p>",
-                        active="/watchlist",
-                        actions=sign_out_form(request),
-                        status_code=status_code,
-                    )
                 return page(
-                    "Sources not saved",
-                    _notice(
-                        f"Step 1 of 2, the watchlist: saved (products added: {added}), and it could not be undone. "
-                        f"<b>Step 2 of 2, the sources, failed</b>: {esc(reason)}",
-                        "critical",
-                    )
-                    + "<p>The products in your list have no new source yet. Open <a href='/watchlist/products'>the "
-                    "product picker</a> again: it shows these products as present, and their missing feeds can be "
-                    "ticked there.</p>",
+                    "Not saved",
+                    _notice(f"The sources could not be saved: {esc(reason)}. Nothing was changed.", "critical")
+                    + "<p>Open <a href='/watchlist/products'>the product picker</a> again to repeat it.</p>",
                     active="/watchlist",
                     actions=sign_out_form(request),
                     status_code=status_code,
                 )
 
-            if new_feeds:
+            def save_sources() -> None:
+                nonlocal sources_saved
+                if not new_feeds:
+                    return
                 taken = effective_plugin_ids(overlay)
                 entries = [entry for entry in (overlay.get("sources_added") or []) if isinstance(entry, dict)]
                 for url in new_feeds:
@@ -6610,13 +6576,50 @@ def create_app(
                     entries.append(entry)
                 overlay["sources_added"] = entries
                 try:
-                    result = commit_overlay(request, overlay, refuse=sources_failed)
+                    result = commit_overlay(request, overlay, refuse=sources_failed, apply=False)
                 except OSError as exc:
-                    return sources_failed(f"the settings file cannot be written ({exc})", 500)
+                    result = sources_failed(f"the settings file cannot be written ({exc})", 500)
                 if result.status_code == 409:
-                    return sources_failed("the configuration changed since this page was loaded", 409)
+                    result = sources_failed("the configuration changed since this page was loaded", 409)
                 if result.status_code != 303:
-                    return result
+                    raise _SourcesRefused(result)
+                sources_saved = True
+
+            try:
+                if scope != document:
+                    watchlist.save_watchlist(
+                        target, lambda _current: scope, expected=expected, before_write=save_sources
+                    )
+                else:
+                    save_sources()
+            except _SourcesRefused as exc:
+                return exc.response
+            except watchlist.StaleDocument:
+                return changed()
+            except SourceError as exc:
+                return refuse(
+                    f"the watchlist was refused: {esc(exc)}. Tick fewer products, or remove rows on "
+                    "<a href='/watchlist'>the watchlist</a>."
+                )
+            except OSError as exc:
+                reason = (
+                    f"<code>{esc(target)}</code> cannot be written ({esc(exc)}). Point <code>watchlist:</code> at a "
+                    "file on the writable data volume."
+                )
+                if not sources_saved:
+                    return refuse(reason)
+                return page(
+                    "Products not saved",
+                    _notice(f"The new sources were saved, but <b>the products were not</b>: {reason}", "critical")
+                    + "<p>Your watchlist is as it was. Open <a href='/watchlist/products'>the product picker</a> "
+                    "again and tick the products again.</p>",
+                    active="/watchlist",
+                    actions=sign_out_form(request),
+                    status_code=500,
+                )
+            finally:
+                if sources_saved:
+                    apply_overlay(saved_revision + 1, list(secret_values(runtime.cfg)))
         return RedirectResponse(
             f"/watchlist/products?products_added={added}&sources_added={len(new_feeds)}"
             + ("&narrowed=1" if narrowed else ""),

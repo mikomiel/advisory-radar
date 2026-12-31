@@ -243,8 +243,7 @@ def test_the_packages_of_a_product_the_catalogue_does_not_know_are_not_dropped(p
     assert read_scope(tmp_path)["debian_source_packages"] == ["*"]
 
 
-def test_an_interrupted_save_is_visible_and_can_be_finished(panel, tmp_path):
-    """The products are written first, so this is what a crash before the second write leaves."""
+def test_a_listed_product_without_its_security_feed_is_named(panel, tmp_path):
     write_scope(tmp_path, products=[{"id": "openssl", "aliases": ["openssl"], "domains": []}])
     text = "a security feed of theirs is not among your sources"
     assert text in panel.get("/watchlist/products").text
@@ -324,7 +323,7 @@ def test_a_list_over_the_size_cap_is_refused_and_keeps_the_ticks(panel, tmp_path
     )
     refused = pick(panel, product=["nginx", "jenkins"])
     assert refused.status_code == 400
-    assert "step 1 of 2" in refused.text and str(watchlist.MAX_WATCHLIST_BYTES) in refused.text
+    assert "the watchlist was refused" in refused.text and str(watchlist.MAX_WATCHLIST_BYTES) in refused.text
     assert "value='nginx' checked" in refused.text
     assert read_scope(tmp_path) == before and not added_urls(tmp_path)
 
@@ -383,7 +382,7 @@ def test_a_stale_page_writes_nothing(panel, tmp_path):
     ],
 )
 @pytest.mark.parametrize("listed", [True, False])
-def test_a_failed_second_step_takes_the_first_one_back(panel, tmp_path, monkeypatch, error, status, listed):
+def test_sources_that_cannot_be_saved_change_nothing(panel, tmp_path, monkeypatch, error, status, listed):
     def fail(*args, **kwargs):
         raise error
 
@@ -399,15 +398,36 @@ def test_a_failed_second_step_takes_the_first_one_back(panel, tmp_path, monkeypa
     assert added_urls(tmp_path) == ["https://community.n8n.io/c/security-advisories/40.rss"]
 
 
-def test_a_first_step_that_cannot_be_taken_back_is_named(panel, tmp_path, monkeypatch):
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_save_that_stops_between_the_writes_never_shows_a_product_as_covered(panel, tmp_path, monkeypatch, listed):
+    before = write_scope(tmp_path) if listed else None
+    url = "https://community.n8n.io/c/security-advisories/40.rss"
+
     def fail(*args, **kwargs):
-        write_scope(tmp_path, excluded_products=["redis"])  # another writer, so there is nothing safe to put back
+        assert added_urls(tmp_path) == [url], "the sources are on the disk before the products"
         raise OSError("disk full")
 
-    monkeypatch.setattr(web_module, "save_settings", fail)
-    failed = pick(panel, product="n8n")
-    assert "it could not be undone" in failed.text and "Step 2 of 2, the sources, failed" in failed.text
-    assert read_scope(tmp_path)["excluded_products"] == ["redis"]
+    with monkeypatch.context() as patch:
+        patch.setattr(watchlist, "save_json", fail)
+        failed = pick(panel, product="n8n")
+    assert failed.status_code == 500 and "the products were not" in failed.text
+    assert (read_scope(tmp_path) if scope_path(tmp_path).exists() else None) == before
+    assert "name='product' value='n8n'" in panel.get("/watchlist/products").text
+    assert pick(panel, product="n8n").status_code == 303
+    assert "n8n" in [row["id"] for row in read_scope(tmp_path)["products"]] and added_urls(tmp_path) == [url]
+
+
+def test_the_new_sources_go_live_after_the_products_are_written(panel, tmp_path, monkeypatch):
+    listed = []
+    reload = Runtime.reload
+
+    def watched(self, **kwargs):
+        listed.append([row["id"] for row in read_scope(tmp_path)["products"]])
+        return reload(self, **kwargs)
+
+    monkeypatch.setattr(Runtime, "reload", watched)
+    assert pick(panel, product="n8n").status_code == 303
+    assert listed == [["n8n"]]
 
 
 def test_a_missing_or_wrong_form_token_is_refused(panel, tmp_path):
