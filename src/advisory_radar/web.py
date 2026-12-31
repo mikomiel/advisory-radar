@@ -7181,8 +7181,19 @@ def create_app(
             # Without a CVE id and without a score nothing can raise the advisory later, so the panel does not keep it.
             # Nor does it keep one with a failed lookup, which is not repeated for an advisory without a CVE.
             measurable = bool(escalated) or (cvss is not None and not (no_cve and lookup_failed))
+            # A pass asks for a limited number of GHSAs, so an advisory that names more is never measured completely.
+            named = {identifier.upper() for identifier in identifiers if core.GHSA_RE.fullmatch(identifier)}
+            measurable = measurable and len(named) <= core.MAX_ITEM_GHSA_LOOKUPS
             kept = panel and level == "warning" and not escalation and measurable
             fate = "recorded in the panel and no message is sent" if kept else "sent as a warning"
+            # With several GHSAs a real pass cannot keep the warning when one of them did not answer
+            # (``core._stays_measurable``), and the page cannot know which lookup failed.
+            either = kept and lookup_failed and bool(escalated) and len(named) > 1
+            if either:
+                fate = (
+                    "sent as a warning if a GHSA lookup failed, or recorded in the panel with no message "
+                    "if only the CVE lookup failed"
+                )
             decisions = {
                 "kev": "the CVE is in the CISA KEV catalog: exploitation observed in the wild.",
                 "ssvc": "CISA records active exploitation (SSVC).",
@@ -7276,7 +7287,7 @@ def create_app(
                     "above to see where it would go.",
                     "warning",
                 )
-            elif level == "suppressed" or kept:
+            elif level == "suppressed" or (kept and not either):
                 # Nothing is sent, so naming a route would describe a message that never exists.
                 destination = "<p class='muted'>No message is sent, so nothing is routed.</p>"
             else:

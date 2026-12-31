@@ -404,6 +404,53 @@ def test_the_preview_of_an_advisory_without_a_cve_answers_as_a_real_pass_does(tm
         assert ("no message is sent" in result) is (tag is None) and "CVEs unscored" not in result
 
 
+def test_the_preview_states_both_outcomes_when_one_of_several_ghsa_lookups_may_fail(tmp_path):
+    browser = client(tmp_path)
+    ghsa, other = "GHSA-aaaa-bbbb-cccc", "GHSA-dddd-eeee-ffff"
+    base = network(cna=[(7.8, LOCAL)], nvd=[], ghsa={"database_specific": {"severity": "HIGH"}})
+
+    def http(method, url, headers, body):
+        return (503, {}, b"") if other in url else base(method, url, headers, body)
+
+    for ids, sent in ((f"{CVE} {ghsa} {other}", ["warning"]), (f"{CVE} {other}", [])):
+        state = core.new_state()
+        intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
+        item = core.Item("g1", "Note", "https://vendor.example.com/a", ids, NOW, tuple(ids.split()))
+        core.classify_new(
+            state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=TAKEOVER, panel=True
+        )
+        assert [entry["tag"] for entry in state["pending"]] == sent
+        query = {"preview": "1", "ids": ids, "cvss": "7.8", "vector": LOCAL, "lookup_failed": "1"}
+        result = browser.get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
+        assert ("sent as a warning if a GHSA lookup failed" in result) is bool(sent)
+        assert ("Routing:" in result) is bool(sent)
+        assert "recorded in the panel" in result
+
+
+@pytest.mark.parametrize(("count", "sent"), [(5, []), (6, ["warning"])])
+def test_the_preview_knows_that_a_pass_asks_for_a_limited_number_of_ghsas(tmp_path, count, sent):
+    names = [CVE, *(f"GHSA-aaaa-bbbb-ccc{digit}" for digit in "23456789"[:count])]
+    base = network(cna=[(7.8, LOCAL)], nvd=[])
+
+    def http(method, url, headers, body):
+        if "GHSA-" in url:
+            record = {"id": url.rsplit("/", 1)[1], "database_specific": {"severity": "HIGH"}}
+            return 200, {}, json.dumps(record).encode()
+        return base(method, url, headers, body)
+
+    state = core.new_state()
+    intel = core.Intel(http, state["cache"], lambda: float(NOW), lambda seconds: None)
+    item = core.Item("g1", "Note", "https://vendor.example.com/a", " ".join(names), NOW, tuple(names))
+    core.classify_new(
+        state, [item], intel, frozenset(), True, NOW, "", Policy((), (), ()), thresholds=TAKEOVER, panel=True
+    )
+    assert [entry["tag"] for entry in state["pending"]] == sent
+    query = {"preview": "1", "ids": " ".join(names), "cvss": "7.8", "vector": LOCAL}
+    result = client(tmp_path).get("/thresholds", params=query).text.split("<h2>Result</h2>")[1]
+    assert ("sent as a warning" in result) is bool(sent)
+    assert ("recorded in the panel" in result) is not bool(sent)
+
+
 def test_the_preview_queues_no_escalation_after_a_failed_lookup(tmp_path):
     query = {"preview": "1", "ids": CVE, "cvss": "7.8", "vector": LOCAL, "kind": "escalation", "lookup_failed": "1"}
     for body in ("warnings: immediately\n", "warnings: immediately\nlevel_rule: cvss\n"):
