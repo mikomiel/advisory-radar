@@ -85,11 +85,11 @@ _EN = {
     "digest.title.other": "digest of {count} advisories",
     "digest.untitled": "(untitled advisory)",
     "digest.omitted": "(+{count} more not listed)",
-    # An Adobe Commerce bulletin. Its link keeps the label it has always had.
+    # An Adobe Commerce bulletin. Its link names the bulletin, not a generic advisory.
     "adobe.decision": (
         "**Decision needed:** check whether downstream users must be notified (patching may be on their side)"
     ),
-    "label.adobe_link": "Biuletyn",
+    "label.adobe_link": "Bulletin",
     "adobe.label.bulletin": "Adobe bulletin",
     "adobe.label.priority": "Adobe priority",
     "adobe.label.cvss": "Highest CVSS",

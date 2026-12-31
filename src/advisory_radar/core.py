@@ -186,6 +186,8 @@ MAX_ADOBE_FIELD = 700
 
 #: The canonical packaged watchlist preserves the legacy sender's package scope.
 NGINX_KEYWORDS = ("cve-", "security", "vulnerab")
+#: What a GitLab patch release without security fixes says of itself.
+GITLAB_NO_SECURITY_FIXES = "not include any security fixes"
 
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 CWE_RE = re.compile(r"CWE-[0-9]{1,6}")
@@ -208,9 +210,6 @@ PHP_RELEASE_RE = re.compile(rf"^PHP ({PHP_VERSION}) [Rr]eleased")
 PHP_SECURITY_TITLE_RE = re.compile(r"\bsecurity release\b", re.IGNORECASE)
 #: The only link hosts whose release titles are trusted to name a PHP version.
 PHP_HOSTS = frozenset({"php.net", "www.php.net"})
-#: nodejs.org's vulnerability feed: ``Wednesday, October 21, 2026 Security Releases``. Title only; an "OpenSSL ...
-#: Assessment" or a HashDoS post is not a release and keeps the feed's own text.
-NODEJS_SECURITY_TITLE_RE = re.compile(r"\bsecurity releases?\b", re.IGNORECASE)
 #: The only link host trusted to name a Node.js vulnerability post, and the only path shape (group 1 is the slug). The
 #: whole path must match, so a longer path or a traversal never qualifies.
 NODEJS_HOST = "nodejs.org"
@@ -305,19 +304,19 @@ def php_announcement(title: str, link: str) -> bool:
     )
 
 
-def nodejs_slug(title: str, link: str) -> str | None:
-    """The slug of the nodejs.org post a Node.js security release item links to (``october-2026-security-releases``).
+def nodejs_slug(link: str) -> str | None:
+    """The slug of the nodejs.org vulnerability post an item links to (``october-2026-security-releases``).
 
-    The link host must be exactly ``nodejs.org`` and its whole path ``/en/blog/vulnerability/<slug>``; the title must
-    say ``Security Releases``. The query, the fragment and the scheme are ignored, and the page is fetched from
-    ``NODEJS_VULN_URL`` plus the slug, never from the link.
+    The link host must be exactly ``nodejs.org`` and its whole path ``/en/blog/vulnerability/<slug>``. The title is
+    not read: the path already says the post is about a vulnerability. The query, the fragment and the scheme are
+    ignored, and the page is fetched from ``NODEJS_VULN_URL`` plus the slug, never from the link.
     """
     try:
         parts = urllib.parse.urlsplit(link)
     except ValueError:  # a malformed link is simply not a nodejs.org post
         return None
     match = NODEJS_PATH_RE.fullmatch(parts.path) if (parts.hostname or "").lower() == NODEJS_HOST else None
-    return match.group(1) if match and NODEJS_SECURITY_TITLE_RE.search(title) else None
+    return match.group(1) if match else None
 
 
 def _items(export: FeedExport) -> list[Item]:
@@ -382,7 +381,10 @@ def _scope_of(item: Item) -> tuple[str, str]:
     """The link host and the text that a product, wanted or excluded, is matched against."""
     if getattr(item, "title_only", False):  # a parsed ``FeedEntry`` is filtered too and has no such field
         return "", item.title
-    return _host(item.link), f"{item.title} {item.summary} {item.source_title}"
+    text = f"{item.title} {item.summary} {item.source_title}"
+    if match := DSA_RE.match(item.title):
+        text += f" {match.group(2)} - security update"  # one form for aliases: some feeds write the title with "--"
+    return _host(item.link), text
 
 
 def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
@@ -423,11 +425,19 @@ def filter_reason(item: Item, policy: Policy) -> str:
         return ""
     if policy.products and not matched_products(item, policy):
         return "no-product-match"
+    # An identifier makes a post an advisory, also one that only a structured field names.
     if host == "nginx.org" or host.endswith(".nginx.org"):
         text = f"{item.title} {item.summary}".lower()
-        if not any(keyword in text for keyword in NGINX_KEYWORDS):
+        if not item.explicit and not any(keyword in text for keyword in NGINX_KEYWORDS):
             return "nginx-keyword"
         return ""
+    if host == "docs.gitlab.com":  # its feed lists every patch release
+        text = f"{item.title} {item.summary}".lower()
+        # What the vendor says of the release counts more than a CVE of an earlier one that the post mentions.
+        if GITLAB_NO_SECURITY_FIXES in text or not (
+            item.explicit or any(keyword in text for keyword in NGINX_KEYWORDS)
+        ):
+            return "gitlab-no-security-fix"
     return ""
 
 
@@ -1797,11 +1807,14 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
         "outcome": outcome,
     }
     # The message's claim clock travels with the snapshot. A queue entry queued before ``queued_at`` existed
-    # still has its first attempt, and dropping that would hand its identifiers to a message queued later.
+    # still has its first attempt, and dropping that would hand its identifiers to a message queued later. Such a clock
+    # is later than the true one, and ``queued_late`` says so.
     for key in ("queued_at", "first_attempt_at"):
         stamp = entry.get(key)
         if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
             snapshot["queued_at"] = stamp
+            if key != "queued_at" or entry.get("queued_late"):
+                snapshot["queued_late"] = True
             break
     told = _kev_cves(entry)
     if told is not None:
@@ -2138,6 +2151,25 @@ def seen_claim_time(record: object, deliveries: object) -> int:
             return stamp
     at = source.get("at")
     return at if isinstance(at, int) and not isinstance(at, bool) else 0
+
+
+def _first_sight_is_exact(record: Mapping, deliveries: Mapping) -> bool:
+    """Whether :func:`seen_claim_time` is when the CVE was first seen, and not only a later moment.
+
+    A message queued by a release without ``queued_at`` left its first attempt, release or delivery time.
+    """
+    if record.get("outcome") not in ("delivered", "dropped"):
+        return True  # recorded when it was judged, without a message
+    snapshot = deliveries.get(record.get("delivery"))
+    return isinstance(snapshot, dict) and "queued_at" in snapshot and not snapshot.get("queued_late")
+
+
+def _left_scope(event: Mapping, policy: Policy | None) -> bool:
+    """Whether the products a delivered message was matched by are now excluded or no longer in the watchlist."""
+    matched = set(_stored_list(event.get("products")))
+    if policy is None or not policy.products or not matched:
+        return False
+    return bool(matched & set(policy.excluded_products)) or not matched & {product.id for product in policy.products}
 
 
 def _queue_time(entry: object) -> int:
@@ -2498,7 +2530,7 @@ def classify_new(
         # A fault leaves it unseen too, and starts its ENRICH_RETRY_SECONDS clock (see ``_enrichment_wait``).
         dsa = dsa_id(item.title)
         php = php_release(item.title, item.link)
-        node = None if dsa or php else nodejs_slug(item.title, item.link)
+        node = None if dsa or php else nodejs_slug(item.link)
         # A php.net "Critical PHP Security Release" news entry names no id and no version: it is enriched by its day.
         day = (
             _day(item.published)
@@ -3030,6 +3062,7 @@ def sweep_kev(
     thresholds: Thresholds,
     source_thresholds: Mapping[str, Thresholds] | None = None,
     language: str = DEFAULT_LANGUAGE,
+    policy: Policy | None = None,
     fresh: bool = False,
     limit: int = KEV_SWEEP_PER_PASS,
 ) -> list[str]:
@@ -3043,7 +3076,11 @@ def sweep_kev(
     Nothing is marked when a message is queued. The delivery events are the record of what was told
     (``_kev_reported``), and a message in the queue or the parked list still owes its own. A dropped message counts
     too: the operator who dropped it has seen it. An event that an earlier release wrote does not say which CVEs it
-    named as listed, so it does not count: a second message costs less than a KEV addition nobody hears about.
+    named as listed, so it does not count: a second message costs less than a KEV addition nobody hears about. For the
+    same reason a CVE whose first sight is not known exactly (``_first_sight_is_exact``) is taken as seen before it.
+
+    ``policy`` is the scope in force: a CVE is left out when the products its message was matched by have left it. A CVE
+    on record without such a match is kept, because nothing says which product it is about.
 
     ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
     when its CVE went on record after ``dateAdded``, or as already listed (``_unsent``).
@@ -3067,8 +3104,10 @@ def sweep_kev(
         if not isinstance(record, dict) or record.get("outcome") == "filtered":
             continue
         # The first sight is when the first message was queued: quiet hours may have held it past the addition.
-        late = record.get("kev") is not True and day >= seen_claim_time(record, deliveries) // DAY
-        if fresh or late:
+        late = record.get("kev") is not True and (
+            day >= seen_claim_time(record, deliveries) // DAY or not _first_sight_is_exact(record, deliveries)
+        )
+        if (fresh or late) and not _left_scope(deliveries.get(record.get("delivery")) or {}, policy):
             owed[cve] = day
     if not owed:
         return []
@@ -3444,6 +3483,10 @@ def adobe_pass(
     fresh = outstanding[:MAX_ADOBE_NEW]
     followed = 0
     queued = 0
+    # Another bulletin can hold the same CVE, and the ``kev`` source reports one itself when this pass was off or failed
+    # for too long.
+    reported = _kev_reported(state)
+    reported.update(cve for record in seen.values() for cve in _stored_list(record.get("kev_told")))
     for bulletin in bulletins:
         record = seen.get(bulletin.apsb)
         if record is None:
@@ -3456,9 +3499,8 @@ def adobe_pass(
             continue
         if not listed or record["exploited"]:
             continue
-        # The ``kev`` source reports a CVE itself when this pass was off or failed for too long.
-        reported = {*_stored_list(record.get("kev_told")), *_kev_reported(state)}
         news = [cve for cve in listed if cve not in reported]
+        reported.update(news)
         record["kev_told"] = listed  # kept here, because the delivery events are pruned
         if news:
             state["pending"].append(_queued(_adobe_kev_message(bulletin, news, language), now))
@@ -4121,7 +4163,7 @@ def _released(entry: dict) -> dict:
         for key in ("first_attempt_at", "parked_at"):
             stamp = entry.get(key)
             if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
-                released["queued_at"] = stamp
+                released |= {"queued_at": stamp, "queued_late": True}
                 break
     return released
 

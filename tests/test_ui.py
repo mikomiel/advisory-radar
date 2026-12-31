@@ -854,6 +854,7 @@ def test_a_delivered_message_records_the_snapshot_and_keeps_the_first_record():
         # The message's claim clock travels with the snapshot; this entry predates ``queued_at``, so the
         # first attempt is the best clock it has.
         "queued_at": NOW - 300,
+        "queued_late": True,
     }
     assert "body" not in delivery, "the rendered message body is not stored"
 
