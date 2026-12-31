@@ -384,6 +384,13 @@ def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     return tuple(sorted(product.id for product in policy.products if _matches_product(text, host, product)))
 
 
+def _names_excluded(text: str, host: str, policy: Policy) -> bool:
+    by_id = {product.id: product for product in policy.products}
+    # An exclusion may name a product the scope does not define.
+    excluded = (by_id.get(name) or Product(name, (), (), False) for name in policy.excluded_products)
+    return any(_matches_product(text, host, product) for product in excluded)
+
+
 def filter_reason(item: Item, policy: Policy) -> str:
     """Why this item is outside the configured scope, or ``""`` when it is inside it.
 
@@ -395,13 +402,8 @@ def filter_reason(item: Item, policy: Policy) -> str:
     page that explains a scope cannot disagree with the pass that applies it.
     """
     host, text = _scope_of(item)
-    by_id = {product.id: product for product in policy.products}
-    for excluded in policy.excluded_products:
-        product = by_id.get(excluded)
-        if product is None:  # an exclusion may name a product the scope does not define
-            product = Product(excluded, (), (), False)
-        if _matches_product(text, host, product):
-            return "excluded-product"
+    if _names_excluded(text, host, policy):
+        return "excluded-product"
     if host == "lists.debian.org" or item.title.startswith("DSA-"):
         match = DSA_RE.match(item.title)
         if not match:
@@ -1915,13 +1917,16 @@ def _first_sight_is_exact(record: Mapping, deliveries: Mapping) -> bool:
 
 
 def _left_scope(event: Mapping, policy: Policy | None) -> bool:
-    """Whether the products a delivered message was matched by are now excluded or no longer in the watchlist."""
-    matched = set(_stored_list(event.get("products")))
-    if policy is None or not matched:
+    """Whether a delivered message is about a product that is now excluded or no longer in the watchlist.
+
+    Exclusions are matched as for a new item, on the ids it was matched by, its heading and its link.
+    """
+    if policy is None:
         return False
-    if matched & set(policy.excluded_products):  # an exclusion counts without a product list too
+    matched = _stored_list(event.get("products"))
+    if _names_excluded(f"{' '.join(matched)} {event.get('source') or ''}", _host(event.get("link") or ""), policy):
         return True
-    return bool(policy.products) and not matched & {product.id for product in policy.products}
+    return bool(matched and policy.products) and not set(matched) & {product.id for product in policy.products}
 
 
 def _queue_time(entry: object) -> int:
@@ -2820,7 +2825,7 @@ def sweep_kev(
     same reason a CVE whose first sight is not known exactly (``_first_sight_is_exact``) is taken as seen before it.
 
     ``policy`` is the scope in force: a CVE is left out when the products its message was matched by have left it. A CVE
-    on record without such a match is kept, because nothing says which product it is about.
+    on record without a message is kept, because nothing says which product it is about.
 
     ``fresh`` says that ``added`` holds only rows the ``kev`` source has just found to be new. Such a row is news even
     when its CVE went on record after ``dateAdded``, or as already listed (``_backlog_record``).
@@ -2835,8 +2840,9 @@ def sweep_kev(
     waiting_entries = (*state["pending"], *state.get("parked", ()))
     unsent = {identifier for entry in waiting_entries for identifier in entry["ids"]} if fresh else set()
     owed: dict[str, int] = {}
+    held = set(_stored_list(state.get("kev_waiting")))  # the bound held these back: their time does not run out
     for cve, day in added.items():
-        if not fresh and now // DAY - day > KEV_SWEEP_DAYS:
+        if not fresh and now // DAY - day > KEV_SWEEP_DAYS and cve not in held:
             continue
         record = state["seen"].get(cve)
         if record is None and cve in unsent:
@@ -2849,8 +2855,6 @@ def sweep_kev(
         )
         if (fresh or late) and not _left_scope(deliveries.get(record.get("delivery")) or {}, policy):
             owed[cve] = day
-    if not owed:
-        return []
 
     def rules(cve: str, event: dict) -> Thresholds:
         return _entry_thresholds(state["watch"].get(cve) or event, thresholds, source_thresholds)
@@ -2896,6 +2900,8 @@ def sweep_kev(
             language=language,
         )
     waiting = [cve for cve in ordered if cve not in ready]
+    if added and not fresh:  # an empty catalogue was not read, so it settles nothing
+        state["kev_waiting"] = waiting
     if waiting:
         LOG.info("kev: %d more late addition(s) wait for the next pass", len(waiting))
     return waiting
