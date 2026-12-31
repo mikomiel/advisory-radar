@@ -10,7 +10,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 
 from . import applicability, core, enrichment, inventory, retention, watchlist
-from .budget import CLASSIFY_STAGE, FETCH_STAGE, KEV_SHARE, BudgetedHttp, PassBudget
+from .budget import CLASSIFY_STAGE, FETCH_STAGE, KEV_SHARE, UNSCORED_SHARE, BudgetedHttp, PassBudget
 from .config import Config, secret_values
 from .http import Http, RedactFilter, log_safe, urllib_http
 from .kev import load_kev
@@ -873,6 +873,22 @@ def _run_pass(
     elif adobe_status == "cut":
         cut_short += 1
     _set_deferred(state, deferred_ids)
+    # The new CVEs without a score come last, with the NVD requests that everything else left and a small share of the
+    # time, because the messages already queued wait for them.
+    with upstream.at_most(UNSCORED_SHARE):
+        core.reevaluate(
+            state,
+            intel,
+            kev,
+            kev_known,
+            now,
+            "",
+            thresholds=cfg.thresholds,
+            source_thresholds=cfg.source_thresholds,
+            unscored=True,
+            **language_kwargs,
+        )
+    core.record_kev(state, kev, kev_known, kev_added, now)
 
     # Also a gap that an earlier pass found: the source is broken until it ends, even when this pass did not read it.
     gap = any(source.id in window_gaps for source in sources)
