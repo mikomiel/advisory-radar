@@ -87,3 +87,17 @@ An entry records a decision. The linked issue says whether a release contains it
 - **Rejected:** Patch management. Ticket workflows.
 - **Evidence:** [Roadmap](../roadmap.md#not-planned), [#101](https://github.com/mikomiel/advisory-radar/issues/101), [#102](https://github.com/mikomiel/advisory-radar/issues/102).
 - **Revisit when:** Repeated messages about handled advisories turn out to be a problem.
+
+## WONT-009: An upgrade does not repeat KEV alerts that the old release may have sent
+
+- **Status:** active, 2027-01-01
+- **Decision:** A critical message of a release that did not record what it said about KEV counts as the report of an
+  addition dated on the same day or earlier. We accept that one "now exploited" message can be missing after the
+  upgrade, when that release sent the CVE as critical for another reason. The
+  [configuration page](../configuration.md#after-the-window-late-kev-additions) lists the cases.
+- **Why:** The stored message does not say which of the two it was. In that case the reader already got a critical
+  message about the CVE, and its page shows the KEV entry. The other choice repeats every addition of the last 30 days
+  on each upgrade: up to 72 messages in a test, with real news waiting behind them.
+- **Rejected:** One repeat of each such addition, with a warning in the update notes.
+- **Evidence:** [#336](https://github.com/mikomiel/advisory-radar/pull/336), WONT-006, [Late KEV additions](../configuration.md#after-the-window-late-kev-additions).
+- **Revisit when:** No supported upgrade starts from 0.8.0 or older.

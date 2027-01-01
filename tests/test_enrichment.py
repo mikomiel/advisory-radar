@@ -781,6 +781,7 @@ class Listed(Scored):
 
 
 LATE = "CVE-2099-1001"
+OTHER = "CVE-2099-1002"
 
 
 def on_record(age_days: int, outcome: str = "delivered", tag: str = "warning", cve: str = LATE, **event) -> dict:
@@ -1137,12 +1138,20 @@ def test_a_refused_or_parked_escalation_for_another_reason_does_not_silence_the_
     ("record", "expected"),
     [
         (on_record(0, "delivered", "critical", kev_cves=[LATE]), []),
-        # An earlier release wrote no ``kev_cves``, so nothing proves that its message named the addition.
-        (on_record(0, "delivered", "critical", kev_cves=None), [LATE]),
-        (on_record(0, "delivered", "critical", kev_cves=None, scores={LATE: 5.0}), [LATE]),
+        (on_record(0, "delivered", "critical"), [LATE]),
+        # An earlier release wrote no ``kev_cves``. It made every listed CVE critical, so its level and its day answer.
+        (on_record(0, "delivered", "critical", kev_cves=None), []),
+        (on_record(0, "dropped", "critical", kev_cves=None), []),
+        (on_record(1, "delivered", "critical", kev_cves=None), [LATE]),
+        (on_record(0, "delivered", "warning", kev_cves=None), [LATE]),
+        (on_record(0, "delivered", "critical", kev_cves=None, queued_at=None), [LATE]),
+        # Its queue time was copied from a later moment, so the message may be older than the addition.
+        (on_record(0, "delivered", "critical", kev_cves=None, queued_late=True), [LATE]),
+        (on_record(0, "delivered", "critical", kev_cves=None, levels={LATE: "warning", OTHER: "critical"}), [LATE]),
+        (on_record(0, "delivered", "critical", kev_cves=None, cves=[LATE, OTHER], levels={LATE: "critical"}), []),
     ],
 )
-def test_a_first_message_counts_only_when_it_says_that_it_named_the_addition(tmp_path, record, expected):
+def test_a_first_message_counts_when_it_reported_the_addition(tmp_path, record, expected):
     prepare(tmp_path, **record)
     clock = Clock()
     net = Listed(clock, **{LATE: 0})
@@ -1150,13 +1159,13 @@ def test_a_first_message_counts_only_when_it_says_that_it_named_the_addition(tmp
     assert net.told() == expected
 
 
-@pytest.mark.parametrize("delivered", [True, False])
-def test_a_kev_escalation_of_an_earlier_release_is_reported_once_more_after_it_was_delivered(tmp_path, delivered):
-    record = on_record(10)
+@pytest.mark.parametrize("outcome", ["delivered", "dropped", "waiting"])
+def test_a_kev_escalation_of_an_earlier_release_is_not_repeated(tmp_path, outcome):
+    record = on_record(10, kev_cves=None)
     escalation = {"kind": "escalation", "tag": "critical", "ids": [LATE], "cves": [LATE], "levels": {}, "source": "s"}
     escalation |= {"title": "t", "link": "", "queued_at": NOW - 2 * DAY}
-    if delivered:
-        record["deliveries"]["d2"] = {**escalation, "at": NOW - 2 * DAY, "outcome": "delivered"}
+    if outcome != "waiting":
+        record["deliveries"]["d2"] = {**escalation, "at": NOW - 2 * DAY, "outcome": outcome}
     else:
         record["pending"] = [{**escalation, "body": "b", "kev": True}]
     prepare(tmp_path, **record)
@@ -1164,7 +1173,19 @@ def test_a_kev_escalation_of_an_earlier_release_is_reported_once_more_after_it_w
     net = Listed(clock, **{LATE: 2})
     cfg = config(tmp_path, ids=("a",))
     assert run(cfg, net, clock) == run(cfg, net, clock) == 0
-    assert net.told() == [LATE]
+    assert net.told() == ([LATE] if outcome == "waiting" else [])
+
+
+def test_a_waiting_message_of_an_earlier_release_about_two_cves_reports_the_addition(tmp_path):
+    """Delivering it must not mark its queue time as unsure: that would send the addition again in the next pass."""
+    entry = {"kind": "new", "tag": "critical", "ids": [LATE, OTHER], "cves": [LATE, OTHER], "source": "s", "kev": True}
+    entry |= {"levels": {LATE: "critical", OTHER: "warning"}, "title": "t", "link": "", "queued_at": NOW, "body": "b"}
+    prepare(tmp_path, pending=[entry])
+    clock = Clock()
+    net = Listed(clock, **{LATE: 0})
+    cfg = config(tmp_path, ids=("a",))
+    assert run(cfg, net, clock) == run(cfg, net, clock) == 0
+    assert [post["kind"] for post in net.posts] == ["new"]
 
 
 def test_a_catalogue_without_days_sends_nothing_and_an_unreadable_one_uses_the_days_it_cached(tmp_path):
@@ -1956,6 +1977,24 @@ def test_the_sweep_does_not_repeat_what_a_bulletin_reported(tmp_path, first_mess
         assert run(cfg, http, clock) == 0
     kinds = [post["kind"] for post in net.posts]
     assert sorted(kinds) == sorted(["adobe" if first_message else "adobe-kev", *["escalation"] * len(others)])
+
+
+@pytest.mark.parametrize("outcome", ["delivered", "dropped"])
+def test_a_bulletin_does_not_repeat_the_kev_report_of_an_earlier_release(tmp_path, outcome):
+    """The message named two CVEs: one as critical, which was the addition, and one as a warning, which was not."""
+    cfg, net, http, clock = adobe_setup(tmp_path)
+    state = stored(tmp_path)
+    event = {"kind": "new", "tag": "critical", "cves": [LATE, OTHER], "levels": {LATE: "critical", OTHER: "warning"}}
+    event |= {"ids": [LATE, OTHER], "source": "s", "title": "t", "link": "", "queued_at": NOW, "at": NOW}
+    state["deliveries"] = {"d1": event | {"outcome": outcome}}
+    state["seen"] |= {cve: {"at": NOW, "outcome": outcome, "delivery": "d1"} for cve in (LATE, OTHER)}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    http.listed = {"APSB99-01": [LATE], "APSB99-02": ["CVE-2099-1003", OTHER]}
+    net.rows += [kev_row(LATE, 0), kev_row("CVE-2099-1003", 0)]
+    for _ in range(2):
+        assert run(cfg, http, clock) == 0
+    [follow_up] = net.posts
+    assert (follow_up["kind"], follow_up["ids"]) == ("adobe-kev", ["APSB99-02"]), "only what was not reported"
 
 
 def test_a_cve_of_two_bulletins_is_reported_once(tmp_path):
