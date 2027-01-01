@@ -361,6 +361,20 @@ def _source_windows(state: dict) -> dict:
     return state.setdefault("windows", {})
 
 
+def _has_work(window: SourceWindow | None, carried: object, policy: core.Policy, claimed: set[str]) -> bool:
+    """Whether a source may have something to queue: a carried item, or one in scope that nothing owns yet.
+
+    Ownership is read as ``core.classify_new`` reads it before any lookup. An item that only a lookup would settle
+    counts as work, which gives the other sources a smaller share and never loses anything.
+    """
+    return bool(carried) or any(
+        f"src:{item.guid}" not in claimed
+        and not (item.explicit and claimed.issuperset(item.explicit))
+        and core.passes_filter(item, policy)
+        for item in (window.items if window is not None else ())
+    )
+
+
 def _add_estimates(
     cfg: Config, state: dict, wanted: Sequence[tuple[str, str]], http: Http, remaining: Callable[[], float], now: int
 ) -> None:
@@ -705,6 +719,15 @@ def _run_pass(
     # What the state already owns, read once: an out-of-scope webhook retry must not record a disposition for
     # an identifier that a queued or parked message owns and will report itself.
     claimed_before = core._claimed(state)
+    # A source with nothing to queue leaves its share to the ones that have news. The larger share divides only the
+    # room that is free now, so a busy source cannot use up the room of the next one.
+    working = sum(
+        source.id not in (state.get("seeded") or {})
+        or _has_work(window, carried.get(source.id), policy, claimed_before)
+        for source, window in units
+    )
+    free = core.DELIVERY_CAP - sum(core._sendable(entry, now, cfg.quiet_hours) for entry in state["pending"])
+    share = max(1, core.DELIVERY_CAP // max(1, len(units)), free // max(1, working))
     budget_carried = 0
     unmeasured: list[tuple[str, str]] | None = [] if cfg.decision_model else None
     for source, window in units:
@@ -770,7 +793,7 @@ def _run_pass(
             now,
             host,
             policy,
-            share=max(1, core.DELIVERY_CAP // max(1, len(units))),
+            share=share,
             trusted=trusted,
             # Recorded on every queued message so routing can match on the source and its products.
             source_id=source.id,
