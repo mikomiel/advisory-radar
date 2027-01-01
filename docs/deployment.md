@@ -1064,10 +1064,10 @@ deferred work.
 
 The UI screenshots are written by an opt-in script, never by the application:
 `uv run --with playwright python scripts/capture_screenshots.py` (add
-`--output-dir` to write elsewhere) builds a demo configuration and state in a temporary
-directory, serves the app on `127.0.0.1` with a throwaway token and captures the seven pages
-through the real login form (`dashboard`, `inbox`, `alerts`, `parked`, `config`,
-`watchlist` and `runs`). Playwright is not a project dependency; install the browser once with
+`--output-dir` to write elsewhere) runs real passes over made-up feeds in a temporary
+directory, serves the app on `127.0.0.1` with a throwaway token and captures six pages
+through the real login form (`dashboard`, `advisory`, `products`, `alerts`, `inbox` and
+`config`). Playwright is not a project dependency; install the browser once with
 `uv run --with playwright playwright install chromium`. No CI job runs it.
 
 ## Multi-arch images
