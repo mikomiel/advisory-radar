@@ -15,7 +15,7 @@ contribution-friendly; the rules below keep it safe for everyone.
    approve the exact head commit. No pull request is exempt from review —
    including Dependabot updates and the generated release pull request (see
    [Releases](#releases)). A person merges every path outside the ordinary list
-   in `.github/merge-guard.toml`. The full policy is in
+   in `.github/exactmerge.toml`. The full policy is in
    [docs/maintenance/review-and-merge.md](docs/maintenance/review-and-merge.md).
 4. Keep PRs small and focused; a reviewer should be able to judge the whole
    diff in one read.
@@ -54,8 +54,8 @@ secret scan both fail the build on what they find.
 
 ## Review automation
 
-The merge policy lives in `.github/merge-guard.toml`; the three short workflows
-call the pinned `mikomiel/merge-guard` action. `ci-burst` and `agent-chat` carry
+The merge policy lives in `.github/exactmerge.toml`; the three short workflows
+call the pinned `mikomiel/exactmerge` action. `ci-burst` and `agent-chat` carry
 adapted copies of parts of this policy; they are separate implementations because
 each repository's policy and allowlist differ, not a shared library.
 Consolidation, if ever wanted, is a separate change that must go through the

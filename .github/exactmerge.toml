@@ -1,4 +1,4 @@
-# The merge policy of this repository, read by merge-guard from the default branch.
+# The merge policy of this repository, read by ExactMerge from the default branch.
 # This file is a sensitive path: a person merges every change to it.
 
 [repository]
@@ -17,8 +17,8 @@ reviewer_type = "Bot"
 require_app_approval = false
 required_checks = ["ci", "dependency-review"]
 gate_context = "review"
-review_workflow = "merge-guard-review.yml"
-merge_workflow = "merge-guard-merge.yml"
+review_workflow = "exactmerge-review.yml"
+merge_workflow = "exactmerge-merge.yml"
 # The default is true. An approval counts only for the commit it names: the last
 # line of each approval must be `Reviewed-Head: <full head SHA>`.
 carry_unchanged_diff = false
