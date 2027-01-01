@@ -23,8 +23,7 @@ WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 USES = re.compile(r"^[ \t]*(?:-[ \t]*)?uses:[ \t]*(\S+)", re.M)
 PINNED = re.compile(r"[^@\s]+@[0-9a-f]{40}")
 RUNNER = re.compile(r"runs-on:[ \t]*([^\s#]+)")
-# The release workflow changes to the new repository name directly after the rename.
-SHARED = "mikomiel/merge-guard/actions/"
+SHARED = "mikomiel/exactmerge/actions/"
 
 
 def workflow_paths() -> list[Path]:
@@ -46,10 +45,8 @@ def test_every_action_reference_is_a_pinned_commit():
             reference = match.group(1)
             if reference.startswith("./"):
                 # A reusable workflow in this repository runs the default-branch file the caller
-                # already trusts, so it has no release to pin; name the only one allowed. The other
-                # local reference is the engine that a gate workflow checks out at a pinned commit.
-                local = "./.exactmerge" if name.startswith("exactmerge-") else "./.github/workflows/release-please.yml"
-                assert reference in {local, "./.github/workflows/release-please.yml"}, f"{name}: {reference}"
+                # already trusts, so it has no release to pin; name the only one allowed.
+                assert reference == "./.github/workflows/release-please.yml", f"{name}: {reference}"
                 continue
             assert PINNED.fullmatch(reference), f"{name}: {reference} is a mutable reference"
             line = text[match.start() : text.index("\n", match.start())]
@@ -67,7 +64,7 @@ def test_the_release_workflow_is_called_only_when_the_merge_landed():
     job = merge["jobs"]["merge"]
     assert job["outputs"] == {"merged": "${{ steps.gate.outputs.merged }}"}
     step = next(item for item in job["steps"] if item.get("id") == "gate")
-    assert step["uses"] == "./.exactmerge"
+    assert step["uses"].startswith("mikomiel/exactmerge@")
     assert step["with"] == {"mode": "merge", "token": "${{ github.token }}"}
 
     release_job = merge["jobs"]["release"]

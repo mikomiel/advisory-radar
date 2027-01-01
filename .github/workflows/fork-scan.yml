@@ -26,6 +26,6 @@ jobs:
       actions: read
       statuses: write
     cache-mode: none
-    uses: mikomiel/merge-guard/.github/workflows/fork-scan.yml@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+    uses: mikomiel/exactmerge/.github/workflows/fork-scan.yml@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
     with:
       pull_request: ${{ inputs.pull_request || '' }}
