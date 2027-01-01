@@ -84,7 +84,10 @@ Two results matter equally:
 ## How we check it
 
 - A fixed set of dangerous CVEs from 2026 is replayed. Every one that is in KEV
-  and belongs to a listed product must give exactly one alert.
+  and belongs to a listed product must give an alert. One that was already sent as
+  critical gives one more when KEV lists it, and no CVE gives a third.
+- The names that CISA, NVD and Red Hat give to the products of the catalogue are
+  a fixed test.
 - A CVE that was published 200 days ago and enters KEV today gives one message.
 - After each pass, every advisory in scope is sent, waiting, in the panel with a
   reason, or parked.

@@ -1296,6 +1296,11 @@ def config_from_document(
     credential_names = _credential_names(document)
     overlay_references = _overlay_references(document)  # read before expansion: a name is never a reference
     _require(isinstance(sources, list) and isinstance(notifiers, list), "sources/notifiers must be lists")
+    model = document.get("decision_model")
+    _require(
+        not (isinstance(model, dict) and _reference_names(model.get("model")) & credential_names),
+        "decision_model.model is shown in the panel: it may not use a variable that supplies a credential",
+    )
     for entry in (*sources, *notifiers):
         _require(
             isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"],
