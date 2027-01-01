@@ -3212,6 +3212,11 @@ def _is_history(item: Item, now: int, last_ok: int, trusted: Collection[str]) ->
     return last_ok <= 0 or item.published < min(last_ok, now) - BACKLOG_OUTAGE_SLACK
 
 
+def _sendable(entry: dict, now: int, quiet_hours: delivery.QuietHours | None) -> bool:
+    """Whether delivery would offer this entry to a channel now, rather than hold it for the window."""
+    return not _exhausted(entry) and not delivery.is_held(now, entry, quiet_hours)
+
+
 def _never() -> bool:
     """The default ``out_of_time`` of ``classify_new`` and ``adobe_pass``: with no pass budget time never runs out."""
     return False
@@ -3282,13 +3287,9 @@ def classify_new(
     listed = kev if kev_known else frozenset()
     pending: list[dict] = state["pending"]
 
-    def sendable(entry: dict) -> bool:
-        """Whether delivery would offer this entry to a channel now, rather than hold it for the window."""
-        return not _exhausted(entry) and not delivery.is_held(now, entry, quiet_hours)
-
     # The delivery cap bounds what this pass may send, so only sendable entries fill it; held ones stay durable
     # and keep their attempts. ``room`` is fixed for the pass: entries queued below do not widen it.
-    sendable_pending = sum(1 for entry in pending if sendable(entry))
+    sendable_pending = sum(1 for entry in pending if _sendable(entry, now, quiet_hours))
     room = min(DELIVERY_CAP, sendable_pending + share) if share else DELIVERY_CAP
     exhausted = sum(1 for entry in pending if _exhausted(entry))
     if exhausted >= MAX_PARKED:
@@ -3626,7 +3627,7 @@ def classify_new(
             pending.append(queued)
             # Counted by the same rule as the entries already there: a warning queued inside the window is
             # held and leaves the room free, while a critical queued now consumes it.
-            if sendable(queued):
+            if _sendable(queued, now, quiet_hours):
                 sendable_pending += 1
         decider = verdict.decider
         if (
