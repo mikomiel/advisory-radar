@@ -719,8 +719,8 @@ def _run_pass(
     # What the state already owns, read once: an out-of-scope webhook retry must not record a disposition for
     # an identifier that a queued or parked message owns and will report itself.
     claimed_before = core._claimed(state)
-    # A source with nothing to queue leaves its share to the ones that have news. The larger share divides only the
-    # room that is free now, so a busy source cannot use up the room of the next one.
+    # A source with nothing to queue leaves its share to the ones that have news. Each source keeps at least an equal
+    # part of the cap; a larger share divides only the room that is free now between the sources with news.
     working = sum(
         source.id not in (state.get("seeded") or {})
         or _has_work(window, carried.get(source.id), policy, claimed_before)

@@ -356,6 +356,10 @@ you care about more than the rest can be watched more strictly without editing t
 source with no block follows the global numbers, and a disabled source's block is not
 resolved until the source is enabled.
 
+When two sources name the same CVE, the one that is classified first judges it under its own
+numbers, and the other does not judge it again. The order changes from pass to pass, so give both
+sources the same block when such a CVE must always meet the stricter numbers.
+
 Changing a threshold is a change of rules, not of the world, so it does not send the backlog out: each watched CVE
 records the numbers it was judged under — its source's block when it has one — and the first
 evaluation after a change records the new verdict without telling anyone. A change to a
