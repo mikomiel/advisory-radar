@@ -781,6 +781,7 @@ class Listed(Scored):
 
 
 LATE = "CVE-2099-1001"
+OTHER = "CVE-2099-1002"
 
 
 def on_record(age_days: int, outcome: str = "delivered", tag: str = "warning", cve: str = LATE, **event) -> dict:
@@ -1137,12 +1138,18 @@ def test_a_refused_or_parked_escalation_for_another_reason_does_not_silence_the_
     ("record", "expected"),
     [
         (on_record(0, "delivered", "critical", kev_cves=[LATE]), []),
-        # An earlier release wrote no ``kev_cves``, so nothing proves that its message named the addition.
-        (on_record(0, "delivered", "critical", kev_cves=None), [LATE]),
-        (on_record(0, "delivered", "critical", kev_cves=None, scores={LATE: 5.0}), [LATE]),
+        (on_record(0, "delivered", "critical"), [LATE]),
+        # An earlier release wrote no ``kev_cves``. It made every listed CVE critical, so its level and its day answer.
+        (on_record(0, "delivered", "critical", kev_cves=None), []),
+        (on_record(0, "dropped", "critical", kev_cves=None), []),
+        (on_record(1, "delivered", "critical", kev_cves=None), [LATE]),
+        (on_record(0, "delivered", "warning", kev_cves=None), [LATE]),
+        (on_record(0, "delivered", "critical", kev_cves=None, queued_at=None), [LATE]),
+        (on_record(0, "delivered", "critical", kev_cves=None, levels={LATE: "warning", OTHER: "critical"}), [LATE]),
+        (on_record(0, "delivered", "critical", kev_cves=None, cves=[LATE, OTHER], levels={LATE: "critical"}), []),
     ],
 )
-def test_a_first_message_counts_only_when_it_says_that_it_named_the_addition(tmp_path, record, expected):
+def test_a_first_message_counts_when_it_reported_the_addition(tmp_path, record, expected):
     prepare(tmp_path, **record)
     clock = Clock()
     net = Listed(clock, **{LATE: 0})
@@ -1150,13 +1157,13 @@ def test_a_first_message_counts_only_when_it_says_that_it_named_the_addition(tmp
     assert net.told() == expected
 
 
-@pytest.mark.parametrize("delivered", [True, False])
-def test_a_kev_escalation_of_an_earlier_release_is_reported_once_more_after_it_was_delivered(tmp_path, delivered):
-    record = on_record(10)
+@pytest.mark.parametrize("outcome", ["delivered", "dropped", "waiting"])
+def test_a_kev_escalation_of_an_earlier_release_is_not_repeated(tmp_path, outcome):
+    record = on_record(10, kev_cves=None)
     escalation = {"kind": "escalation", "tag": "critical", "ids": [LATE], "cves": [LATE], "levels": {}, "source": "s"}
     escalation |= {"title": "t", "link": "", "queued_at": NOW - 2 * DAY}
-    if delivered:
-        record["deliveries"]["d2"] = {**escalation, "at": NOW - 2 * DAY, "outcome": "delivered"}
+    if outcome != "waiting":
+        record["deliveries"]["d2"] = {**escalation, "at": NOW - 2 * DAY, "outcome": outcome}
     else:
         record["pending"] = [{**escalation, "body": "b", "kev": True}]
     prepare(tmp_path, **record)
@@ -1164,7 +1171,7 @@ def test_a_kev_escalation_of_an_earlier_release_is_reported_once_more_after_it_w
     net = Listed(clock, **{LATE: 2})
     cfg = config(tmp_path, ids=("a",))
     assert run(cfg, net, clock) == run(cfg, net, clock) == 0
-    assert net.told() == [LATE]
+    assert net.told() == ([LATE] if outcome == "waiting" else [])
 
 
 def test_a_catalogue_without_days_sends_nothing_and_an_unreadable_one_uses_the_days_it_cached(tmp_path):

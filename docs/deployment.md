@@ -208,6 +208,19 @@ data volume or directory. A release that changes the state schema writes a docum
 release refuses to read (`the state file is from another version`), so the copy is also your
 way back. The copy contains any [stored notifier secrets](#stored-notifier-secrets) unencrypted.
 
+An update from 0.8.0 or older to 0.9.0 changes these defaults:
+
+- A warning is recorded in the panel and sends no message. `warnings: immediately` restores a message for each
+  warning ([Warnings](configuration.md#warnings)).
+- The level rule is `takeover`: critical means exploited, or a remote takeover without a login. `level_rule: cvss`
+  restores the old levels ([Level rule](configuration.md#level-rule)).
+- Every message has a new, shorter text ([What a message says](configuration.md#what-a-message-says)).
+- A CVE on record that enters KEV is reported, however old it is. The first passes can therefore report additions of
+  the last 30 days that 0.8.0 did not tell you about.
+
+Three things in an old configuration need a look: a source with the id `adobe-commerce` and a `state_path` or `watchlist`
+file with the name `secrets.json` are refused, and `${NAME:-default}` now means "the default when `NAME` is not set".
+
 - Compose: set the new tag in `.env`, then `docker compose pull && docker compose up -d --wait`.
   With `latest` the same two commands fetch whatever is newest.
 - Podman, pinned tag: edit `Image=` in `~/.config/containers/systemd/advisory-radar.container`,

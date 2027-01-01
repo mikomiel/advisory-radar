@@ -253,6 +253,21 @@ def test_a_cve_that_a_message_delivered_as_suppressed_keeps_that_record_when_it_
 # --- what is still sent ------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("row", "sent"), [((9.8, RCE), []), ((7.8, LOCAL), ["warning"])], ids=["critical", "panel"])
+def test_a_late_advisory_about_a_cve_that_was_sent_as_critical_stays_in_the_panel(row, sent):
+    """Its text would say "not scored yet" about a CVE that the reader was told everything about."""
+    state = core.new_state()
+    classify(state, network(cna=[row]))
+    if state["pending"]:
+        assert deliver_one(state, NOW)["tag"] == "critical"
+    late = NOW + 20 * DAY
+    core._prune(state, late)
+    assert not state["watch"]
+    classify(state, network(cna=[row]), f"{CVE} {GHSA}", now=late)
+    assert [entry["tag"] for entry in state["pending"]] == sent
+    assert outcome(state, GHSA) == (None if sent else "panel")
+
+
 def test_an_advisory_that_nothing_can_measure_again_is_sent():
     def sent(text, http, state=None):
         state = state or core.new_state()
