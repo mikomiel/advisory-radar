@@ -240,7 +240,7 @@
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
      ]},
     {"id": "wordpress-core", "name": "WordPress core", "audiences": ["ecommerce"],
-     "aliases": ["wordpress core", "wordpress wordpress:", "wordpress foundation"], "domains": ["wordpress.org"],
+     "aliases": ["wordpress core", "wordpress wordpress:", "wordpress foundation wordpress:"], "domains": ["wordpress.org"],
      "debian_packages": [],
      "feeds": [
        {"url": "https://wordpress.org/news/category/security/feed/", "type": "rss", "security_only": true, "max_age_days": 365}
