@@ -4602,6 +4602,7 @@ def adobe_pass(
     *,
     language: str = DEFAULT_LANGUAGE,
     out_of_time: Callable[[], bool] = _never,
+    kev_added: Mapping[str, int] | None = None,
 ) -> bool:
     """Queue the Commerce bulletins nobody has been told about; False after a source fault.
 
@@ -4616,7 +4617,8 @@ def adobe_pass(
     its APSB id to the epoch of the first failure and the page is read again on every pass. A readable page gives
     the one complete message. Once ``ADOBE_DETAIL_RETRY_SECONDS`` have passed, the message goes out once without
     details. A detail fault is not a source fault: the return value stays True. State written before ``retry``
-    existed has none. ``language`` is the language the queued messages are written in (``messages``).
+    existed has none. ``language`` is the language the queued messages are written in (``messages``). ``kev_added``
+    holds the days of the KEV additions (``_kev_reported``).
 
     ``out_of_time`` says the pass budget is spent (``budget``). A detail page that was not answered while it is true
     was refused or cut by the budget, not failed by Adobe: the pass stops reading pages and leaves the bulletin as
@@ -4689,7 +4691,7 @@ def adobe_pass(
     queued = 0
     # Another bulletin can hold the same CVE, and the ``kev`` source reports one itself when this pass was off or failed
     # for too long.
-    reported = _kev_reported(state)
+    reported = _kev_reported(state, kev_added)
     for bulletin in bulletins:
         record = seen.get(bulletin.apsb)
         if record is None:

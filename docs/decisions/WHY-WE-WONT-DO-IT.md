@@ -93,8 +93,8 @@ An entry records a decision. The linked issue says whether a release contains it
 - **Status:** active, 2027-01-01
 - **Decision:** A critical message of a release that did not record what it said about KEV counts as the report of an
   addition dated on the same day or earlier. We accept that one "now exploited" message can be missing after the
-  upgrade, when that release sent the CVE as critical for another reason, for example while it could not read the
-  catalogue.
+  upgrade, when that release sent the CVE as critical for another reason. The
+  [configuration page](../configuration.md#after-the-window-late-kev-additions) lists the cases.
 - **Why:** The stored message does not say which of the two it was. In that case the reader already got a critical
   message about the CVE, and its page shows the KEV entry. The other choice repeats every addition of the last 30 days
   on each upgrade: up to 72 messages in a test, with real news waiting behind them.

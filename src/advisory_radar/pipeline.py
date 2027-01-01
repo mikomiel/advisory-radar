@@ -94,7 +94,13 @@ def _record_cut(state: dict, source: Source, now: int) -> None:
 
 
 def _adobe_turn(
-    upstream: BudgetedHttp, state: dict, kev: frozenset[str], kev_known: bool, now: int, **language_kwargs: str
+    upstream: BudgetedHttp,
+    state: dict,
+    kev: frozenset[str],
+    kev_known: bool,
+    kev_added: dict[str, int],
+    now: int,
+    **language_kwargs: str,
 ) -> tuple[bool, str]:
     """Run the Adobe Commerce pass inside the budget: ``(ok, status)`` with status ``ran``, ``deferred`` or ``cut``.
 
@@ -106,7 +112,9 @@ def _adobe_turn(
     if upstream.expired():
         return True, "deferred"
     refused = upstream.refused
-    ok = core.adobe_pass(state, upstream, kev, kev_known, now, out_of_time=upstream.expired, **language_kwargs)
+    ok = core.adobe_pass(
+        state, upstream, kev, kev_known, now, out_of_time=upstream.expired, kev_added=kev_added, **language_kwargs
+    )
     if upstream.refused > refused:
         return True, "cut"
     return ok, "ran"
@@ -576,7 +584,7 @@ def _run_pass(
     adobe_first = cfg.adobe_commerce and ADOBE_UNIT in _stored_deferred(state)
     upstream.stage = FETCH_STAGE
     if adobe_first:
-        adobe_ok, adobe_status = _adobe_turn(upstream, state, kev, kev_known, now, **language_kwargs)
+        adobe_ok, adobe_status = _adobe_turn(upstream, state, kev, kev_known, kev_added, now, **language_kwargs)
     for source in _fetch_order(sources, state):
         interval = cfg.source_intervals.get(source.id)
         health = state.get("source_health")
@@ -922,7 +930,7 @@ def _run_pass(
         core._prune_enrich_clock(state, key, kept)
 
     if cfg.adobe_commerce and not adobe_first:
-        adobe_ok, adobe_status = _adobe_turn(upstream, state, kev, kev_known, now, **language_kwargs)
+        adobe_ok, adobe_status = _adobe_turn(upstream, state, kev, kev_known, kev_added, now, **language_kwargs)
     if adobe_status == "deferred":
         deferred_ids.append(ADOBE_UNIT)
     elif adobe_status == "cut":

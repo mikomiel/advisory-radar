@@ -1979,6 +1979,24 @@ def test_the_sweep_does_not_repeat_what_a_bulletin_reported(tmp_path, first_mess
     assert sorted(kinds) == sorted(["adobe" if first_message else "adobe-kev", *["escalation"] * len(others)])
 
 
+@pytest.mark.parametrize("outcome", ["delivered", "dropped"])
+def test_a_bulletin_does_not_repeat_the_kev_report_of_an_earlier_release(tmp_path, outcome):
+    """The message named two CVEs: one as critical, which was the addition, and one as a warning, which was not."""
+    cfg, net, http, clock = adobe_setup(tmp_path)
+    state = stored(tmp_path)
+    event = {"kind": "new", "tag": "critical", "cves": [LATE, OTHER], "levels": {LATE: "critical", OTHER: "warning"}}
+    event |= {"ids": [LATE, OTHER], "source": "s", "title": "t", "link": "", "queued_at": NOW, "at": NOW}
+    state["deliveries"] = {"d1": event | {"outcome": outcome}}
+    state["seen"] |= {cve: {"at": NOW, "outcome": outcome, "delivery": "d1"} for cve in (LATE, OTHER)}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    http.listed = {"APSB99-01": [LATE], "APSB99-02": ["CVE-2099-1003", OTHER]}
+    net.rows += [kev_row(LATE, 0), kev_row("CVE-2099-1003", 0)]
+    for _ in range(2):
+        assert run(cfg, http, clock) == 0
+    [follow_up] = net.posts
+    assert (follow_up["kind"], follow_up["ids"]) == ("adobe-kev", ["APSB99-02"]), "only what was not reported"
+
+
 def test_a_cve_of_two_bulletins_is_reported_once(tmp_path):
     cfg, net, http, clock = adobe_setup(tmp_path)
     http.listed["APSB99-02"].append(LATE)
