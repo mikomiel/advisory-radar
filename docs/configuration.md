@@ -64,6 +64,10 @@ Typed options accept environment-expanded strings without echoing invalid values
   `routes[].match.epss_gte`): finite numbers or finite numeric strings (booleans, `nan`, and `inf`
   are rejected).
 
+The state-only commands (`release-parked`, `drop-parked`, `migrate`, `accept-gap`) give a typed option that holds
+an unset reference its default (the whole list for `routes`). An unset reference in `state_path` or `storage`
+stays an error, because these commands work on that store.
+
 `advisory-radar healthcheck` expands `${NAME}`, `${NAME:-default}`, and `${NAME_FILE}` on `web.port`
 only (from the process environment, rejecting booleans and echoing no values) without reading unrelated secrets
 or merging the settings overlay.
