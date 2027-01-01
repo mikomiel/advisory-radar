@@ -8,9 +8,9 @@
 # The release pull request always changes paths outside the ordinary allowlist (`pyproject.toml` and the
 # manifest), so a person merges it under the merge policy.
 #
-# The push trigger alone is not enough. Ordinary pull requests are merged by the merge-guard action with the
+# The push trigger alone is not enough. Ordinary pull requests are merged by the ExactMerge action with the
 # default `GITHUB_TOKEN`, and GitHub suppresses a workflow an event from that token would start.
-# `merge-guard merge` therefore calls this workflow when its run landed a pull request, so a run that merges
+# `exactmerge merge` therefore calls this workflow when its run landed a pull request, so a run that merges
 # nothing costs no release run. `workflow_run` is not a trigger here: it fires on every completion, merged or
 # not. `workflow_dispatch` is the manual reconciliation path, accepted only from the default branch so that a
 # branch's copy of this privileged workflow never runs against the secret.

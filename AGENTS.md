@@ -55,13 +55,13 @@ uv run python scripts/check_no_estate_identifiers.py
 - For a behaviour change, open an issue first.
 - Do not push to `main`. Branch protection requires green checks and a review
   of the exact head. A new commit needs fresh CI and a fresh review.
-- The merge policy lives in `.github/merge-guard.toml`; the three
-  `merge-guard` workflows call the pinned `mikomiel/merge-guard` action. An
+- The merge policy lives in `.github/exactmerge.toml`; the three
+  `exactmerge` workflows call the pinned `mikomiel/exactmerge` action. An
   authoring agent does not merge and does not enable GitHub auto-merge. When
   the policy does not allow an unattended merge, report the pull request and
   the tested head to the maintainer.
 - A person merges every path outside the ordinary list in
-  `.github/merge-guard.toml`, including `.github/`, `scripts/`, `deploy/`, the
+  `.github/exactmerge.toml`, including `.github/`, `scripts/`, `deploy/`, the
   container and dependency files, the release files, `docs/maintenance/`, and
   the root `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md`. Do not narrow that
   list to unblock a pull request. An approval must end with the line

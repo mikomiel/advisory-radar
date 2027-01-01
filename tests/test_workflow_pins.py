@@ -5,7 +5,7 @@ setting that rejects mutable references enforces the same rule on the server, an
 in review, before the merge. Dependabot keeps the pins current because each one carries its version in a
 trailing comment, which is also what a person reads when the diff arrives.
 
-The release assertions are structural rather than textual on purpose. The actions of mikomiel/merge-guard own
+The release assertions are structural rather than textual on purpose. The actions of mikomiel/exactmerge own
 the release steps and test them there; what is left to get wrong here is the wiring: the trigger, the order of
 the jobs and the permissions each one holds.
 """
@@ -23,7 +23,7 @@ WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 USES = re.compile(r"^[ \t]*(?:-[ \t]*)?uses:[ \t]*(\S+)", re.M)
 PINNED = re.compile(r"[^@\s]+@[0-9a-f]{40}")
 RUNNER = re.compile(r"runs-on:[ \t]*([^\s#]+)")
-SHARED = "mikomiel/merge-guard/actions/"
+SHARED = "mikomiel/exactmerge/actions/"
 
 
 def workflow_paths() -> list[Path]:
@@ -60,11 +60,11 @@ def test_the_release_workflow_is_called_only_when_the_merge_landed():
     release run per completion rather than per merge. The merge job reports whether it landed a pull
     request and the release workflow is called from that result.
     """
-    merge = yaml.safe_load((WORKFLOWS / "merge-guard-merge.yml").read_text())
+    merge = yaml.safe_load((WORKFLOWS / "exactmerge-merge.yml").read_text())
     job = merge["jobs"]["merge"]
     assert job["outputs"] == {"merged": "${{ steps.gate.outputs.merged }}"}
     step = next(item for item in job["steps"] if item.get("id") == "gate")
-    assert step["uses"].startswith("mikomiel/merge-guard@")
+    assert step["uses"].startswith("mikomiel/exactmerge@")
     assert step["with"] == {"mode": "merge", "token": "${{ github.token }}"}
 
     release_job = merge["jobs"]["release"]
@@ -109,7 +109,7 @@ def test_the_release_is_the_shared_actions_at_one_commit():
         "image": [f"{SHARED}release-image"],
         "finalize": [f"{SHARED}release-finalize"],
     }
-    assert len({commit for used in steps.values() for _, _, commit in used}) == 1, "one merge-guard release, not a mix"
+    assert len({commit for used in steps.values() for _, _, commit in used}) == 1, "one ExactMerge release, not a mix"
     assert "secrets" not in str(document), "the release needs no secret beyond the job token"
 
 
@@ -144,10 +144,10 @@ def test_the_merge_workflow_may_close_the_issues_its_body_names():
     """GitHub closes a linked issue only for the identity that merges with `issues: write`.
 
     Without the scope the auto-close is skipped silently and the tracking issue stays open until
-    someone notices -- measured on merge-guard, where human merges closed their issue one second
-    after the merge and bot merges did not (mikomiel/merge-guard#62).
+    someone notices -- measured on ExactMerge, where human merges closed their issue one second
+    after the merge and bot merges did not (mikomiel/exactmerge#62).
     """
-    merge = yaml.safe_load((WORKFLOWS / "merge-guard-merge.yml").read_text())
+    merge = yaml.safe_load((WORKFLOWS / "exactmerge-merge.yml").read_text())
     # A job-level mapping replaces the workflow-level one rather than merging with it, so it is the
     # effective grant; asserting only the workflow mapping would miss an override on the merge job.
     effective = merge["jobs"]["merge"].get("permissions", merge["permissions"])
