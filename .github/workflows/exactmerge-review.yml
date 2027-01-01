@@ -30,7 +30,15 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: mikomiel/exactmerge@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+      # GitHub does not redirect `uses:` after a repository rename, but it redirects a checkout.
+      # So the engine works before and after the rename of its repository.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: mikomiel/merge-guard
+          ref: c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+          path: .exactmerge
+          persist-credentials: false
+      - uses: ./.exactmerge
         with:
           mode: review
           token: ${{ github.token }}

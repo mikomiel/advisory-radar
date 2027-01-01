@@ -71,6 +71,21 @@ def test_the_legacy_automation_is_removed():
             assert "if" not in workflow(name)["jobs"][job_id], name
 
 
+def engine_commit(checkout: dict, execute: dict) -> str:
+    """Return the commit of the ExactMerge checkout that the next step runs.
+
+    GitHub does not redirect `uses:` after a repository rename, but it redirects a checkout. So the gate checks out the
+    engine, and it works before and after the rename.
+    """
+    assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout["uses"])
+    settings = dict(checkout["with"])
+    commit = settings.pop("ref")
+    assert re.fullmatch(r"[0-9a-f]{40}", commit)
+    assert settings == {"repository": "mikomiel/merge-guard", "path": ".exactmerge", "persist-credentials": False}
+    assert execute["uses"] == "./.exactmerge"
+    return commit
+
+
 @pytest.mark.parametrize(
     ("name", "job_id", "mode", "sources", "permissions", "cron"),
     [
@@ -91,10 +106,10 @@ def test_exactmerge_runs_only_from_the_default_branch_and_a_full_pin(name, job_i
     assert set(job) == {"runs-on", "timeout-minutes", "steps"} | ({"if", "outputs"} if mode == "merge" else set())
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["timeout-minutes"] <= 10
-    checkout, execute = job["steps"]
+    checkout, engine, execute = job["steps"]
     assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout["uses"])
     assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
-    assert re.fullmatch(r"mikomiel/exactmerge@[0-9a-f]{40}", execute["uses"])
+    assert engine_commit(engine, execute)
     assert execute["with"] == {"mode": mode, "token": "${{ github.token }}"}
 
 
@@ -111,7 +126,8 @@ def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests():
     assert job["if"] == "github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped'"
     # Only the default branch can use this environment, which holds the key.
     assert job["environment"] == {"name": "exactmerge-advance", "deployment": False}
-    checkout, token, execute = job["steps"]
+    checkout, token, engine, execute = job["steps"]
+    assert engine_commit(engine, execute)
     assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
     assert re.fullmatch(r"actions/create-github-app-token@[0-9a-f]{40}", token["uses"])
     assert token["with"] == {
@@ -128,9 +144,9 @@ def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests():
 
 
 def test_the_exactmerge_workflows_run_one_commit():
-    """They must apply the same rules. The pin itself is not written here."""
-    pins = {workflow(name)["jobs"][job]["steps"][-1]["uses"] for name, job in EXACTMERGE.items()}
-    assert len(pins) == 1
+    """They must apply the same rules. The commit itself is not written here."""
+    commits = {engine_commit(*workflow(name)["jobs"][job]["steps"][-2:]) for name, job in EXACTMERGE.items()}
+    assert len(commits) == 1
 
 
 def test_every_workflow_that_wakes_exactmerge_exists():
@@ -143,7 +159,7 @@ def test_every_workflow_that_wakes_exactmerge_exists():
 def test_the_release_call_needs_a_landed_merge():
     jobs = workflow("exactmerge-merge.yml")["jobs"]
     assert jobs["merge"]["outputs"] == {"merged": "${{ steps.gate.outputs.merged }}"}
-    assert jobs["merge"]["steps"][1]["id"] == "gate"
+    assert jobs["merge"]["steps"][-1]["id"] == "gate"
     assert jobs["release"] == {
         "needs": "merge",
         "if": "${{ !cancelled() && needs.merge.outputs.merged == 'true' }}",
