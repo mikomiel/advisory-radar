@@ -3,22 +3,19 @@ The UI is server-rendered: there is no JavaScript build step. Its pages share on
 hand-written stylesheet with no script, no web font and no external origin, and it follows
 the reader's light or dark preference. These are from a local run with demo data, so the
 advisories in them are not real findings. The set is
-reproducible: `uv run --with playwright python scripts/capture_screenshots.py` builds the
-demo config and state in a temporary directory, serves the app on loopback and writes the
-seven PNGs (Playwright is opt-in and not a project dependency; see
+reproducible: `uv run --with playwright python scripts/capture_screenshots.py` runs real passes
+over made-up feeds in a temporary directory, serves the app on loopback and writes the
+six PNGs (Playwright is opt-in and not a project dependency; see
 `deployment.md`).
 
-![Dashboard: undelivered criticals, quiet-window holds, parked messages and awaiting classification above the last pass, marked deferred work, then the oldest recorded queue age, source health and delivery count](screenshots/dashboard.png)
+![Advisory page of CVE-2099-21001: the message title "EXPLOITED: nextcloud - remote code execution, no login needed", the critical level, SSVC exploitation active, EPSS 0.94, listed in CISA KEV, the affected versions and the CVSS vector of each provider](screenshots/advisory.png)
 
-| Alerts | Configuration |
-|---|---|
-| ![Alert history: URL filters for tag, source, outcome, text and date, with severity badges and the advisory rows linked to their detail page](screenshots/alerts.png) | ![Configuration: numbered sections for settings, sources, notifiers and routes, with the poll interval and the settings overlay status](screenshots/config.png) |
+![Inbox: one row per identifier with what happened to it - critical ones delivered, warnings kept in the panel without a message, low-impact ones suppressed - and related identifiers](screenshots/inbox.png)
 
-| Watchlist | Parked messages |
-|---|---|
-| ![The product scope: one row per watched product with its aliases and domains, the Debian package patterns and exclusions, and the form that checks one advisory against the document](screenshots/watchlist.png) | ![Parked queue: severity, title and advisory ids, with per-entry release and drop plus the bulk actions](screenshots/parked.png) |
+![Product picker filtered to self-hosting: Nextcloud already in the list, Jellyfin and Immich ticked, and the feeds of each product with the noisy release news marked](screenshots/products.png)
 
-| Inbox | Runs |
-|---|---|
-| ![The unified inbox: queued, held, carried, parked and delivered rows with transport state, source id, related identifiers and an explicit not-tracked remediation column](screenshots/inbox.png) | ![Run history: sent, parked, pending and exit code per pass, filtered by exit code and day](screenshots/runs.png) |
+![Dashboard: counts of undelivered criticals, quiet-window holds, parked messages and awaiting classification, the last pass with its exit code, and the work still owed](screenshots/dashboard.png)
 
+![Alert history filtered to delivered: critical advisories with source, message title and time, and below them the delivered daily summaries](screenshots/alerts.png)
+
+![Configuration: the critical thresholds, the takeover level rule, the login setting and the warnings setting with the daily summary](screenshots/config.png)
