@@ -128,8 +128,10 @@ def _affected(containers: object) -> tuple[tuple[tuple[str, str], ...], bool]:
             if _is_kernel(vendor, product):
                 continue
             title = product if product.casefold().startswith(vendor.casefold()) else f"{vendor} {product}".strip()
-            # One line per name: an alias may span the vendor and the product, never two products.
-            found[title or package, f"{vendor} {product}\n{package}".strip()] = None
+            # One line per name: an alias may span the vendor and the product, never two products. The colon ends the
+            # name as in a KEV title, so an alias that ends with one matches this name only, not a longer one.
+            name = f"{vendor} {product}".strip()
+            found[title or package, "\n".join(part for part in (name and f"{name}:", package) if part)] = None
     return tuple(found), named
 
 

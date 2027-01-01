@@ -448,7 +448,8 @@ sources:
 
 **Which records match.** Products, and excluded products, are matched as whole words with the vendor, the
 product and the package name of each affected product. Here a space, a hyphen and an underscore are alike, so
-`node-exporter` finds "Node Exporter". Each affected product is judged on its own: an excluded one does not hide
+`node-exporter` finds "Node Exporter". An alias that ends with a colon matches only the end of a name, in a KEV title
+too: `php php:` finds the vendor "PHP" with the product "PHP", and not "PHP-Nuke". Each affected product is judged on its own: an excluded one does not hide
 a watched one of the same CVE. The description, CPE names, module names and the `domains` of a product are not
 used. Rejected records are left out.
 
