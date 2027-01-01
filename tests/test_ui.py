@@ -21,7 +21,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from advisory_radar import core
+from advisory_radar import core, products
 from advisory_radar.config import DEFAULT_THRESHOLDS, ConfigError, load_config
 from advisory_radar.delivery import QuietHours
 from advisory_radar.http import RedactFilter
@@ -2297,29 +2297,43 @@ def load_capture_module():
 def test_the_screenshot_demo_data_names_no_estate_identifier():
     capture = load_capture_module()
     document = yaml.safe_load(capture.demo_config(Path("data/state.json")))
-    hosts = {urllib.parse.urlsplit(source["url"]).hostname for source in document["sources"]}
-    hosts |= {
-        urllib.parse.urlsplit(notifier["url"]).hostname
-        for notifier in document["notifiers"]
-        if not notifier["url"].startswith("${")
-    }
-    assert hosts <= {"nodejs.org", "www.debian.org", "rss.example.net", "changes.example.net"}
+    catalogue = products.load_catalogue()
+    feeds = {feed.url for product in catalogue.products for feed in product.feeds} | {catalogue.broad_feed.url}
+    assert {source["url"] for source in document["sources"]} <= feeds, "only public catalogue feeds"
     for notifier in document["notifiers"]:
         assert notifier["url"].startswith("${"), "a channel credential is only ever a reference"
     state = capture.demo_state(now=NOW)
-    identifiers = set(state["seen"])
-    for queue in ("pending", "parked"):
-        for entry in state[queue]:
-            identifiers |= set(entry["ids"])
-    for items in state.get("carry", {}).values():
-        for item in items:
-            identifiers |= set(item.get("explicit") or ())
-    assert identifiers == set(capture.DEMO_ADVISORIES) | {capture.DEMO_LEGACY}
-    assert all(
-        re.fullmatch(r"(CVE|GHSA|DSA|PSA|APSB)[A-Za-z0-9]*[-:][A-Za-z0-9.: -]+", identifier)
-        for identifier in identifiers
-    ), "every demo identifier is a synthetic advisory id"
-    json.dumps(state)  # the demo state is what save_state writes
+    assert {row[2] for row in capture.DEMO_ADVISORIES} <= set(state["seen"])
+    assert all(re.fullmatch(r"CVE-2099-\d+|GHSA-2099-demo-\w+|DSA-\d+-\d+", one) for one in state["seen"])
+    links = {message["link"] for message in state["deliveries"].values() if message.get("link")}
+    assert links and all(urllib.parse.urlsplit(link).hostname == "vendor.example.com" for link in links)
+
+
+def test_the_screenshot_pages_show_the_evidence_and_the_product_picker(tmp_path):
+    """The pictures are of what real passes wrote: the evidence of one CVE, the panel rule and the picker."""
+    capture = load_capture_module()
+    path = tmp_path / "config.yml"
+    path.write_text(capture.demo_config(tmp_path / "state.json"), encoding="utf-8")
+    capture.demo_watchlist(tmp_path / "state.json")
+    state = capture.demo_state(now=NOW)
+    save_state(tmp_path / "state.json", state)
+    environment = capture.demo_environment(TOKEN)
+    runtime = Runtime.build(path, environment)
+    try:
+        client = TestClient(create_app(runtime, environment))
+        sign_in(client)
+        pages = {name: client.get(url) for name, url in capture.PAGES}
+    finally:
+        runtime.detach_redaction()
+    assert {name: page.status_code for name, page in pages.items()} == dict.fromkeys(pages, 200)
+    evidence = html.unescape(pages["advisory"].text)
+    for shown in ("EXPLOITED: ", "Measured values", "listed, added ", "active", "CNA", "GHSA/OSV", "CWE-94"):
+        assert shown in evidence, shown
+    for product in capture.DEMO_TICKS:
+        assert f"name='product' value='{product}'" in pages["products"].text
+    assert "drops the Debian advisories" not in pages["products"].text, "no warning banner in the picture"
+    assert {"delivered", "panel", "suppressed"} <= {record["outcome"] for record in state["seen"].values()}
+    assert not state["pending"] and not state["parked"] and all(run["code"] == 0 for run in state["runs"])
 
 
 def test_the_capture_script_refuses_a_missing_playwright_with_the_documented_message(monkeypatch):
