@@ -563,6 +563,14 @@ _TOP_KEYS = {
     "language",
     "overlay_references",
 }
+#: What a lenient load keeps as written, unresolved reference or not: the plugin entries (handled one by one),
+#: plain strings no parser judges, and the store's location, where such a reference was refused before this
+#: point. Every other top-level key is a typed option (``_without_unresolved``), a new one included.
+_KEPT_UNRESOLVED = frozenset(
+    {"sources", "notifiers", "state_path", "storage", "watchlist", "nvd_api_key", "overlay_references"}
+)
+#: The typed options of a source entry; its other keys belong to the builder.
+_SOURCE_OPTIONS = frozenset({"thresholds", "interval", "follow_next_url"})
 #: The keys a routing rule itself may carry; the match keys and the tag set are ``routing.py``'s.
 _ROUTE_KEYS = frozenset({"match", "notifiers"})
 #: The numeric match predicates and the highest value each can accept, which is the range the measured
@@ -875,6 +883,19 @@ def _inventory_options(value: object, config_path: Path, state_path: Path) -> tu
         "inventory.dir must not contain the directory of state_path",
     )
     return resolved, age, mode
+
+
+def _without_unresolved(options: dict, kept: frozenset[str] = frozenset()) -> dict:
+    """``options`` without each one that still holds a reference, so that it reads as absent: its default.
+
+    For a lenient load, after expansion. A nested mapping loses only its unresolved members; a list, such as
+    ``routes``, is one option.
+    """
+    return {
+        key: _without_unresolved(value) if isinstance(value, dict) and key not in kept else value
+        for key, value in options.items()
+        if key in kept or isinstance(value, dict) or not _reference_names(value)
+    }
 
 
 def _bool_option(value: object, name: str) -> bool:
@@ -1374,6 +1395,8 @@ def config_from_document(
     )
     resolved: list[str] = stored.all_values() if stored is not None else []
     raw_notifiers = document.pop("notifiers")
+    for key in ("state_path", "storage"):
+        _expand(document.get(key), env)  # a state-only command needs these two: an unset variable is an error there too
     document = _expand(document, env, resolved, lenient=lenient)
     document["notifiers"] = []
     missing_secrets: dict[str, str] = {}
@@ -1384,20 +1407,20 @@ def config_from_document(
             missing_secrets[expanded["id"]] = reason
     document.pop("secret_names_source", None)
     secret_values = tuple(sorted({value for value in resolved if value}))
+    if lenient:  # a state-only command must not fail on a variable it does not need
+        document = _without_unresolved(document, _KEPT_UNRESOLVED)
+        document["sources"] = [
+            _without_unresolved(entry, frozenset(entry) - _SOURCE_OPTIONS) for entry in document["sources"]
+        ]
     # Built plugins read the expanded entries; the structural checks above used the raw ones.
     sources = document.get("sources") or []
     notifiers = document.get("notifiers") or []
     expanded_ids = [entry["id"] for entry in (*sources, *notifiers)]
     # JSON Feed page recovery is a documented boolean source option, normalized here so a YAML or form spelling
-    # is refused with the same message at load time and the builder receives a real bool. Like ``enabled``, a
-    # state-only lenient load leaves an unresolved reference as the safe default false instead of failing.
+    # is refused with the same message at load time and the builder receives a real bool.
     for entry in sources:
         if "follow_next_url" in entry:
-            raw_follow = entry["follow_next_url"]
-            if lenient and isinstance(raw_follow, str) and _ENV_RE.search(raw_follow):
-                entry["follow_next_url"] = False
-            else:
-                entry["follow_next_url"] = _bool_option(raw_follow, f"{entry['id']}: follow_next_url")
+            entry["follow_next_url"] = _bool_option(entry["follow_next_url"], f"{entry['id']}: follow_next_url")
     # State keys join the source id and the item's guid with ":", so a colon in an id could collide with
     # another source's id+guid pair. The id is validated after expansion, when it is the value in use.
     _require(
