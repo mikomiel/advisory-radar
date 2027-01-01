@@ -128,7 +128,7 @@ verify `advisory-radar` step by step:
 - **It does not see everything.** It knows what its sources publish. In a sample of the CVEs that CISA KEV gained in 2026,
   about half are critical from the score alone. The others send a message only when their exploitation is confirmed.
 - **It does not patch and has no tickets.** It tells you; what you do next is up to you.
-- **There is no hosted version.** The product list and the inventory stay on your installation.
+- **It does not send your lists to us.** The product list and the inventory stay on your installation.
 
 [Why we do not do some things](docs/decisions/WHY-WE-WONT-DO-IT.md) gives the reasons.
 
@@ -141,6 +141,11 @@ verify `advisory-radar` step by step:
 - [Deployment](docs/deployment.md) - Compose, Podman, Kubernetes, health and metrics
 - [Agent-assisted setup](docs/agent-setup.md) - a playbook for coding agents
 - [Features](docs/features.md), [screenshots](docs/screenshots.md) and the [roadmap](docs/roadmap.md)
+
+## Status
+
+In active development. Version numbers follow SemVer; before 1.0 a minor release can change a default, and the
+[changelog](CHANGELOG.md) says so. There is no hosted service, and none is planned.
 
 ## Contributing
 
