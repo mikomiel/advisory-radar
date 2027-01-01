@@ -143,9 +143,14 @@ def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests():
     assert execute["with"] == {"mode": "advance", "token": "${{ steps.app-token.outputs.token }}"}
 
 
-def test_the_exactmerge_workflows_run_one_commit():
-    """They must apply the same rules. The commit itself is not written here."""
+def test_every_exactmerge_reference_is_one_commit():
+    """Dependabot updates `uses:` but not the engine checkout of the gate, so a partial update must fail here."""
     commits = {engine_commit(*workflow(name)["jobs"][job]["steps"][-2:]) for name, job in EXACTMERGE.items()}
+    shared = re.compile(r"uses: mikomiel/(?:exactmerge|merge-guard)[^@\s]*@(\S+)")
+    for name in ("release.yml", "fork-scan.yml"):
+        found = set(shared.findall((GITHUB / "workflows" / name).read_text()))
+        assert found, name
+        commits |= found
     assert len(commits) == 1
 
 
