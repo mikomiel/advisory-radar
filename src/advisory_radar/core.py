@@ -2398,18 +2398,19 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
     }
     # The message's claim clock travels with the snapshot. A queue entry queued before ``queued_at`` existed
     # still has its first attempt, and dropping that would hand its identifiers to a message queued later. Such a clock
-    # is later than the true one, and ``queued_late`` says so. So it does for an entry without ``kev_cves``: an earlier
-    # release queued it, and may have copied its clock from a later moment without a mark.
+    # is later than the true one, and ``queued_late`` says so. So it does for an entry that only ``kev`` describes: an
+    # earlier release queued it, and may have copied its clock from a later moment without a mark. One that says nothing
+    # about KEV needs no mark, because its snapshot gets no ``kev_cves`` (``_first_sight_is_exact``).
+    told = _kev_cves(entry)
     for key in ("queued_at", "first_attempt_at"):
         stamp = entry.get(key)
         if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
             snapshot["queued_at"] = stamp
-            if key != "queued_at" or entry.get("queued_late") or "kev_cves" not in entry:
+            if key != "queued_at" or entry.get("queued_late") or ("kev_cves" not in entry and told is not None):
                 snapshot["queued_late"] = True
             break
     if "stated" in entry:
         snapshot["stated"] = entry["stated"]
-    told = _kev_cves(entry)
     if told is not None:
         snapshot["kev_cves"] = told
     return snapshot
@@ -3628,7 +3629,8 @@ def _stays_measurable(
     """Whether a warning may stay in the panel: it has a severity now, or a watched CVE will still bring one.
 
     Only a CVE is measured again. ``new_cves`` get a watch entry with this item. An item whose CVEs all belong to
-    earlier messages relies on their entries, if they last until the next daily look. One whose GHSA did not answer
+    earlier messages relies on their entries, if they last until the next daily look, and needs none for a CVE that was
+    reported as critical: the reader knows more than this item can say. One whose GHSA did not answer
     relies on its CVE; with several GHSAs that CVE may belong to another one. ``scored`` says that an advisory without a
     CVE id has its own severity.
     """
@@ -3641,6 +3643,7 @@ def _stays_measurable(
     for entry in (*state["pending"], *state.get("parked", ())):
         if entry["kind"] == "new":
             watched.update(entry["levels"])  # Watched once it is delivered.
+    watched.update(cve for cve in cves if cve not in watched and _sent_as_critical(state, cve) is not None)
     return bool(cves) and watched.issuperset(cves)
 
 
@@ -4094,13 +4097,30 @@ def _dropped_cves(state: Mapping, now: int) -> set[str]:
     }
 
 
-def _kev_reported(state: Mapping) -> set[str]:
-    """Every CVE that a queued, parked or delivered message already names as listed in KEV."""
+def _kev_reported(state: Mapping, added: Mapping[str, int] | None = None) -> set[str]:
+    """Every CVE that a queued, parked or delivered message already names as listed in KEV.
+
+    A message of an earlier release does not say so. With ``added`` (CVE -> day) it counts for a CVE that it reported as
+    critical on or after the day of the addition: that release made every listed CVE critical. Not with a queue time
+    that is later than the true one (``queued_late``): the message may be older than the addition.
+    """
     deliveries = state.get("deliveries")
     events = deliveries.values() if isinstance(deliveries, dict) else ()
-    messages = (*state["pending"], *state.get("parked", ()), *events)
-    told = {cve for message in messages if isinstance(message, dict) for cve in _kev_cves(message) or ()}
-    return told | adobe_kev_told(state)  # a bulletin's message names no CVE in ``cves``
+    told = adobe_kev_told(state)  # a bulletin's message names no CVE in ``cves``
+    for message in (*state["pending"], *state.get("parked", ()), *events):
+        if not isinstance(message, dict):
+            continue
+        named = _kev_cves(message)
+        if named is None:
+            queued = message.get("queued_at")
+            day = queued // DAY if type(queued) is int and not message.get("queued_late") else -1
+            named = [
+                cve
+                for cve in _stored_list(message.get("cves"))
+                if day >= (added or {}).get(cve, day + 1) and _level_in(message, cve) == "critical"
+            ]
+        told.update(named)
+    return told
 
 
 def sweep_kev(
@@ -4124,9 +4144,10 @@ def sweep_kev(
 
     Nothing is marked when a message is queued. The delivery events are the record of what was told
     (``_kev_reported``), and a message in the queue or the parked list still owes its own. A dropped message counts
-    too: the operator who dropped it has seen it. An event that an earlier release wrote does not say which CVEs it
-    named as listed, so it does not count: a second message costs less than a KEV addition nobody hears about. For the
-    same reason a CVE whose first sight is not known exactly (``_first_sight_is_exact``) is taken as seen before it.
+    too: the operator who dropped it has seen it. An event that an earlier release wrote counts when it reported the CVE
+    as critical on the day of the addition or later. Any other one does not, because a second message costs less than a
+    KEV addition nobody hears about. For the same reason a CVE whose first sight is not known exactly
+    (``_first_sight_is_exact``) is taken as seen before it.
 
     ``policy`` is the scope in force: a CVE is left out when the products its message was matched by have left it. A CVE
     on record without a message is kept, because nothing says which product it is about.
@@ -4163,7 +4184,7 @@ def sweep_kev(
     def rules(cve: str, event: dict) -> Thresholds:
         return _entry_thresholds(state["watch"].get(cve) or event, thresholds, source_thresholds)
 
-    for cve in owed.keys() & _kev_reported(state):
+    for cve in owed.keys() & _kev_reported(state, owed):
         del owed[cve]
     # Oldest addition first: it is the next one to leave the window.
     ordered = sorted(owed, key=lambda cve: (owed[cve], cve))
@@ -4582,6 +4603,7 @@ def adobe_pass(
     *,
     language: str = DEFAULT_LANGUAGE,
     out_of_time: Callable[[], bool] = _never,
+    kev_added: Mapping[str, int] | None = None,
 ) -> bool:
     """Queue the Commerce bulletins nobody has been told about; False after a source fault.
 
@@ -4596,7 +4618,8 @@ def adobe_pass(
     its APSB id to the epoch of the first failure and the page is read again on every pass. A readable page gives
     the one complete message. Once ``ADOBE_DETAIL_RETRY_SECONDS`` have passed, the message goes out once without
     details. A detail fault is not a source fault: the return value stays True. State written before ``retry``
-    existed has none. ``language`` is the language the queued messages are written in (``messages``).
+    existed has none. ``language`` is the language the queued messages are written in (``messages``). ``kev_added``
+    holds the days of the KEV additions (``_kev_reported``).
 
     ``out_of_time`` says the pass budget is spent (``budget``). A detail page that was not answered while it is true
     was refused or cut by the budget, not failed by Adobe: the pass stops reading pages and leaves the bulletin as
@@ -4669,7 +4692,7 @@ def adobe_pass(
     queued = 0
     # Another bulletin can hold the same CVE, and the ``kev`` source reports one itself when this pass was off or failed
     # for too long.
-    reported = _kev_reported(state)
+    reported = _kev_reported(state, kev_added)
     for bulletin in bulletins:
         record = seen.get(bulletin.apsb)
         if record is None:

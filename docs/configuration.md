@@ -257,7 +257,7 @@ recorded as suppressed, with its own reason, also when a GHSA beside it gave no 
 - an Adobe Commerce bulletin
 - a warning that nothing can measure again: an advisory without a CVE id and without a severity, one whose page with the
   CVE list stayed unreadable, one that names several GHSA ids of which one gave no answer, and one that only names CVEs
-  that are on record and have no daily evaluation left
+  that are on record, have no daily evaluation left and were not all sent as critical before
 
 **A CVE that nobody ever scores sends no message by default.** Its watch ends after 14 days, or after 30 days while a
 lookup is outstanding. It stays visible in the panel, and the page keeps its reason for 90 days. When KEV lists it later,
@@ -1442,9 +1442,12 @@ suppressed or in the panel). The message has the title and the link of the first
 - The day comes from the catalogue's `dateAdded`, which `kev.json` keeps. A cached copy that an earlier release wrote
   has no days: it sends nothing, and the pass downloads the whole catalogue once to learn them. When the catalogue
   cannot be read, the days in the cached copy still count, and nothing is removed.
-- A message that an earlier release sent does not say which CVEs it named as in KEV, and its queue time is not
-  certain. After an upgrade, an addition of the last 30 days that such a message reported is therefore reported once
-  more.
+- A message of an earlier release does not say which CVEs it named as in KEV. It counts as the report of an addition
+  when it reported the CVE as critical on the day of the addition or later, also when you dropped it. So an upgrade
+  does not repeat what you were told. Three cases get no second message although the first one did not name KEV: a CVE
+  that the earlier release sent as critical for another reason hours before KEV listed it on the same day, one
+  that it sent as critical after the addition while it could not read the catalogue, and one whose message a release
+  before 0.3.0 queued and that waited past the addition, because its queue time is then the time of the first attempt.
 
 **What this does not do.** The state keeps one measurement per CVE, not one per provider: a lookup reads CVE.org, NVD and
 EPSS together and is complete only when all of them answered in full, so a partial answer is asked again as a
