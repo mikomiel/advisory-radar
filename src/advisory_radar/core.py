@@ -422,6 +422,44 @@ def matched_products(item: Item, policy: Policy) -> tuple[str, ...]:
     )
 
 
+def track_products(state: dict, policy: Policy, now: int) -> bool:
+    """Keep the match times to the products of the list; True when the list has a product not tracked before.
+
+    ``product_matches`` maps a product to the date of the newest item that matched it, and ``product_since`` to the
+    first pass that had it in the list: without that a missing match says nothing. A value that is no past epoch is
+    dropped, as a product that left the list is.
+    """
+    listed = {product.id for product in policy.products}
+    for key in ("product_matches", "product_since"):
+        stored = state.pop(key, None)
+        if listed:
+            state[key] = {
+                name: at
+                for name, at in (stored.items() if isinstance(stored, dict) else ())
+                if name in listed and type(at) is int and 0 < at <= now
+            }
+    if not listed:
+        return False
+    new = listed - state["product_since"].keys()
+    state["product_since"].update(dict.fromkeys(new, now))
+    return bool(new)
+
+
+def record_matches(state: dict, products: Collection[str], published: int | None, now: int, *, new: bool) -> None:
+    """Note an item that matched ``products``; ``track_products`` ran before.
+
+    An item without a date counts as ``now`` when it is ``new``, or when nothing matched the product before: a feed
+    repeats its entries on every read.
+    """
+    matches = state["product_matches"] if products else {}
+    for product in products:
+        last = matches.get(product, 0)
+        if published is not None:
+            matches[product] = max(last, min(published, now))
+        elif new or not last:
+            matches[product] = now
+
+
 def _names_excluded(text: str, host: str, policy: Policy, *, loose: bool = False) -> bool:
     by_id = {product.id: product for product in policy.products}
     # An exclusion may name a product the scope does not define.
@@ -429,7 +467,7 @@ def _names_excluded(text: str, host: str, policy: Policy, *, loose: bool = False
     return any(_matches_product(text, host, product, loose=loose) for product in excluded)
 
 
-def filter_reason(item: Item, policy: Policy) -> str:
+def filter_reason(item: Item, policy: Policy, matched: tuple[str, ...] | None = None) -> str:
     """Why this item is outside the configured scope, or ``""`` when it is inside it.
 
     An excluded product is dropped first, even without a product list. Debian publishes every package, so
@@ -437,7 +475,8 @@ def filter_reason(item: Item, policy: Policy) -> str:
     before ``products`` is checked; malformed DSA titles and unlisted packages return ``"debian-package"``.
     A configured watchlist is a scope, not a label: any other item that matches no configured product is
     dropped, and nginx.org mixes news with security notes. The one implementation of the decision, so the
-    page that explains a scope cannot disagree with the pass that applies it.
+    page that explains a scope cannot disagree with the pass that applies it. ``matched`` is the result of
+    ``matched_products`` when the caller already has it.
     """
     host, text, loose = _scope_of(item)
     if _names_excluded(text, host, policy, loose=loose):
@@ -450,7 +489,7 @@ def filter_reason(item: Item, policy: Policy) -> str:
         if not any(fnmatch.fnmatchcase(package, pattern) for pattern in policy.debian_source_packages):
             return "debian-package"
         return ""
-    if policy.products and not matched_products(item, policy):
+    if policy.products and not (matched_products(item, policy) if matched is None else matched):
         return "no-product-match"
     # An identifier makes a post an advisory, also one that only a structured field names.
     if host == "nginx.org" or host.endswith(".nginx.org"):
@@ -468,9 +507,9 @@ def filter_reason(item: Item, policy: Policy) -> str:
     return ""
 
 
-def passes_filter(item: Item, policy: Policy) -> bool:
+def passes_filter(item: Item, policy: Policy, matched: tuple[str, ...] | None = None) -> bool:
     """Whether the item is inside the configured scope; the decision itself is :func:`filter_reason`."""
-    return filter_reason(item, policy) == ""
+    return filter_reason(item, policy, matched) == ""
 
 
 # --------------------------------------------------------------------------

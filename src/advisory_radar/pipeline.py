@@ -112,6 +112,13 @@ def _adobe_turn(
     return ok, "ran"
 
 
+def _adobe_window(state: Mapping) -> set[str]:
+    """The bulletins of the last Adobe Commerce list that was read."""
+    stored = state.get("adobe")
+    window = stored.get("window") if isinstance(stored, dict) else None
+    return {apsb for apsb in window if isinstance(apsb, str)} if isinstance(window, list) else set()
+
+
 #: Top-level state maps owned per source id by ``source.commit(state)`` (feed validators and poll cursors).
 _SOURCE_COMMIT_KEYS = ("feeds", "changedetection", "csaf", "kev", "nvd_recent")
 
@@ -470,6 +477,8 @@ def _run_pass(
     # A pass may deliver or drop an entry written before ownership was recorded; settle that before anything
     # leaves a queue, so delivery writes the same history the inbox displays.
     core._ensure_ownership(state)
+    if core.track_products(state, policy, now):
+        state.pop("policy_digest", None)  # also after an upgrade: an unchanged feed may already name the product
     _reset_validators_on_policy_change(state, policy)
     state.setdefault("parked", [])
     # ``warnings: panel`` and ``daily``: a new warning is recorded and not queued. What is already queued is delivered
@@ -574,6 +583,7 @@ def _run_pass(
     adobe_ok, adobe_status = True, ""
     # The Adobe Commerce pass runs after classification, unless the budget deferred it last time: then it goes first.
     adobe_first = cfg.adobe_commerce and ADOBE_UNIT in _stored_deferred(state)
+    adobe_before = _adobe_window(state)
     upstream.stage = FETCH_STAGE
     if adobe_first:
         adobe_ok, adobe_status = _adobe_turn(upstream, state, kev, kev_known, now, **language_kwargs)
@@ -724,7 +734,14 @@ def _run_pass(
             host = window.host
             items = []
             for item in window.items:
-                if core.passes_filter(item, policy):
+                matched = core.matched_products(item, policy)
+                in_scope = core.passes_filter(item, policy, matched)
+                # Recorded whatever the filter or the classification then decides: the source does carry the product.
+                known = f"src:{item.guid}" in claimed_before or (
+                    bool(item.explicit) and claimed_before.issuperset(item.explicit)
+                )
+                core.record_matches(state, matched, item.published, now, new=in_scope and not known)
+                if in_scope:
                     items.append(item)
                 elif source.kind == "webhook":
                     # An out-of-scope webhook entry gets a terminal disposition, so the inbox can release it
@@ -927,6 +944,11 @@ def _run_pass(
         deferred_ids.append(ADOBE_UNIT)
     elif adobe_status == "cut":
         cut_short += 1
+    elif adobe_status == "ran" and adobe_ok and (adobe_window := _adobe_window(state)):
+        # Its bulletins are no window items and have no date here, so one that joined the list counts as new.
+        names = core.Item("", "", "", "", None, (), names="Adobe Commerce\nMagento Open Source")
+        joined = bool(adobe_window - adobe_before)
+        core.record_matches(state, core.matched_products(names, policy), None, now, new=joined)
     _set_deferred(state, deferred_ids)
     # The new CVEs without a score come last, with the NVD requests that everything else left and a small share of the
     # time, because the messages already queued wait for them.
