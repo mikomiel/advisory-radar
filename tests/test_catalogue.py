@@ -109,7 +109,7 @@ def test_json_feed_pagination_option_is_validated_and_built(tmp_path):
         load_config(path, {})
 
 
-def test_lenient_load_treats_an_unresolved_follow_next_url_as_false(tmp_path):
+def test_lenient_load_drops_an_unresolved_follow_next_url(tmp_path):
     path = config_file(
         tmp_path,
         [
@@ -121,7 +121,7 @@ def test_lenient_load_treats_an_unresolved_follow_next_url_as_false(tmp_path):
             }
         ],
     )
-    assert load_config(path, {}, lenient=True).sources[0]["follow_next_url"] is False
+    assert "follow_next_url" not in load_config(path, {}, lenient=True).sources[0]  # the builder's False
     assert load_config(path, {"FOLLOW_NEXT": "true"}, lenient=True).sources[0]["follow_next_url"] is True
     with pytest.raises(config.ConfigError, match="FOLLOW_NEXT"):
         load_config(path, {})
