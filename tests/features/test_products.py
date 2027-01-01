@@ -11,7 +11,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from advisory_radar import core, products, watchlist
+from advisory_radar import core, nvd, products, watchlist
 from advisory_radar import web as web_module
 from advisory_radar.runtime import Runtime
 from advisory_radar.settings import save_settings
@@ -83,6 +83,14 @@ def test_the_debian_feed_belongs_to_exactly_the_products_with_debian_packages():
         "Apache MINA SSHD accepts a crafted packet",
         "Linux remote memory corruption in a driver",
         "A PHP library reads arbitrary files",
+        "PHP PHPMailer: PHPMailer Command Injection Vulnerability",
+        "PHP PHP-Nuke: PHP-Nuke SQL Injection Vulnerability",
+        "WordPress WordPress Example Plugin: WordPress Example Plugin SQL Injection Vulnerability",
+        "WordPress Foundation WordPress Example Plugin: SQL Injection Vulnerability",
+        "Red Hat Security Advisory: php-pear security update",
+        "WordPress File Manager Plugin: WordPress File Manager Plugin Remote Code Execution Vulnerability",
+        "WebPros cPanel & WHM and WP2 (WordPress Squared): Missing Authentication Vulnerability",
+        "Red Hat Security Advisory: OpenShift Container Platform 4.20 security update",
         "Jupyter server ecosystem: npm transformers helper",
     ],
 )
@@ -90,6 +98,68 @@ def test_known_false_matches_are_out_of_scope(text):
     item = core.Item("1", text, "https://github.com/advisories/GHSA-0000", "", None, ())
     policy = watchlist.parse_policy(products.extend_scope(None, CATALOGUE.products))
     assert core.matched_products(item, policy) == ()
+
+
+@pytest.mark.parametrize(
+    ("product", "text"),
+    [
+        # Vendor, product and title of a row in the CISA KEV catalogue.
+        ("php-core", "PHP Group PHP: PHP Memory Corruption Vulnerability"),
+        ("php-core", "PHP PHP: PHP-CGI Query String Parameter Vulnerability"),
+        (
+            "php-core",
+            "PHP FastCGI Process Manager (FPM): PHP FastCGI Process Manager (FPM) Buffer Overflow Vulnerability",
+        ),
+        ("apache-httpd", "Apache HTTP Server: Apache HTTP Server Path Traversal Vulnerability"),
+        ("docker-engine", "Docker Desktop Community Edition: Docker Desktop Community Edition Privilege Escalation"),
+        ("elasticsearch", "Elastic Kibana: Kibana Arbitrary Code Execution"),
+        ("forgejo", "Gitea Gitea: Gitea Authentication Bypass Vulnerability"),
+        ("gitlab", "GitLab Community and Enterprise Editions: GitLab Improper Access Control Vulnerability"),
+        ("grafana", "Grafana Labs Grafana: Grafana Path Traversal Vulnerability"),
+        ("jenkins", "Jenkins Jenkins Command Line Interface (CLI): Jenkins CLI Path Traversal Vulnerability"),
+        ("langflow", "Langflow Langflow: Langflow Missing Authentication Vulnerability"),
+        ("linux-kernel", "Linux Kernel: Linux Kernel Use-After-Free Vulnerability"),
+        ("litellm", "BerriAI LiteLLM: BerriAI LiteLLM SQL Injection Vulnerability"),
+        ("magento", "Adobe Commerce and Magento: Adobe Commerce and Magento Improper Input Validation Vulnerability"),
+        ("n8n", "n8n n8n: n8n Improper Control of Dynamically-Managed Code Resources Vulnerability"),
+        ("openssh", "OpenBSD OpenSSH: OpenSSH Race Condition Vulnerability"),
+        ("redis", "Redis Debian-specific Redis Servers: Debian-specific Redis Server Lua Sandbox Escape Vulnerability"),
+        ("synology", "Synology DiskStation Manager (DSM): Synology DSM Input Validation Vulnerability"),
+        ("wordpress-core", "WordPress Core: WordPress Core SQL Injection Vulnerability"),
+        # Red Hat names the package.
+        ("apache-httpd", "Red Hat Security Advisory: httpd:2.4 security update"),
+        ("linux-kernel", "Red Hat Security Advisory: kernel security, bug fix, and enhancement update"),
+        ("linux-kernel", "Red Hat Security Advisory: kernel-rt security update"),
+        ("mariadb", "Red Hat Security Advisory: mariadb:10.11 security update"),
+        ("php-core", "Red Hat Security Advisory: php:8.2 security update"),
+        ("php-core", "Red Hat Security Advisory: php security update"),
+    ],
+)
+def test_a_product_is_found_under_the_names_that_the_catalogues_give_it(product, text):
+    item = core.Item("1", text, "https://advisories.example.com/1", "", None, ())
+    policy = watchlist.parse_policy(products.extend_scope(None, CATALOGUE.products))
+    assert core.matched_products(item, policy) == (product,)
+
+
+@pytest.mark.parametrize(
+    ("vendor", "product", "expected"),
+    [
+        ("F5", "NGINX Open Source", ("nginx",)),
+        ("PHP Group", "PHP", ("php-core",)),
+        ("PHP", "PHP", ("php-core",)),
+        ("PHP", "PHP-Nuke", ()),
+        ("WordPress", "WordPress", ("wordpress-core",)),
+        ("WordPress Foundation", "WordPress", ("wordpress-core",)),
+        ("WordPress", "WordPress Example Plugin", ()),
+        ("WordPress Foundation", "WordPress Example Plugin", ()),
+        ("Example", "WordPress", ()),
+    ],
+)
+def test_a_product_is_found_under_the_vendor_and_product_of_an_nvd_record(vendor, product, expected):
+    [(_, names)], _ = nvd._affected([{"affectedData": [{"vendor": vendor, "product": product}]}])
+    item = core.Item("1", "", "", "", None, (), names=names)
+    policy = watchlist.parse_policy(products.extend_scope(None, CATALOGUE.products))
+    assert core.matched_products(item, policy) == expected
 
 
 @pytest.mark.parametrize(

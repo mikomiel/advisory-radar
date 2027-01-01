@@ -34,7 +34,7 @@
     },
     {
       "id": "php-core",
-      "aliases": ["php group", "php-fpm", "php 8", "php8"],
+      "aliases": ["php group", "php php:", "fastcgi process manager", "php-fpm", "php 8", "php8"],
       "domains": ["php.net"]
     },
     {

@@ -316,8 +316,13 @@ def test_preset_feed_items_match_their_product(preset, source_id, feed_title, ti
         ("magento-agency", "PHP 8.4 parser flaw", ("php-core",)),
         # The names that the CISA KEV catalogue gives these products.
         ("magento-agency", "PHP Group PHP: PHP Memory Corruption Vulnerability", ("php-core",)),
+        ("magento-agency", "PHP PHP: PHP-CGI Query String Parameter Vulnerability", ("php-core",)),
+        ("magento-agency", "PHP FastCGI Process Manager (FPM): Buffer Overflow Vulnerability", ("php-core",)),
+        ("magento-agency", "PHP PHP-Nuke: PHP-Nuke SQL Injection Vulnerability", ()),
         ("magento-agency", "Apache HTTP Server: Improper Escaping of Output", ("apache-httpd",)),
         ("devops-stack", "Apache HTTP Server: Improper Escaping of Output", ("apache-httpd",)),
+        ("devops-stack", "Red Hat Security Advisory: httpd:2.4 security update", ("apache-httpd",)),
+        ("devops-stack", "Red Hat Security Advisory: kernel-rt security update", ("linux-kernel",)),
         ("devops-stack", "Apache Tomcat: Path Equivalence Vulnerability", ()),
     ],
 )
