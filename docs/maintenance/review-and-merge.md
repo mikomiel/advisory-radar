@@ -4,11 +4,11 @@ This page owns the detailed merge policy. [CONTRIBUTING.md](../../CONTRIBUTING.m
 is the contributor-facing summary; the README links here instead of repeating
 the policy.
 
-The repository uses the pinned `mikomiel/merge-guard` GitHub action for review and merge automation.
-Three short workflows call it from the default branch: `.github/workflows/merge-guard-review.yml`
-publishes the required `review` status, `.github/workflows/merge-guard-merge.yml` merges at most
-one eligible pull request per run, and `.github/workflows/merge-guard-advance.yml` then updates one
-approved pull request of this repository that is behind `main`, so that its checks run again. The policy lives in [`.github/merge-guard.toml`](../../.github/merge-guard.toml).
+The repository uses the pinned `mikomiel/exactmerge` GitHub action for review and merge automation.
+Three short workflows call it from the default branch: `.github/workflows/exactmerge-review.yml`
+publishes the required `review` status, `.github/workflows/exactmerge-merge.yml` merges at most
+one eligible pull request per run, and `.github/workflows/exactmerge-advance.yml` then updates one
+approved pull request of this repository that is behind `main`, so that its checks run again. The policy lives in [`.github/exactmerge.toml`](../../.github/exactmerge.toml).
 
 - Every approval, also one from a maintainer, must end with the line `Reviewed-Head: <full head SHA>` and must
   not be edited later. A new head needs a new approval, and so does a change of the base branch.
@@ -25,15 +25,15 @@ approved pull request of this repository that is behind `main`, so that its chec
 `main` is protected by **three required status checks** — `ci`, `review`
 and `dependency-review` — all strict (require the branch to be up to date).
 `review` is not a workflow that runs tests — it is the review itself, published
-as a status by `merge-guard review`:
+as a status by `exactmerge review`:
 
-- `merge-guard review` runs only from the default branch, on `workflow_run` completions of `ci`,
-  `e2e` and `review relay`, and on a five-minute schedule as a backstop. `merge-guard merge` runs
-  after `merge-guard review` completes, on its own schedule, and calls `release-please` only when
+- `exactmerge review` runs only from the default branch, on `workflow_run` completions of `ci`,
+  `e2e` and `review relay`, and on a five-minute schedule as a backstop. `exactmerge merge` runs
+  after `exactmerge review` completes, on its own schedule, and calls `release-please` only when
   it lands a merge.
 - `review relay` is a no-op workflow with no permissions that listens for `pull_request_review`
   events. A workflow triggered directly by that event would run the head's copy, so the relay's
-  completion wakes the default-branch `merge-guard review` instead.
+  completion wakes the default-branch `exactmerge review` instead.
 - The reviewer is the Gandalf GitHub App, which posts its review through the
   `external_github_review` route; a review is requested, not spawned — the gate enforces a
   review, it does not write one. The policy's `require_app_approval` setting and the
@@ -98,7 +98,7 @@ so the limit does not apply there.
 
 `release-please` opens the release pull request. Merging it creates the `vX.Y.Z` tag and a draft GitHub
 Release, and the tag starts `.github/workflows/release.yml`. The workflow uses the shared release actions of
-`mikomiel/merge-guard`, which own the steps and their checks:
+`mikomiel/exactmerge`, which own the steps and their checks:
 
 - A tag must be exactly `vMAJOR.MINOR.PATCH`, so a pre-release tag is refused. Its commit must be on `main`,
   its version must match `.release-please-manifest.json` and `pyproject.toml` at that commit, and the tag

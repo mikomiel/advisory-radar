@@ -1,6 +1,6 @@
 # Release: a vX.Y.Z tag publishes the image to GHCR, and then the GitHub Release.
 # release-please creates the tag and a draft release when a maintainer merges its release pull request - that
-# merge is the per-release consent. The shared release actions of mikomiel/merge-guard own the steps and their
+# merge is the per-release consent. The shared release actions of mikomiel/exactmerge own the steps and their
 # checks: `verify` refuses a tag that is not a release of main, `image` tags only an attested image that anyone
 # can pull, and `finalize` publishes the draft last. docs/maintenance/review-and-merge.md "Release tags" has the rules.
 name: release
@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: mikomiel/merge-guard/actions/release-verify@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
+      - uses: mikomiel/merge-guard/actions/release-verify@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
 
   image:
     needs: verify
@@ -36,7 +36,7 @@ jobs:
       id-token: write      # sign the provenance attestation
       attestations: write  # publish it to the repository
     steps:
-      - uses: mikomiel/merge-guard/actions/release-image@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
+      - uses: mikomiel/merge-guard/actions/release-image@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
         with:
           image: ghcr.io/mikomiel/advisory-radar
 
@@ -47,6 +47,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-finalize@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
+      - uses: mikomiel/merge-guard/actions/release-finalize@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
         with:
           files: "false"
