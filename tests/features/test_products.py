@@ -83,6 +83,10 @@ def test_the_debian_feed_belongs_to_exactly_the_products_with_debian_packages():
         "Apache MINA SSHD accepts a crafted packet",
         "Linux remote memory corruption in a driver",
         "A PHP library reads arbitrary files",
+        "PHP PHPMailer: PHPMailer Command Injection Vulnerability",
+        "WordPress File Manager Plugin: WordPress File Manager Plugin Remote Code Execution Vulnerability",
+        "WebPros cPanel & WHM and WP2 (WordPress Squared): Missing Authentication Vulnerability",
+        "Red Hat Security Advisory: OpenShift Container Platform 4.20 security update",
         "Jupyter server ecosystem: npm transformers helper",
     ],
 )
@@ -90,6 +94,51 @@ def test_known_false_matches_are_out_of_scope(text):
     item = core.Item("1", text, "https://github.com/advisories/GHSA-0000", "", None, ())
     policy = watchlist.parse_policy(products.extend_scope(None, CATALOGUE.products))
     assert core.matched_products(item, policy) == ()
+
+
+@pytest.mark.parametrize(
+    ("product", "text"),
+    [
+        # Vendor, product and title of a row in the CISA KEV catalogue.
+        ("php-core", "PHP Group PHP: PHP Memory Corruption Vulnerability"),
+        ("php-core", "PHP PHP: PHP-CGI Query String Parameter Vulnerability"),
+        (
+            "php-core",
+            "PHP FastCGI Process Manager (FPM): PHP FastCGI Process Manager (FPM) Buffer Overflow Vulnerability",
+        ),
+        ("apache-httpd", "Apache HTTP Server: Apache HTTP Server Path Traversal Vulnerability"),
+        ("docker-engine", "Docker Desktop Community Edition: Docker Desktop Community Edition Privilege Escalation"),
+        ("elasticsearch", "Elastic Kibana: Kibana Arbitrary Code Execution"),
+        ("forgejo", "Gitea Gitea: Gitea Authentication Bypass Vulnerability"),
+        ("gitlab", "GitLab Community and Enterprise Editions: GitLab Improper Access Control Vulnerability"),
+        ("grafana", "Grafana Labs Grafana: Grafana Path Traversal Vulnerability"),
+        ("jenkins", "Jenkins Jenkins Command Line Interface (CLI): Jenkins CLI Path Traversal Vulnerability"),
+        ("langflow", "Langflow Langflow: Langflow Missing Authentication Vulnerability"),
+        ("linux-kernel", "Linux Kernel: Linux Kernel Use-After-Free Vulnerability"),
+        ("litellm", "BerriAI LiteLLM: BerriAI LiteLLM SQL Injection Vulnerability"),
+        ("magento", "Adobe Commerce and Magento: Adobe Commerce and Magento Improper Input Validation Vulnerability"),
+        ("n8n", "n8n n8n: n8n Improper Control of Dynamically-Managed Code Resources Vulnerability"),
+        ("openssh", "OpenBSD OpenSSH: OpenSSH Race Condition Vulnerability"),
+        ("redis", "Redis Debian-specific Redis Servers: Debian-specific Redis Server Lua Sandbox Escape Vulnerability"),
+        ("synology", "Synology DiskStation Manager (DSM): Synology DSM Input Validation Vulnerability"),
+        ("wordpress-core", "WordPress Core: WordPress Core SQL Injection Vulnerability"),
+        # Vendor and product of a record in NVD.
+        ("nginx", "F5 NGINX Open Source"),
+        ("php-core", "PHP Group PHP"),
+        ("wordpress-core", "WordPress WordPress"),
+        ("wordpress-core", "WordPress Foundation WordPress"),
+        # Red Hat names the package.
+        ("apache-httpd", "Red Hat Security Advisory: httpd:2.4 security update"),
+        ("linux-kernel", "Red Hat Security Advisory: kernel security, bug fix, and enhancement update"),
+        ("linux-kernel", "Red Hat Security Advisory: kernel-rt security update"),
+        ("mariadb", "Red Hat Security Advisory: mariadb:10.11 security update"),
+        ("php-core", "Red Hat Security Advisory: php:8.2 security update"),
+    ],
+)
+def test_a_product_is_found_under_the_names_that_the_catalogues_give_it(product, text):
+    item = core.Item("1", text, "https://advisories.example.com/1", "", None, ())
+    policy = watchlist.parse_policy(products.extend_scope(None, CATALOGUE.products))
+    assert core.matched_products(item, policy) == (product,)
 
 
 @pytest.mark.parametrize(

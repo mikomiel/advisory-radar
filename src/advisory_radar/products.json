@@ -112,7 +112,8 @@
        {"url": "https://sansec.io/atom.xml", "type": "rss", "security_only": true, "max_age_days": 90}
      ]},
     {"id": "php-core", "name": "PHP", "audiences": ["magento", "ecommerce", "devops"],
-     "aliases": ["php-fpm", "php 8", "php8"], "domains": ["php.net"],
+     "aliases": ["php-fpm", "php 8", "php8", "php group", "php php", "fastcgi process manager",
+                 "red hat security advisory: php"], "domains": ["php.net"],
      "debian_packages": ["php8.*"],
      "feeds": [
        {"url": "https://www.php.net/releases/feed.php", "type": "rss", "security_only": true, "max_age_days": 90},
@@ -201,7 +202,7 @@
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
      ]},
     {"id": "apache-httpd", "name": "Apache httpd", "audiences": ["devops", "ecommerce"],
-     "aliases": ["apache http server", "apache2"], "domains": ["httpd.apache.org"],
+     "aliases": ["apache http server", "apache2", "red hat security advisory: httpd"], "domains": ["httpd.apache.org"],
      "debian_packages": ["apache2"],
      "feeds": [
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
@@ -232,13 +233,13 @@
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
      ]},
     {"id": "linux-kernel", "name": "Linux kernel", "audiences": ["devops", "selfhosting", "magento"],
-     "aliases": ["linux kernel", "linux - security update"], "domains": ["kernel.org"],
+     "aliases": ["linux kernel", "linux - security update", "red hat security advisory: kernel"], "domains": ["kernel.org"],
      "debian_packages": ["linux"],
      "feeds": [
        {"url": "https://www.debian.org/security/dsa.rdf", "type": "rss", "security_only": true, "max_age_days": 30}
      ]},
     {"id": "wordpress-core", "name": "WordPress core", "audiences": ["ecommerce"],
-     "aliases": ["wordpress core"], "domains": ["wordpress.org"],
+     "aliases": ["wordpress core", "wordpress wordpress", "wordpress foundation"], "domains": ["wordpress.org"],
      "debian_packages": [],
      "feeds": [
        {"url": "https://wordpress.org/news/category/security/feed/", "type": "rss", "security_only": true, "max_age_days": 365}
