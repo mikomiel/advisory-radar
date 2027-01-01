@@ -3,8 +3,9 @@
 
 The script builds a throwaway configuration and state in a temporary directory, serves the real app on
 ``127.0.0.1`` with a random port and a throwaway session token, signs in through the real ``/login`` form,
-and writes one PNG per page. Every page is captured at 1024 px wide and cropped to its rendered height.
-Nothing outside ``--output-dir`` is written, and the demo data names no real source, notifier or CVE.
+and writes one PNG per page. Every page is captured at 1024 px wide and cropped to its rendered height, or to
+``MAX_HEIGHTS`` for a long one. Nothing outside ``--output-dir`` is written. The state is what real passes write
+over made-up feeds and lookups, so the demo data names no real notifier or CVE and uses no network.
 
 Playwright is deliberately *not* a project dependency: it is installed for one run, not shipped with the
 app. Run the script with it added to the environment, and install the browser once:
@@ -26,47 +27,55 @@ import socket
 import tempfile
 import threading
 import time
+import urllib.parse
+from email.utils import formatdate
 from pathlib import Path
 
-from advisory_radar import core
+from advisory_radar import core, pipeline, products, watchlist
 from advisory_radar.runtime import Runtime
 from advisory_radar.state import save_state
-from advisory_radar.web import create_app
+from advisory_radar.web import _advisory_token, create_app
 
-#: The pages the README illustrates, as ``(file stem, path)``, in capture order.
+#: The advisory whose page shows the evidence: a CVE that is listed as exploited.
+DEMO_STAR = "CVE-2099-21001"
+#: The pages the gallery shows, as ``(file stem, path)``, in capture order.
 PAGES = (
     ("dashboard", "/"),
+    ("advisory", f"/advisories/{_advisory_token(DEMO_STAR)}"),
+    ("products", "/watchlist/products?audience=selfhosting"),
+    ("alerts", "/alerts?outcome=delivered"),
     ("inbox", "/inbox"),
-    ("alerts", "/alerts"),
-    ("parked", "/parked"),
     ("config", "/config"),
-    ("watchlist", "/watchlist"),
-    ("runs", "/runs"),
 )
+#: A long page is cut here, so that its text stays readable in a README.
+MAX_HEIGHTS = {"advisory": 1500, "products": 950, "config": 870}
+#: The product picker is captured with these ticked, as a reader would do before saving.
+DEMO_TICKS = ("jellyfin", "immich")
 #: Every image is captured at this width; the pages are fluid, so one width keeps the set consistent.
 WIDTH = 1024
 #: The viewport height only decides the initial layout; each image is resized to the rendered document.
 HEIGHT = 720
 #: The blank space kept below the last element, so the crop does not touch the content.
 BOTTOM_PAD = 16
-#: The demo configuration. Sources and channels are example hosts and everything secret is a reference.
+#: The demo configuration. The sources are feeds of the product catalogue, the channels are example hosts and
+#: everything secret is a reference.
 DEMO_CONFIG = """\
 sources:
-  - id: nodejs
+  - id: github-advisories
     type: rss
-    url: https://nodejs.org/en/feed/vulnerability.xml
+    url: https://github.com/security-advisories.atom
   - id: debian-dsa
     type: rss
-    url: https://www.debian.org/security/dsa-long.en.rss
+    url: https://www.debian.org/security/dsa.rdf
+  - id: grafana
+    type: rss
+    url: https://grafana.com/security/security-advisories/index.xml
+  - id: nginx
+    type: rss
+    url: https://nginx.org/index.rss
   - id: php-releases
-    type: freshrss
-    url: https://rss.example.net/FreshRSS/api/greader.php
-    token: ${DEMO_FRESHRSS_TOKEN}
-    user: demo
-  - id: adobe-commerce
-    type: changedetection
-    url: https://changes.example.net
-    api_key: ${DEMO_CHANGEDETECTION_KEY}
+    type: rss
+    url: https://www.php.net/releases/feed.php
 notifiers:
   - id: discord-security
     type: discord_webhook
@@ -78,34 +87,131 @@ notifiers:
     priority: 4
 routes:
   - match: {tag: critical}
-    notifiers: [ntfy-phone]
-  - match: {source: php-releases}
-    notifiers: [discord-security]
+    notifiers: [ntfy-phone, discord-security]
 default: [discord-security]
 poll_interval: 15m
+level_rule: takeover
+warnings: daily
+warnings_at: "08:00"
 state_path: {state_path}
 """
-#: The fake identifiers the screenshots may show. They are the ones the README images already used: no
-#: value here belongs to a real advisory.
+#: The products the demo watches; their rows come from the product catalogue.
+DEMO_PRODUCTS = ("nextcloud", "grafana", "nginx", "php-core", "redis", "gitlab")
+
+_REMOTE = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+_LOGIN = "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+_CLICK = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+_DENIAL = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+#: The made-up advisories, oldest first: (hours ago, source id, CVE, feed title, CVSS, vector, EPSS, CWE, product,
+#: first affected version, fixed version). None belongs to a real flaw.
 DEMO_ADVISORIES = (
-    "CVE-2026-48211",
-    "GHSA-3q9c-9x6v-2v8m",
-    "CVE-2026-47120",
-    "DSA-6104-1: openssl",
-    "CVE-2026-44117",
-    "APSB26-97",
-    "CVE-2026-39887",
-    "GHSA-7h2p-4m6c-9r3x",
-    "DSA-6098-1: curl",
-    # the queued and parked demo messages
-    "CVE-2026-50111",
-    "CVE-2026-46601",
-    "CVE-2026-45230",
-    # the item a source still owes a classification pass
-    "CVE-2026-48212",
+    (
+        122,
+        "nginx",
+        "CVE-2099-21008",
+        "nginx security advisory: memory disclosure in the mp4 module",
+        5.9,
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        0.01,
+        "CWE-125",
+        "nginx",
+        "1.25.0",
+        "1.28.2",
+    ),
+    (
+        98,
+        "debian-dsa",
+        "CVE-2099-21007",
+        "DSA-9901-1 redis - security update",
+        9.8,
+        _REMOTE,
+        0.22,
+        "CWE-787",
+        "redis",
+        "7.0.0",
+        "7.4.9",
+    ),
+    (
+        73,
+        "github-advisories",
+        "CVE-2099-21006",
+        "GitLab: project import runs commands for any member",
+        9.9,
+        _LOGIN,
+        0.03,
+        "CWE-78",
+        "GitLab",
+        "18.0.0",
+        "18.7.2",
+    ),
+    (
+        52,
+        "grafana",
+        "CVE-2099-21005",
+        "Grafana security release: viewer can read data source secrets",
+        6.5,
+        "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+        0.02,
+        "CWE-200",
+        "Grafana",
+        "12.0.0",
+        "12.3.1",
+    ),
+    (
+        31,
+        "php-releases",
+        "CVE-2099-21004",
+        "PHP 8.4.17 Released! Security fix for the SOAP extension",
+        7.4,
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        0.02,
+        "CWE-843",
+        "PHP",
+        "8.4.0",
+        "8.4.17",
+    ),
+    (
+        22,
+        "nginx",
+        "CVE-2099-21003",
+        "nginx security advisory: worker crash in HTTP/3",
+        7.5,
+        _DENIAL,
+        0.01,
+        "CWE-476",
+        "nginx",
+        "1.25.0",
+        "1.28.3",
+    ),
+    (
+        9,
+        "github-advisories",
+        "CVE-2099-21002",
+        "Nextcloud: stored cross-site scripting in shared notes",
+        6.1,
+        _CLICK,
+        0.01,
+        "CWE-79",
+        "Nextcloud Server",
+        "31.0.0",
+        "31.0.9",
+    ),
+    (
+        3,
+        "github-advisories",
+        DEMO_STAR,
+        "Nextcloud: code injection in the file preview handler",
+        9.8,
+        _REMOTE,
+        0.94,
+        "CWE-94",
+        "Nextcloud Server",
+        "31.0.0",
+        "31.0.10",
+    ),
 )
-#: A seen record written before the delivery snapshot existed, so the Alerts screenshot shows the dash note.
-DEMO_LEGACY = "CVE-2026-45510"
+#: The GHSA alias of the star advisory: OSV is its second provider.
+DEMO_GHSA = "GHSA-2099-demo-9x6v"
 MISSING_PLAYWRIGHT = (
     "Playwright is not installed in this interpreter, so the screenshots cannot be captured.\n"
     "Run the script with Playwright added to the environment:\n"
@@ -123,280 +229,124 @@ def demo_environment(token: str) -> dict[str, str]:
         "ADVISORY_RADAR_INSECURE_COOKIES": "1",
         "DEMO_DISCORD_WEBHOOK": "https://discord.example.net/api/webhooks/demo",
         "DEMO_NTFY_URL": "https://ntfy.example.net/advisories",
-        "DEMO_FRESHRSS_TOKEN": "demo",
-        "DEMO_CHANGEDETECTION_KEY": "demo",
     }
 
 
 def demo_config(state_path: Path) -> str:
-    """The demo YAML: example hosts only, and every credential as a ``${NAME}`` reference."""
+    """The demo YAML: catalogue feeds, example channels, and every credential as a ``${NAME}`` reference."""
     return DEMO_CONFIG.replace("{state_path}", str(state_path))
-
-
-#: The scope document the watchlist page shows, written beside the demo state file -- which is also what an
-#: installation with no ``watchlist:`` key reads. Example hosts only, like the configuration.
-DEMO_WATCHLIST = {
-    "schema": "security-watchlist.v1",
-    "debian_source_packages": ["openssl", "curl", "libxml2"],
-    "excluded_products": ["legacy-portal"],
-    "products": [
-        {"id": "commerce", "aliases": ["Adobe Commerce", "Magento"], "domains": ["adobe.example.net"]},
-        {"id": "widgetd", "aliases": ["widgetd"], "domains": ["vendor.example.net"]},
-        {"id": "http-client", "aliases": ["http-client"], "domains": []},
-        {"id": "auth-gateway", "aliases": ["auth-gateway"], "domains": []},
-    ],
-}
 
 
 def demo_watchlist(state_path: Path) -> Path:
     """Write the demo scope where the app reads it with no ``watchlist:`` key: beside the state file."""
+    rows = [product for product in products.load_catalogue().products if product.id in DEMO_PRODUCTS]
+    document = {
+        "schema": watchlist.SCHEMA,
+        "debian_source_packages": sorted({package for product in rows for package in product.debian_packages}),
+        "excluded_products": [],
+        "products": [product.row() for product in rows],
+    }
     path = state_path.with_name("watchlist.json")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(DEMO_WATCHLIST, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path
 
 
-def _seen(
-    cve: str,
-    tag: str,
-    source: str,
-    title: str,
-    level: str,
-    score: float,
-    delivered: list[str],
-    source_id: str = "",
-):
-    """The delivery snapshot the advisory page reads, and the id its seen record points at."""
-    snapshot = {
-        "tag": tag,
-        "source_id": source_id,
-        "source": source,
-        "title": title,
-        "link": f"https://vendor.example.net/advisories/{cve}",
-        "kind": "new",
-        "ids": [cve],
-        "cves": [cve],
-        "kev_only": [],
-        "products": [],
-        "levels": {cve: level},
-        "scores": {cve: score},
-        "delivered_to": delivered,
-    }
-    return snapshot, f"demo-{cve.lower().replace(':', '-')}"
+def _feed(source_url: str, sources: dict[str, str], now: int, at: int) -> bytes:
+    """The RSS document of one source as it stood at ``at``: the advisories published until then."""
+    items = ""
+    for hours, source_id, cve, title, *_ in DEMO_ADVISORIES:
+        published = now - hours * 3600
+        if sources[source_id] != source_url or published > at:
+            continue
+        alias = f" Also tracked as {DEMO_GHSA}." if cve == DEMO_STAR else ""
+        items += (
+            f"<item><title>{title}</title><link>https://vendor.example.com/advisories/{cve}</link>"
+            f"<guid>{cve}</guid><description>Fixes {cve}.{alias}</description>"
+            f"<pubDate>{formatdate(published, usegmt=True)}</pubDate></item>"
+        )
+    return f"<rss version='2.0'><channel><title>Demo</title>{items}</channel></rss>".encode()
 
 
-def _queued(
-    title: str,
-    tag: str,
-    cves: list[str],
-    levels: dict,
-    scores: dict,
-    *,
-    source: str,
-    source_id: str,
-    queued_at: int,
-    parked_at: int | None = None,
-):
-    """One pending or parked message, with the attempt history a failed delivery leaves behind."""
-    entry = {
-        "kind": "new",
-        "queued_at": queued_at,
-        "tag": tag,
-        "title": title,
-        "body": "The rendered message body is not stored on a seen record and is not shown by the UI.",
-        "ids": list(cves),
-        "cves": list(cves),
-        "levels": levels,
-        "scores": scores,
-        "kev_only": [],
-        "source": source,
-        "source_id": source_id,
-        "link": f"https://vendor.example.net/advisories/{cves[0]}",
-        "attempts": 3,
-        "first_attempt_at": 0,
-        "last_status": 0,
-        "sent_to": [],
-    }
-    if parked_at is not None:
-        entry["parked_at"] = parked_at
-    return entry
+def _upstream(url: str, now: int) -> dict | None:
+    """What the CVE record, EPSS, OSV and the KEV catalogue answer for the demo advisories; None for the rest."""
+    rows = {row[2]: row for row in DEMO_ADVISORIES}
+    parts = urllib.parse.urlsplit(url)
+    name = parts.path.rsplit("/", 1)[-1]
+    added = time.strftime("%Y-%m-%d", time.gmtime(now - 3 * 3600))
+    if url == core.KEV_URL:
+        entry = {"cveID": DEMO_STAR, "dateAdded": added, "vulnerabilityName": "Code Injection Vulnerability"}
+        return {"vulnerabilities": [entry]}
+    if url.startswith(core.EPSS_URL):
+        asked = urllib.parse.parse_qs(parts.query)["cve"][0].split(",")
+        return {
+            "data": [
+                {"cve": cve, "epss": str(rows[cve][6]), "percentile": str(min(0.99, 0.5 + rows[cve][6])), "date": added}
+                for cve in asked
+                if cve in rows
+            ]
+        }
+    if url.startswith(core.OSV_URL) and name.upper() == DEMO_GHSA.upper():
+        return {
+            "id": DEMO_GHSA,
+            "aliases": [DEMO_STAR],
+            "severity": [{"type": "CVSS_V3", "score": _REMOTE}],
+            "database_specific": {"severity": "CRITICAL", "cwe_ids": ["CWE-94"]},
+        }
+    if url.startswith(core.CVE_ORG_URL) and name in rows:
+        *_, score, vector, _epss, cwe, product, first, fixed = rows[name]
+        cna = {
+            "metrics": [{"cvssV3_1": {"baseScore": score, "vectorString": vector}}],
+            "problemTypes": [{"descriptions": [{"cweId": cwe}]}],
+            "affected": [
+                {"product": product, "versions": [{"version": first, "lessThan": fixed, "status": "affected"}]}
+            ],
+        }
+        containers = {"cna": cna}
+        if name == DEMO_STAR:
+            options = [{"Exploitation": "active"}, {"Automatable": "yes"}, {"Technical Impact": "total"}]
+            ssvc = {"other": {"type": "ssvc", "content": {"options": options}}}
+            containers["adp"] = [{"providerMetadata": {"shortName": "CISA-ADP"}, "metrics": [ssvc]}]
+        return {"cveMetadata": {"cveId": name, "state": "PUBLISHED"}, "containers": containers}
+    return None
 
 
 def demo_state(now: int | None = None) -> dict:
-    """The demo state: fake advisories, one pending message, two parked ones and a short run history.
+    """The demo state, written by real passes over made-up feeds and lookups: no network, no invented wording.
 
     ``now`` is rounded down to the hour so repeated runs inside one hour render the same pages.
     """
     now = int(time.time()) if now is None else now
     now -= now % 3600
-    hour = 3600
-    state = core.new_state()
-    #: ``(hours ago, tag, source heading, identifier, title)``; every identifier is in ``DEMO_ADVISORIES``.
-    rows = (
-        (
-            2,
-            "critical",
-            "nodejs",
-            "Node.js security",
-            "CVE-2026-48211",
-            "CRITICAL: CVE-2026-48211 in widgetd (CVSS 9.8)",
-        ),
-        (
-            6,
-            "warning",
-            "nodejs",
-            "Node.js security",
-            "GHSA-3q9c-9x6v-2v8m",
-            "WARNING: GHSA-3q9c-9x6v-2v8m in http-client",
-        ),
-        (
-            23,
-            "warning",
-            "php-releases",
-            "PHP releases",
-            "CVE-2026-47120",
-            "WARNING: CVE-2026-47120 in image-parser (CVSS 5.9)",
-        ),
-        (
-            29,
-            "critical",
-            "debian-dsa",
-            "Debian security",
-            "DSA-6104-1: openssl",
-            "CRITICAL: DSA-6104-1: openssl (CVSS 9.8)",
-        ),
-        (
-            51,
-            "critical",
-            "adobe-commerce",
-            "Adobe Commerce",
-            "CVE-2026-44117",
-            "CRITICAL: CVE-2026-44117 in auth-gateway (CVSS 9.1)",
-        ),
-        (70, "warning", "adobe-commerce", "Adobe Commerce", "APSB26-97", "WARNING: APSB26-97 in Commerce (CVSS 7.2)"),
-        (
-            77,
-            "warning",
-            "php-releases",
-            "PHP releases",
-            "CVE-2026-39887",
-            "WARNING: CVE-2026-39887 in scheduler (CVSS 6.5)",
-        ),
-        (
-            96,
-            "warning",
-            "nodejs",
-            "Node.js security",
-            "GHSA-7h2p-4m6c-9r3x",
-            "WARNING: GHSA-7h2p-4m6c-9r3x in template-engine",
-        ),
-        (120, "warning", "debian-dsa", "Debian security", "DSA-6098-1: curl", "WARNING: DSA-6098-1: curl (CVSS 6.5)"),
-    )
-    scores = {
-        "CVE-2026-48211": 9.8,
-        "GHSA-3q9c-9x6v-2v8m": 6.1,
-        "CVE-2026-47120": 5.9,
-        "DSA-6104-1: openssl": 9.8,
-        "CVE-2026-44117": 9.1,
-        "APSB26-97": 7.2,
-        "CVE-2026-39887": 6.5,
-        "GHSA-7h2p-4m6c-9r3x": 6.8,
-        "DSA-6098-1: curl": 6.5,
-    }
-    deliveries: dict[str, dict] = {}
-    for hours, tag, source_id, source, identifier, title in rows:
-        delivered = ["discord-security", "ntfy-phone"] if tag == "critical" else ["discord-security"]
-        snapshot, delivery_id = _seen(
-            identifier, tag, source, title, tag, scores[identifier], delivered, source_id=source_id
-        )
-        deliveries[delivery_id] = snapshot
-        state["seen"][identifier] = {"at": now - hours * hour, "outcome": "delivered", "delivery": delivery_id}
-    if deliveries:
-        state["deliveries"] = deliveries
-    # A record from before the delivery snapshot: the UI says its details were not recorded instead of guessing.
-    state["seen"][DEMO_LEGACY] = {"at": now - 44 * hour, "outcome": "suppressed"}
+    environment = demo_environment("")
+    with tempfile.TemporaryDirectory(prefix="advisory-radar-demo-") as directory:
+        state_path = Path(directory) / "state.json"
+        config_path = Path(directory) / "config.yml"
+        config_path.write_text(demo_config(state_path), encoding="utf-8")
+        demo_watchlist(state_path)
+        runtime = Runtime.build(config_path, environment)
+        try:
+            cfg = runtime.cfg
+            sources, notifiers = pipeline.build_plugins(cfg, environment)
+            feeds = {entry["id"]: entry["url"] for entry in cfg.sources}
+            # The first pass seeds an empty state. Then one an hour, so that each daily summary leaves at its time.
+            for age in range(144, -1, -1):
+                at = now - age * 3600
 
-    pending = _queued(
-        "WARNING: CVE-2026-50111 in nginx (CVSS 7.5)",
-        "warning",
-        ["CVE-2026-50111"],
-        {"CVE-2026-50111": "warning"},
-        {"CVE-2026-50111": 7.5},
-        source="Node.js security",
-        source_id="nodejs",
-        queued_at=now - 25 * 60,
-    )
-    pending["attempts"] = 1
-    pending["first_attempt_at"] = now - 5 * 60
-    pending["last_status"] = 502
-    state["pending"].append(pending)
+                def http(method, url, headers, body, at=at):
+                    if url in feeds.values():
+                        return 200, {}, _feed(url, feeds, now, at)
+                    if method == "POST":  # the two channels; every lookup is a GET
+                        return 200, {}, b"{}"
+                    document = _upstream(url, now)
+                    return (404, {}, b"") if document is None else (200, {}, json.dumps(document).encode())
 
-    parked_critical = _queued(
-        "CRITICAL: CVE-2026-46601 in phpMyAdmin (CVSS 9.1)",
-        "critical",
-        ["CVE-2026-46601"],
-        {"CVE-2026-46601": "critical"},
-        {"CVE-2026-46601": 9.1},
-        source="Adobe Commerce",
-        source_id="adobe-commerce",
-        queued_at=now - 2 * hour,
-        parked_at=now - 20 * 60,
-    )
-    parked_critical["first_attempt_at"] = now - 2 * hour
-    parked_critical["last_status"] = 500
-    parked_warning = _queued(
-        "WARNING: CVE-2026-45230 in libxml2 (CVSS 7.5)",
-        "warning",
-        ["CVE-2026-45230"],
-        {"CVE-2026-45230": "warning"},
-        {"CVE-2026-45230": 7.5},
-        source="PHP releases",
-        source_id="php-releases",
-        queued_at=now - 3 * hour,
-        parked_at=now - 40 * 60,
-    )
-    parked_warning["first_attempt_at"] = now - 3 * hour
-    parked_warning["last_status"] = 500
-    state["parked"] = [parked_critical, parked_warning]
-    # Work a source still owes: fetched, not yet classified. The inbox shows it as awaiting classification.
-    state["carry"] = {
-        "nodejs": [
-            {
-                "guid": "demo-nodejs-carried-1",
-                "title": "Node.js security release awaiting classification",
-                "link": "https://vendor.example.net/advisories/CVE-2026-48212",
-                "published": now - 8 * 60,
-                "explicit": ["CVE-2026-48212"],
-            }
-        ]
-    }
-    # What the Sources page and the dashboard's health count read: one source failing, the rest answering.
-    state["source_health"] = {
-        "nodejs": {"at": now - 10 * 60, "ok": True, "ok_at": now - 10 * 60, "items": 12, "error": ""},
-        "debian-dsa": {"at": now - 12 * 60, "ok": True, "ok_at": now - 12 * 60, "items": 4, "error": ""},
-        "php-releases": {
-            "at": now - 120,
-            "ok": False,
-            "ok_at": now - 2 * hour,
-            "items": 0,
-            "error": "HTTP 502 from the FreshRSS endpoint",
-        },
-        "adobe-commerce": {"at": now - 7 * 60, "ok": True, "ok_at": now - 7 * 60, "items": 2, "error": ""},
-    }
-    # Oldest first, as the writer appends them: the page reverses the list to show the newest pass on top.
-    history = ((3, 0, 0), (3, 0, 0), (2, 1, 1), (3, 0, 0), (4, 0, 0), (3, 0, 0))
-    state["runs"] = [
-        {
-            "at": now - (len(history) - 1 - index) * 900,
-            "finished_at": now - (len(history) - 1 - index) * 900 + 4,
-            "sent": sent,
-            "parked": parked,
-            "pending": 1,
-            "code": code,
-        }
-        for index, (sent, parked, code) in enumerate(history)
-    ]
-    return state
+                pipeline.run_pass(
+                    cfg, sources, notifiers, http=http, clock=lambda at=at: float(at), sleep=lambda seconds: None
+                )
+        finally:
+            runtime.detach_redaction()
+        return json.loads(state_path.read_text(encoding="utf-8"))
 
 
 def load_playwright():
@@ -445,7 +395,7 @@ def rendered_height(page) -> int:
 
 
 def capture(sync_playwright, base_url: str, token: str, output_dir: Path) -> list[Path]:
-    """Sign in through ``/login`` and write one full-page PNG per entry in ``PAGES``."""
+    """Sign in through ``/login`` and write one PNG per entry in ``PAGES``."""
     written = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -462,7 +412,13 @@ def capture(sync_playwright, base_url: str, token: str, output_dir: Path) -> lis
                 page.wait_for_load_state("load")
                 # The pages are fluid in width only, so setting the height to the content height and taking
                 # the viewport crops the image without reflowing it.
-                page.set_viewport_size({"width": WIDTH, "height": rendered_height(page)})
+                if name == "config":  # the level rule and what a warning does, below the sticky header
+                    page.evaluate("document.getElementById('thresholds').scrollIntoView()")
+                if name == "products":
+                    for product in DEMO_TICKS:
+                        page.check(f"input[name=product][value={product}]")
+                height = min(rendered_height(page), MAX_HEIGHTS.get(name, 10_000))
+                page.set_viewport_size({"width": WIDTH, "height": height})
                 destination = output_dir / f"{name}.png"
                 page.screenshot(path=str(destination))
                 written.append(destination)
@@ -477,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
         "--output-dir",
         type=Path,
         default=Path("docs/screenshots"),
-        help="where the six PNGs are written (default: docs/screenshots)",
+        help="where the PNGs are written (default: docs/screenshots)",
     )
     arguments = parser.parse_args(argv)
     sync_playwright = load_playwright()

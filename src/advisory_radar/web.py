@@ -144,6 +144,7 @@ main{width:100%;padding-bottom:2rem}
 .page-head{padding:1.9rem 0 .75rem}
 h1{margin:0;font-size:clamp(1.6rem,1.2rem + 1.4vw,2rem);line-height:1.12;font-weight:600;
 letter-spacing:-.02em;overflow-wrap:anywhere}
+[id]{scroll-margin-top:5rem}
 h2{margin:2.4rem 0 .5rem;padding-top:1.2rem;border-top:1px solid var(--line);font-size:1.05rem;
 font-weight:600;letter-spacing:-.01em}
 h3{margin:1.8rem 0 .4rem;color:var(--muted);font-size:12px;font-weight:600;letter-spacing:.08em;
@@ -214,9 +215,11 @@ label.choice>input:not([type='checkbox']){width:auto;margin:.15rem 0 0}
 .notifier-head{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin-bottom:.7rem}
 .notifier-head b{font-size:15px}
 label.check{display:inline-flex;align-items:center;gap:.4rem;margin-left:auto;color:var(--muted);font-size:12px}
+label.check>b{color:var(--ink);font-size:14px}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:.5rem 0 .75rem;
 border-top:1px solid var(--ink);border-bottom:1px solid var(--line)}
-.stat{padding:.9rem 1rem .9rem 0;border-right:1px solid var(--line)}
+.stat{padding:.9rem 1rem;border-right:1px solid var(--line)}
+.stat:first-child{padding-left:0}
 .stat:last-child{border-right:0}
 .stat-label{display:block;color:var(--muted);font-size:11px;letter-spacing:.09em;text-transform:uppercase}
 .stat-value{display:block;font-family:var(--mono);font-size:1.9rem;line-height:1.25;letter-spacing:-.02em}
