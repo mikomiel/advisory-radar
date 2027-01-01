@@ -2398,18 +2398,19 @@ def _delivery_snapshot(entry: dict, delivered_to: Sequence[str], *, at: int, out
     }
     # The message's claim clock travels with the snapshot. A queue entry queued before ``queued_at`` existed
     # still has its first attempt, and dropping that would hand its identifiers to a message queued later. Such a clock
-    # is later than the true one, and ``queued_late`` says so. So it does for an entry without ``kev_cves``: an earlier
-    # release queued it, and may have copied its clock from a later moment without a mark.
+    # is later than the true one, and ``queued_late`` says so. So it does for an entry that only ``kev`` describes: an
+    # earlier release queued it, and may have copied its clock from a later moment without a mark. One that says nothing
+    # about KEV needs no mark, because its snapshot gets no ``kev_cves`` (``_first_sight_is_exact``).
+    told = _kev_cves(entry)
     for key in ("queued_at", "first_attempt_at"):
         stamp = entry.get(key)
         if isinstance(stamp, int) and not isinstance(stamp, bool) and stamp > 0:
             snapshot["queued_at"] = stamp
-            if key != "queued_at" or entry.get("queued_late") or "kev_cves" not in entry:
+            if key != "queued_at" or entry.get("queued_late") or ("kev_cves" not in entry and told is not None):
                 snapshot["queued_late"] = True
             break
     if "stated" in entry:
         snapshot["stated"] = entry["stated"]
-    told = _kev_cves(entry)
     if told is not None:
         snapshot["kev_cves"] = told
     return snapshot
@@ -4099,7 +4100,8 @@ def _kev_reported(state: Mapping, added: Mapping[str, int] | None = None) -> set
     """Every CVE that a queued, parked or delivered message already names as listed in KEV.
 
     A message of an earlier release does not say so. With ``added`` (CVE -> day) it counts for a CVE that it reported as
-    critical on or after the day of the addition: that release made every listed CVE critical.
+    critical on or after the day of the addition: that release made every listed CVE critical. Not with a queue time
+    that is later than the true one (``queued_late``): the message may be older than the addition.
     """
     deliveries = state.get("deliveries")
     events = deliveries.values() if isinstance(deliveries, dict) else ()
@@ -4110,7 +4112,7 @@ def _kev_reported(state: Mapping, added: Mapping[str, int] | None = None) -> set
         named = _kev_cves(message)
         if named is None:
             queued = message.get("queued_at")
-            day = queued // DAY if type(queued) is int else -1
+            day = queued // DAY if type(queued) is int and not message.get("queued_late") else -1
             named = [
                 cve
                 for cve in _stored_list(message.get("cves"))

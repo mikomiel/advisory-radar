@@ -1436,8 +1436,9 @@ suppressed or in the panel). The message has the title and the link of the first
   cannot be read, the days in the cached copy still count, and nothing is removed.
 - A message of an earlier release does not say which CVEs it named as in KEV. It counts as the report of an addition
   when it reported the CVE as critical on the day of the addition or later, also when you dropped it. So an upgrade
-  does not repeat what you were told. The day is not exact: a CVE that an earlier release sent as critical for another
-  reason, hours before KEV listed it on the same day, gets no second message.
+  does not repeat what you were told. Two cases get no second message although the first one did not name KEV: a CVE
+  that the earlier release sent as critical for another reason hours before KEV listed it on the same day, and one
+  that it sent as critical after the addition while it could not read the catalogue.
 
 **What this does not do.** The state keeps one measurement per CVE, not one per provider: a lookup reads CVE.org, NVD and
 EPSS together and is complete only when all of them answered in full, so a partial answer is asked again as a

@@ -1145,6 +1145,8 @@ def test_a_refused_or_parked_escalation_for_another_reason_does_not_silence_the_
         (on_record(1, "delivered", "critical", kev_cves=None), [LATE]),
         (on_record(0, "delivered", "warning", kev_cves=None), [LATE]),
         (on_record(0, "delivered", "critical", kev_cves=None, queued_at=None), [LATE]),
+        # Its queue time was copied from a later moment, so the message may be older than the addition.
+        (on_record(0, "delivered", "critical", kev_cves=None, queued_late=True), [LATE]),
         (on_record(0, "delivered", "critical", kev_cves=None, levels={LATE: "warning", OTHER: "critical"}), [LATE]),
         (on_record(0, "delivered", "critical", kev_cves=None, cves=[LATE, OTHER], levels={LATE: "critical"}), []),
     ],
@@ -1172,6 +1174,18 @@ def test_a_kev_escalation_of_an_earlier_release_is_not_repeated(tmp_path, outcom
     cfg = config(tmp_path, ids=("a",))
     assert run(cfg, net, clock) == run(cfg, net, clock) == 0
     assert net.told() == ([LATE] if outcome == "waiting" else [])
+
+
+def test_a_waiting_message_of_an_earlier_release_about_two_cves_reports_the_addition(tmp_path):
+    """Delivering it must not mark its queue time as unsure: that would send the addition again in the next pass."""
+    entry = {"kind": "new", "tag": "critical", "ids": [LATE, OTHER], "cves": [LATE, OTHER], "source": "s", "kev": True}
+    entry |= {"levels": {LATE: "critical", OTHER: "warning"}, "title": "t", "link": "", "queued_at": NOW, "body": "b"}
+    prepare(tmp_path, pending=[entry])
+    clock = Clock()
+    net = Listed(clock, **{LATE: 0})
+    cfg = config(tmp_path, ids=("a",))
+    assert run(cfg, net, clock) == run(cfg, net, clock) == 0
+    assert [post["kind"] for post in net.posts] == ["new"]
 
 
 def test_a_catalogue_without_days_sends_nothing_and_an_unreadable_one_uses_the_days_it_cached(tmp_path):
