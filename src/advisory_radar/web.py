@@ -736,6 +736,38 @@ def _position(identifier: str, record: Mapping) -> tuple[int, str]:
     return _number(record.get("at"), 0), identifier
 
 
+def _unsent_notes_by_id(state: Mapping) -> dict[str, dict]:
+    """Map each identifier in ``state['unsent']`` to its kept unsent note."""
+    notes = state.get("unsent")
+    return {
+        identifier: note
+        for note in (notes if isinstance(notes, list) else ())
+        if isinstance(note, dict)
+        for identifier in _stored_strings(note.get("ids"))
+    }
+
+
+def _seen_snapshot(
+    identifier: str,
+    record: Mapping,
+    deliveries: Mapping,
+    kept_unsent: Mapping[str, Mapping],
+) -> tuple[Mapping, str]:
+    """Resolve the snapshot a seen record draws display fields from, plus its grouping key.
+
+    Shared by ``/inbox`` and ``/alerts`` so unsent records (``panel``, ``suppressed``, ``backlog``)
+    read the kept title from ``state['unsent']`` in one place.
+    """
+    if record.get("outcome") in UNSENT_OUTCOMES and identifier in kept_unsent:
+        snapshot = kept_unsent[identifier]
+        return snapshot, f"unsent:{id(snapshot)}"
+    reference = record.get("delivery")
+    snapshot = deliveries.get(reference) if isinstance(reference, str) else None
+    if isinstance(snapshot, dict):
+        return snapshot, reference
+    return record, f"inline:{identifier}"
+
+
 def _matches_seen(
     identifier: str,
     record: Mapping,
@@ -1157,13 +1189,7 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
                 mentions.append((identifier, fact))
 
     # What was kept about an advisory that sent no message, so its row has a title as a delivered one has.
-    notes = state.get("unsent")
-    kept = {
-        identifier: note
-        for note in (notes if isinstance(notes, list) else ())
-        if isinstance(note, dict)
-        for identifier in _stored_strings(note.get("ids"))
-    }
+    kept = _unsent_notes_by_id(state)
     # The CVEs of the messages that a channel accepted: such a warning of the panel was sent after all.
     told: set[str] = set()
     waiting = [entry for key in ("pending", "parked") for entry in (state.get(key) or ()) if isinstance(entry, dict)]
@@ -1174,18 +1200,9 @@ def inbox_rows(state: Mapping, *, now: int, quiet_hours: delivery.QuietHours | N
     for identifier, record in seen.items():
         if not isinstance(identifier, str) or not isinstance(record, dict):
             continue
-        reference = record.get("delivery")
-        snapshot = deliveries.get(reference) if isinstance(reference, str) else None
-        # A record written before the delivery table holds the snapshot inline; the advisory page reads it the
-        # same way, so the inbox must not lose a tag and title the state does hold.
-        if not isinstance(snapshot, dict):
-            snapshot = record
         # One projection per message: a delivery snapshot is shared by every identifier it named, so
         # rebuilding it here would be quadratic for a message naming thousands of advisories.
-        snapshot_key = reference if isinstance(reference, str) else f"inline:{identifier}"
-        if record.get("outcome") in UNSENT_OUTCOMES and identifier in kept:
-            snapshot = kept[identifier]
-            snapshot_key = f"unsent:{id(snapshot)}"
+        snapshot, snapshot_key = _seen_snapshot(identifier, record, deliveries, kept)
         if snapshot_key not in snapshot_related:
             snapshot_related[snapshot_key] = _related(_stored_strings(snapshot.get("ids")))
         outcome = record.get("outcome")
@@ -3772,16 +3789,18 @@ def create_app(
         before = _cursor_decode(request.query_params["before"]) if request.query_params.get("before") else None
         deliveries = state.get("deliveries")
         deliveries = deliveries if isinstance(deliveries, dict) else {}
+        kept = _unsent_notes_by_id(state)
         held = inventory_view()
 
-        def resolved(record: dict) -> dict:
+        def resolved(identifier: str, record: dict) -> dict:
             """The snapshot a seen record points at; the record's own time and outcome stay authoritative.
 
             A record written before the delivery table has no ``delivery`` key and is rendered as it is.
+            An unsent record (``panel``, ``suppressed``, ``backlog``) draws its kept title from
+            ``state['unsent']`` while retained.
             """
-            reference = record.get("delivery")
-            snapshot = deliveries.get(reference) if isinstance(reference, str) else None
-            if not isinstance(snapshot, dict):
+            snapshot, _ = _seen_snapshot(identifier, record, deliveries, kept)
+            if snapshot is record:
                 return record
             return {**snapshot, "at": record.get("at"), "outcome": record.get("outcome")}
 
@@ -3789,7 +3808,7 @@ def create_app(
         for identifier, record in seen.items():
             if not isinstance(record, dict):
                 continue
-            view = resolved(record)
+            view = resolved(identifier, record)
             if _matches_seen(identifier, view, filters, since, until):
                 wanted = filters["inventory"]
                 if wanted and not held.matches(state, _evidence_ids(identifier, view), wanted):
@@ -3861,9 +3880,10 @@ def create_app(
             pager.append(f"<a class='btn' href='{esc(link(cursor=_cursor_encode(*following)))}'>Older →</a>")
         body = (
             filter_form + f"<p class='muted small'>{len(rows)} matching record(s). A dash means the record carries no "
-            "value for that column: one written before the delivery snapshot has no tag, source id or title, "
-            "and neither does one whose snapshot moved to an archive file after two years. A source filter matches "
-            "only the configured source id, never the advisory heading.</p>" + table
+            "value for that column: an advisory that sent no message (such as panel or suppressed) carries no tag or "
+            "source id and shows a dash for its title once its unsent note expires; one written before the delivery "
+            "snapshot, or whose snapshot moved to an archive file after two years, has no tag, source id or title. "
+            "A source filter matches only the configured source id, never the advisory heading.</p>" + table
         )
         if pager:
             body += f"<nav class='pager' aria-label='Pages'>{''.join(pager)}</nav>"
