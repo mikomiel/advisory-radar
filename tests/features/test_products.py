@@ -84,6 +84,8 @@ def test_the_debian_feed_belongs_to_exactly_the_products_with_debian_packages():
         "Linux remote memory corruption in a driver",
         "A PHP library reads arbitrary files",
         "PHP PHPMailer: PHPMailer Command Injection Vulnerability",
+        "PHP PHP-Nuke: PHP-Nuke SQL Injection Vulnerability",
+        "Red Hat Security Advisory: php-pear security update",
         "WordPress File Manager Plugin: WordPress File Manager Plugin Remote Code Execution Vulnerability",
         "WebPros cPanel & WHM and WP2 (WordPress Squared): Missing Authentication Vulnerability",
         "Red Hat Security Advisory: OpenShift Container Platform 4.20 security update",
@@ -133,6 +135,7 @@ def test_known_false_matches_are_out_of_scope(text):
         ("linux-kernel", "Red Hat Security Advisory: kernel-rt security update"),
         ("mariadb", "Red Hat Security Advisory: mariadb:10.11 security update"),
         ("php-core", "Red Hat Security Advisory: php:8.2 security update"),
+        ("php-core", "Red Hat Security Advisory: php security update"),
     ],
 )
 def test_a_product_is_found_under_the_names_that_the_catalogues_give_it(product, text):

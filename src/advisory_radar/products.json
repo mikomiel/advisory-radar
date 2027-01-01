@@ -112,8 +112,9 @@
        {"url": "https://sansec.io/atom.xml", "type": "rss", "security_only": true, "max_age_days": 90}
      ]},
     {"id": "php-core", "name": "PHP", "audiences": ["magento", "ecommerce", "devops"],
-     "aliases": ["php-fpm", "php 8", "php8", "php group", "php php", "fastcgi process manager",
-                 "red hat security advisory: php"], "domains": ["php.net"],
+     "aliases": ["php-fpm", "php 8", "php8", "php group", "php php:", "fastcgi process manager",
+                 "red hat security advisory: php security", "red hat security advisory: php:7",
+                 "red hat security advisory: php:8"], "domains": ["php.net"],
      "debian_packages": ["php8.*"],
      "feeds": [
        {"url": "https://www.php.net/releases/feed.php", "type": "rss", "security_only": true, "max_age_days": 90},
