@@ -77,7 +77,7 @@ class Site:
         def http(method, url, headers, data):
             if url == FEED_URL:
                 return (304, {}, b"") if headers.get("If-None-Match") == tag else (200, {"etag": tag}, body)
-            if "cisa.gov" in url:
+            if url == core.KEV_URL:
                 return 200, {}, json.dumps({"catalogVersion": "1", "vulnerabilities": []}).encode()
             return (200, {}, b"") if method == "POST" else (404, {}, b"{}")
 
