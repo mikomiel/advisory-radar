@@ -21,7 +21,7 @@
   "products": [
     {
       "id": "linux-kernel",
-      "aliases": ["linux kernel", "linux - security update"],
+      "aliases": ["linux kernel", "linux - security update", "red hat security advisory: kernel"],
       "domains": ["kernel.org"]
     },
     {
@@ -56,7 +56,7 @@
     },
     {
       "id": "apache-httpd",
-      "aliases": ["apache http server", "apache httpd", "apache2"],
+      "aliases": ["apache http server", "apache httpd", "apache2", "red hat security advisory: httpd"],
       "domains": ["httpd.apache.org"]
     },
     {
