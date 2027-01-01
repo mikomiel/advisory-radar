@@ -6,7 +6,7 @@ import copy
 import hashlib
 import logging
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 
 from . import applicability, core, decide, enrichment, inventory, retention, watchlist
@@ -361,18 +361,30 @@ def _source_windows(state: dict) -> dict:
     return state.setdefault("windows", {})
 
 
-def _has_work(window: SourceWindow | None, carried: object, policy: core.Policy, claimed: set[str]) -> bool:
-    """Whether a source may have something to queue: a carried item, or one in scope that nothing owns yet.
+def _classification_turns(
+    units: list[tuple[object, object]], state: dict, sendable: Callable[[], int], out_of_time: Callable[[], bool]
+) -> Iterator[tuple[object, object]]:
+    """Every unit in rotation, and again the ones with carried items while the pass has room for more messages.
 
-    Ownership is read as ``core.classify_new`` reads it before any lookup. An item that only a lookup would settle
-    counts as work, which gives the other sources a smaller share and never loses anything.
+    A later turn is what the next pass would do with the items that this one carried: the same share and the same
+    rotation. So a source that is alone with news gets the room that the others leave, and a CVE that two sources name
+    is judged by the source that would have judged it in the next pass. A turn that queues nothing is the last one.
     """
-    return bool(carried) or any(
-        f"src:{item.guid}" not in claimed
-        and not (item.explicit and claimed.issuperset(item.explicit))
-        and core.passes_filter(item, policy)
-        for item in (window.items if window is not None else ())
-    )
+    carried = state["carry"]
+    while True:
+        due = units
+        if len(units) > 1:
+            turn = int(state.get("classify_turn", 0)) % len(units)
+            due = units[turn:] + units[:turn]
+            state["classify_turn"] = turn + 1
+            # A feed that names the same CVE in this pass says more than a catalogue row, so its item goes first. A row
+            # an earlier pass had to carry keeps its place in the rotation: busy feeds must not hold it back again.
+            due.sort(key=lambda unit: unit[0].kind in _CATALOGUE_KINDS and not carried.get(unit[0].id))
+        before = sendable()
+        yield from (unit for unit in due if unit[1] is not None or carried.get(unit[0].id))
+        if not carried or not before < sendable() < core.DELIVERY_CAP or out_of_time():
+            return
+        units = [(source, None) for source, _ in units]  # a window is read once; what is left of it is carried
 
 
 def _add_estimates(
@@ -708,31 +720,17 @@ def _run_pass(
     # wait, so both kinds share the rotation and the per-source share.
     units: list[tuple[object, object]] = [(source, window) for source, window in answered]
     units += [(source, None) for source in sources if source.id not in answered_now and carried.get(source.id)]
-    if len(units) > 1:
-        turn = int(state.get("classify_turn", 0)) % len(units)
-        units = units[turn:] + units[:turn]
-        state["classify_turn"] = turn + 1
-        # A feed that names the same CVE in this pass says more than a catalogue row, so its item goes first. A row
-        # an earlier pass had to carry keeps its place in the rotation: busy feeds must not hold it back again.
-        units.sort(key=lambda unit: unit[0].kind in _CATALOGUE_KINDS and not carried.get(unit[0].id))
-
     # What the state already owns, read once: an out-of-scope webhook retry must not record a disposition for
     # an identifier that a queued or parked message owns and will report itself.
     claimed_before = core._claimed(state)
-    # A source with nothing to queue leaves its share to the ones that have news. Each source keeps at least an equal
-    # part of the cap; a larger share divides only the room that is free now between the sources with news.
-    working = sum(
-        source.id not in (state.get("seeded") or {})
-        or _has_work(window, carried.get(source.id), policy, claimed_before)
-        for source, window in units
-    )
-    free = core.DELIVERY_CAP - sum(core._sendable(entry, now, cfg.quiet_hours) for entry in state["pending"])
     share = max(1, core.DELIVERY_CAP // max(1, len(units)))
-    if not cfg.source_thresholds:  # the first source to classify a CVE judges it: do not let a laxer one get ahead
-        share = max(share, free // max(1, working))
+
+    def sendable() -> int:
+        return sum(core._sendable(entry, now, cfg.quiet_hours) for entry in state["pending"])
+
     budget_carried = 0
     unmeasured: list[tuple[str, str]] | None = [] if cfg.decision_model else None
-    for source, window in units:
+    for source, window in _classification_turns(units, state, sendable, intel.out_of_time):
         was_seeded = source.id in (state.get("seeded") or {})
         pending_before = len(state["pending"])
         seen_before = len(state["seen"])

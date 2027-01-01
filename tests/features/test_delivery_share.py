@@ -25,10 +25,10 @@ def entry(source_id: str, number: int) -> core.Item:
     return core.Item(f"g{number}", f"Advisory {cve}", f"https://{source_id}.example.com/{number}", "", NOW - 60, (cve,))
 
 
-def run(tmp_path, monkeypatch, windows: dict[str, list[core.Item]], thresholds=None, **stored) -> dict[str, int]:
+def run(tmp_path, monkeypatch, windows: dict[str, list[core.Item]], **stored) -> dict[str, int]:
     """One pass over seeded sources with a channel that is down; returns the new messages per source."""
     make_policy(tmp_path)
-    cfg = replace(make_config(tmp_path), declared_source_ids=frozenset(windows), source_thresholds=thresholds or {})
+    cfg = replace(make_config(tmp_path), declared_source_ids=frozenset(windows))
     state = core.new_state()
     state.update({"seeded": dict.fromkeys(windows, True), **stored})
     save_state(cfg.state_path, state)
@@ -89,12 +89,20 @@ def test_a_busy_source_leaves_room_for_the_other_one_with_news(tmp_path, monkeyp
     assert run(tmp_path, monkeypatch, windows, **stored) == {"busy": 1, "other": 1, "empty": 0}
 
 
-def test_a_source_with_its_own_thresholds_keeps_the_equal_share(tmp_path, monkeypatch):
-    """The first source to classify a CVE judges it, so a larger share would let ``lax`` judge the one of ``strict``."""
+def test_a_cve_of_two_sources_goes_to_the_one_that_reaches_it_first_with_equal_shares(tmp_path, monkeypatch):
+    """``first`` must not use the free room to take the CVE before ``second`` had its turn."""
     windows = {
-        "lax": [entry("lax", number) for number in range(1000, 1003)],
-        "strict": [entry("strict", 1002)],
+        "first": [entry("first", number) for number in (1000, 1002)],
+        "second": [entry("second", 1002)],
         "empty": [],
     }
-    thresholds = {"strict": core.Thresholds(critical_cvss=3.0, suppress_below_cvss=0.0)}
-    assert run(tmp_path, monkeypatch, windows, thresholds) == {"lax": 1, "strict": 1, "empty": 0}
+    assert run(tmp_path, monkeypatch, windows) == {"first": 1, "second": 1, "empty": 0}
+
+
+def test_a_later_turn_starts_with_the_source_that_the_next_pass_would_start_with(tmp_path, monkeypatch):
+    windows = {
+        "first": [entry("first", number) for number in (1000, 1002)],
+        "second": [entry("second", number) for number in (1001, 1002)],
+        "empty": [],
+    }
+    assert run(tmp_path, monkeypatch, windows) == {"first": 1, "second": 2, "empty": 0}
