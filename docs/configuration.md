@@ -64,6 +64,10 @@ Typed options accept environment-expanded strings without echoing invalid values
   `routes[].match.epss_gte`): finite numbers or finite numeric strings (booleans, `nan`, and `inf`
   are rejected).
 
+The state-only commands (`release-parked`, `drop-parked`, `migrate`, `accept-gap`) give a typed option that holds
+an unset reference its default (the whole list for `routes`). An unset reference in `state_path` or `storage`
+stays an error, because these commands work on that store.
+
 `advisory-radar healthcheck` expands `${NAME}`, `${NAME:-default}`, and `${NAME_FILE}` on `web.port`
 only (from the process environment, rejecting booleans and echoing no values) without reading unrelated secrets
 or merging the settings overlay.
@@ -355,6 +359,10 @@ The same block can be saved to the settings overlay from `/config`, key by key, 
 you care about more than the rest can be watched more strictly without editing the file. A
 source with no block follows the global numbers, and a disabled source's block is not
 resolved until the source is enabled.
+
+When two sources name the same CVE, the one that is classified first judges it under its own
+numbers, and the other does not judge it again. The order changes from pass to pass, so give both
+sources the same block when such a CVE must always meet the stricter numbers.
 
 Changing a threshold is a change of rules, not of the world, so it does not send the backlog out: each watched CVE
 records the numbers it was judged under — its source's block when it has one — and the first
