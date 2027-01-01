@@ -400,18 +400,18 @@ def _silence_notice(state: Mapping, rows: Sequence[Mapping[str, object]], exclud
     """Names the listed products that no item ever matched, once the passes cover ``_SILENCE_SECONDS``.
 
     The time runs from the first pass that had the product in the list to the last pass, not to now: an instance that
-    was switched off did not look. An excluded product is silent on purpose.
+    was switched off did not look. An excluded product is silent on purpose, and a damaged record says nothing.
     """
-    matches, since = (
-        stored if isinstance(stored := state.get(key), dict) else {} for key in ("product_matches", "product_since")
-    )
+    matches, since = state.get("product_matches", {}), state.get("product_since")
+    if not isinstance(matches, dict) or not isinstance(since, dict):
+        return ""
     runs = state.get("runs")
     last = _epoch(runs[-1].get("at")) if isinstance(runs, list) and runs and isinstance(runs[-1], dict) else None
     silent = []
     for row in rows:
         product = str(row.get("id", ""))
         start = _epoch(since.get(product))
-        if product in excluded or _day_text(matches.get(product)) or start is None or last is None:
+        if product in excluded or product in matches or start is None or last is None:
             continue
         if last - start >= _SILENCE_SECONDS:
             silent.append(product)
@@ -2928,7 +2928,8 @@ def _list_field(name: str, label: str, entries: Sequence[str]) -> str:
 def _product_rows(products: Sequence[Mapping[str, object]], state: Mapping | None) -> str:
     """One editable row per product: its aliases, its domains, its last match, and whether it is being removed.
 
-    ``state`` is ``None`` when it cannot be read, and the last match is then unknown instead of "never".
+    ``state`` is ``None`` when it cannot be read. The last match is then unknown instead of "never", and so is a
+    damaged one.
 
     The id is rendered as text, not as an editable field: it is what a routing rule and an exclusion name, so
     a rename would silently change both. Renaming is a remove and an add.
@@ -2937,12 +2938,14 @@ def _product_rows(products: Sequence[Mapping[str, object]], state: Mapping | Non
     list in a hidden field so the row still submits as one row; the save keeps the value from the document
     (``metadata_only`` too, which has no control here), because a hidden field is not a promise the page keeps.
     """
-    stored = state.get("product_matches") if state is not None else None
-    matches = stored if isinstance(stored, dict) else {}
-    nothing = "unknown" if state is None else "never"
+    matches = state.get("product_matches", {}) if state is not None else None
     rows = []
     for product in products:
         identifier = str(product.get("id", ""))
+        if isinstance(matches, dict):
+            last = _day_text(matches[identifier]) or "unknown" if identifier in matches else "never"
+        else:
+            last = "unknown"
         aliases = [str(alias) for alias in product.get("aliases") or ()]
         domains = ", ".join(str(domain) for domain in product.get("domains") or ())
         removed = " checked" if product.get("remove") is True else ""
@@ -2964,7 +2967,7 @@ def _product_rows(products: Sequence[Mapping[str, object]], state: Mapping | Non
             f"{aliases_cell}"
             f"<td><input type='text' size='{_DOMAINS_SIZE}' name='product:{esc(identifier)}:domains' "
             f"value='{esc(domains)}' aria-label='domains for {esc(identifier)}'></td>"
-            f"<td class='muted small'>{_day_text(matches.get(identifier)) or nothing}</td>"
+            f"<td class='muted small'>{last}</td>"
             f"<td><input type='checkbox' name='remove:{esc(identifier)}' value='1'{removed} "
             f"aria-label='remove {esc(identifier)}'></td></tr>"
         )

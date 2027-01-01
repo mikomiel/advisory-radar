@@ -733,6 +733,7 @@ def _run_pass(
         else:
             host = window.host
             items = []
+            read_before = {*(previous_window or ()), *(row.get("guid") for row in carried.get(source.id, []))}
             for item in window.items:
                 matched = core.matched_products(item, policy)
                 in_scope = core.passes_filter(item, policy, matched)
@@ -740,7 +741,11 @@ def _run_pass(
                 known = f"src:{item.guid}" in claimed_before or (
                     bool(item.explicit) and claimed_before.issuperset(item.explicit)
                 )
-                core.record_matches(state, matched, item.published, now, new=in_scope and not known)
+                # An unchanged feed leaves an empty window, which cannot tell what was read before it: then an item that
+                # classification has not recorded is new.
+                new = bool(previous_window) or source.kind == "webhook" or (in_scope and not known)
+                new = new and item.guid not in read_before
+                core.record_matches(state, matched, item.published, now, new=new)
                 if in_scope:
                     items.append(item)
                 elif source.kind == "webhook":
@@ -758,6 +763,8 @@ def _run_pass(
         earlier = [item for item in earlier if core.passes_filter(item, policy)]
         if source.kind in _CATALOGUE_KINDS and not policy.products:
             earlier = []  # an empty list means every product elsewhere, but turns these sources off
+        for item in earlier:  # the product can be newer in the list than the read of the item
+            core.record_matches(state, core.matched_products(item, policy), item.published, now, new=False)
         trusted = {item.guid for item in earlier}
         if source.kind in _CATALOGUE_KINDS:
             trusted.update(item.guid for item in items)  # its cursor decided that they are news, not their age

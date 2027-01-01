@@ -13,9 +13,10 @@ from advisory_radar import core, inventory, pipeline, watchlist
 from advisory_radar import web as web_module
 from advisory_radar.adobe import Bulletin
 from advisory_radar.runtime import Runtime
-from advisory_radar.sources import RssSource
+from advisory_radar.sources import RssSource, WebhookSource
 from advisory_radar.state import SourceError, load_state_document, save_state
 from advisory_radar.web import create_app
+from test_pipeline import queued_message
 
 TOKEN = "secret-token-0123456789abcdef"
 FEED_URL = "https://feeds.example.com/security.xml"
@@ -70,7 +71,7 @@ class Site:
     def write(self, **values) -> None:
         save_state(self.runtime.cfg.state_path, {**self.state, **values})
 
-    def run(self, *entries: str, now: int = NOW) -> dict:
+    def run(self, *entries: str, now: int = NOW, source=None) -> dict:
         body = f"<rss version='2.0'><channel><title>News</title>{''.join(entries)}</channel></rss>".encode()
         tag = f'"{len(body)}"'
 
@@ -81,7 +82,7 @@ class Site:
                 return 200, {}, json.dumps({"catalogVersion": "1", "vulnerabilities": []}).encode()
             return (200, {}, b"") if method == "POST" else (404, {}, b"{}")
 
-        sources = [RssSource("vendor", FEED_URL)]
+        sources = [source or RssSource("vendor", FEED_URL)]
         pipeline.run_pass(
             self.runtime.cfg, sources, [], http=http, clock=lambda: float(now), sleep=lambda seconds: None
         )
@@ -128,6 +129,50 @@ def test_an_item_already_known_does_not_move_an_undated_match(site):
     assert later["product_matches"] == {"alpha": NOW}
     newer = site.run(entry("alpha 1", None), entry("alpha 2", None), now=NOW + 2 * DAY)
     assert newer["product_matches"] == {"alpha": NOW + 2 * DAY}
+
+
+def test_an_undated_entry_that_names_a_known_cve_counts(site):
+    site.scope("alpha")
+    first, second = entry("alpha CVE-2099-0001", None), entry("alpha again CVE-2099-0001", None)
+    site.run(first)
+    assert site.run(first, second, now=NOW + DAY)["product_matches"] == {"alpha": NOW + DAY}
+
+
+def pushed(title: str) -> dict:
+    return {"vendor": [{"guid": title, "title": title, "link": "https://news.example.com/a", "summary": ""}]}
+
+
+def full_queue() -> list[dict]:
+    return [queued_message(f"CVE-2099-{number}", "critical") for number in range(3000, 3000 + core.DELIVERY_CAP)]
+
+
+def test_a_webhook_entry_counts_when_it_is_pushed_and_not_while_it_waits(site):
+    site.scope("alpha")
+    hook = WebhookSource("vendor")
+    site.write(webhook_inbox=pushed("alpha CVE-2099-0001"), pending=full_queue())
+    site.run(source=hook)
+    waiting = site.run(source=hook, now=NOW + DAY)
+    assert waiting["webhook_inbox"]["vendor"], "the queue is full, so the entry stays in the inbox"
+    assert waiting["product_matches"] == {"alpha": NOW}
+
+    site.write(pending=[])
+    assert not site.run(source=hook, now=NOW + 2 * DAY).get("webhook_inbox", {}).get("vendor")
+    site.write(webhook_inbox=pushed("alpha again CVE-2099-0001"))
+    assert site.run(source=hook, now=NOW + 3 * DAY)["product_matches"] == {"alpha": NOW + 3 * DAY}
+
+
+def test_a_carried_item_counts_for_a_product_that_joined_the_list_later(site):
+    class Down:
+        id, kind = "vendor", "rss"
+
+        def fetch(self, http, state):
+            raise SourceError("down")
+
+    site.scope("beta")
+    site.write(pending=full_queue(), seeded={"vendor": True})
+    assert site.run(entry("alpha and beta CVE-2099-0001", 14))["carry"]["vendor"]
+    site.scope("alpha", "beta")
+    assert site.run(source=Down(), now=NOW + 60)["product_matches"] == {"alpha": at(14), "beta": at(14)}
 
 
 def test_a_date_in_the_future_counts_as_now(site):
@@ -227,9 +272,10 @@ def test_a_hostile_product_name_is_escaped():
 def test_a_malformed_record_does_not_break_the_page(site, damage):
     site.scope("alpha")
     site.write(product_matches=damage, product_since=damage, runs=[{"at": NOW}])
-    assert site.last_match("alpha") == "never"
-    assert SILENT not in site.page("/watchlist")
-    site.write(product_since={"alpha": 1}, runs=["text"])
+    assert site.last_match("alpha") == "unknown"
+    site.write(product_since={"alpha": NOW - 7 * DAY})
+    assert SILENT not in site.page("/watchlist"), "a damaged record is not a missing one"
+    site.write(product_matches={}, runs=["text"])
     assert SILENT not in site.page("/watchlist")
 
 
