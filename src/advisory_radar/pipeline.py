@@ -727,7 +727,9 @@ def _run_pass(
         for source, window in units
     )
     free = core.DELIVERY_CAP - sum(core._sendable(entry, now, cfg.quiet_hours) for entry in state["pending"])
-    share = max(1, core.DELIVERY_CAP // max(1, len(units)), free // max(1, working))
+    share = max(1, core.DELIVERY_CAP // max(1, len(units)))
+    if not cfg.source_thresholds:  # the first source to classify a CVE judges it: do not let a laxer one get ahead
+        share = max(share, free // max(1, working))
     budget_carried = 0
     unmeasured: list[tuple[str, str]] | None = [] if cfg.decision_model else None
     for source, window in units:
