@@ -295,6 +295,43 @@ def test_the_sqlite_store_refuses_a_foreign_schema(tmp_path):
         storage.SqliteStore(path).load()
 
 
+@pytest.fixture(params=["native decoder", "simulated decoder error"])
+def unreadable_deep_json(request, monkeypatch):
+    """Exercise real nesting limits where present, plus the error contract on all supported Pythons."""
+    depth = 10_000
+    payload = '{"schema": "' + storage.DEFAULT_SCHEMA + '", "pending": ' + "[" * depth + "0" + "]" * depth + "}"
+    if request.param == "native decoder":
+        try:
+            json.loads(payload)
+        except RecursionError:
+            return payload
+        pytest.skip("this Python decoder accepts the bounded deeply nested fixture")
+
+    loads = json.loads
+
+    def decode(text, *args, **kwargs):
+        if text == payload:
+            raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+        return loads(text, *args, **kwargs)
+
+    monkeypatch.setattr(storage.json, "loads", decode)
+    return payload
+
+
+def test_the_sqlite_store_refuses_unreadable_deep_json(tmp_path, unreadable_deep_json):
+    path = tmp_path / "state.db"
+    store = storage.SqliteStore(path)
+    store.save(DOCUMENT)
+    payload = unreadable_deep_json
+    with sqlite3.connect(path) as raw:
+        raw.execute("UPDATE state SET document = ? WHERE id = 1", (payload,))
+    with pytest.raises(SourceError, match=r"advisory state .*state\.db is not JSON") as caught:
+        store.load()
+    assert isinstance(caught.value.__cause__, RecursionError)
+    with sqlite3.connect(path) as raw:
+        assert raw.execute("SELECT document FROM state WHERE id = 1").fetchone() == (payload,)
+
+
 def test_the_sqlite_store_creates_a_private_directory_and_database(tmp_path):
     directory = tmp_path / "data"
     path = directory / "state.db"
@@ -770,6 +807,18 @@ def test_the_postgres_store_refuses_a_foreign_schema(monkeypatch):
     monkeypatch.setattr(store, "_connect", lambda: fake)
     with pytest.raises(SourceError, match="advisory state .*db.example/radar reports schema 'other.v9'"):
         store.load()
+
+
+def test_the_postgres_store_refuses_unreadable_deep_json(monkeypatch, unreadable_deep_json):
+    store = storage.PostgreSqlStore("postgresql://radar@db.example/radar")
+    payload = unreadable_deep_json
+    fake = _FakeConnection(row=(payload,))
+    monkeypatch.setattr(store, "_connect", lambda: fake)
+    with pytest.raises(SourceError, match=r"advisory state .*db\.example/radar is not JSON") as caught:
+        store.load()
+    assert isinstance(caught.value.__cause__, RecursionError)
+    assert fake.closed
+    assert not _sent(fake, "INSERT INTO state")
 
 
 def test_the_postgres_lock_is_taken_and_released(monkeypatch):
