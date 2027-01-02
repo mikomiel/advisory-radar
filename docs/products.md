@@ -63,6 +63,19 @@ Debian package: clear the box to keep every Debian advisory. When your list has 
 shows that it is there. All other rows, packages and exclusions of a saved list stay, and the picker
 only adds to it.
 
+## Products that no source mentions
+
+`/watchlist` shows for each product its last match: the date of the newest item that named it, also when no message
+was sent. An item without a date counts as the day the program first read it. The record starts with the first pass
+that has the product in the list, and with the first pass after an upgrade from a release without it.
+
+A notice names the products without any match once the passes cover seven days since then. Most products have no news
+for weeks, so this is no fault, but it can mean that no source covers them: check `/sources` or add a feed with the
+picker. A product leaves the notice with its first match, or when you remove or exclude it.
+
+The dashboard says so when there is neither a product in the list nor an inventory, because every advisory of every
+source is then judged.
+
 ## When a save is refused
 
 A page that is out of date, a list larger than 16 KiB, a refused feed address or a settings file that

@@ -393,6 +393,44 @@ def _rule_notice(cfg: Config, state: Mapping) -> str:
     )
 
 
+#: How long a listed product may go without a match before the watchlist page says so.
+_SILENCE_SECONDS = 7 * 86400
+#: How many products that notice names.
+_SILENT_NAMED = 10
+
+
+def _silence_notice(state: Mapping, rows: Sequence[Mapping[str, object]], excluded: Sequence[str]) -> str:
+    """Names the listed products that no item ever matched, once the passes cover ``_SILENCE_SECONDS``.
+
+    The time runs from the first pass that had the product in the list to the last pass, not to now: an instance that
+    was switched off did not look. An excluded product is silent on purpose, and a damaged record says nothing.
+    """
+    matches, since = state.get("product_matches", {}), state.get("product_since")
+    if not isinstance(matches, dict) or not isinstance(since, dict):
+        return ""
+    runs = state.get("runs")
+    last = _epoch(runs[-1].get("at")) if isinstance(runs, list) and runs and isinstance(runs[-1], dict) else None
+    silent = []
+    for row in rows:
+        product = str(row.get("id", ""))
+        start = _epoch(since.get(product))
+        if product in excluded or product in matches or start is None or last is None:
+            continue
+        if last - start >= _SILENCE_SECONDS:
+            silent.append(product)
+    if not silent:
+        return ""
+    names = ", ".join(f"<code>{esc(product)}</code>" for product in silent[:_SILENT_NAMED])
+    if len(silent) > _SILENT_NAMED:
+        names += f" and {len(silent) - _SILENT_NAMED} more"
+    return _notice(
+        f"<strong>Nothing has arrived yet about:</strong> {names}. In at least {_SILENCE_SECONDS // 86400} days no "
+        "source has carried anything about them, and that can mean that no source covers them. Check your "
+        "<a href='/sources'>sources</a>, or add a feed with <a href='/watchlist/products'>the product picker</a>.",
+        "warning",
+    )
+
+
 def _run_notice(code: int | None) -> str:
     """The result of the Run a pass now request this page was redirected from, or nothing when there is none."""
     notice = _RUN_NOTICES.get(code) if code is not None else None
@@ -2890,8 +2928,11 @@ def _list_field(name: str, label: str, entries: Sequence[str]) -> str:
     )
 
 
-def _product_rows(products: Sequence[Mapping[str, object]]) -> str:
-    """One editable row per product: its aliases, its domains, and whether it is being removed.
+def _product_rows(products: Sequence[Mapping[str, object]], state: Mapping | None) -> str:
+    """One editable row per product: its aliases, its domains, its last match, and whether it is being removed.
+
+    ``state`` is ``None`` when it cannot be read. The last match is then unknown instead of "never", and so is a
+    damaged one.
 
     The id is rendered as text, not as an editable field: it is what a routing rule and an exclusion name, so
     a rename would silently change both. Renaming is a remove and an add.
@@ -2900,9 +2941,14 @@ def _product_rows(products: Sequence[Mapping[str, object]]) -> str:
     list in a hidden field so the row still submits as one row; the save keeps the value from the document
     (``metadata_only`` too, which has no control here), because a hidden field is not a promise the page keeps.
     """
+    matches = state.get("product_matches", {}) if state is not None else None
     rows = []
     for product in products:
         identifier = str(product.get("id", ""))
+        if isinstance(matches, dict):
+            last = _day_text(matches[identifier]) or "unknown" if identifier in matches else "never"
+        else:
+            last = "unknown"
         aliases = [str(alias) for alias in product.get("aliases") or ()]
         domains = ", ".join(str(domain) for domain in product.get("domains") or ())
         removed = " checked" if product.get("remove") is True else ""
@@ -2924,6 +2970,7 @@ def _product_rows(products: Sequence[Mapping[str, object]]) -> str:
             f"{aliases_cell}"
             f"<td><input type='text' size='{_DOMAINS_SIZE}' name='product:{esc(identifier)}:domains' "
             f"value='{esc(domains)}' aria-label='domains for {esc(identifier)}'></td>"
+            f"<td class='muted small'>{last}</td>"
             f"<td><input type='checkbox' name='remove:{esc(identifier)}' value='1'{removed} "
             f"aria-label='remove {esc(identifier)}'></td></tr>"
         )
@@ -3665,6 +3712,7 @@ def create_app(
                 for identifier, reason in runtime.cfg.missing_secrets.items()
             )
             + _rule_notice(runtime.cfg, state)
+            + no_scope_notice()
             + "<div class='pass'>"
             + pass_line
             + f"<p class='muted small'>attempted {attempted_text} · completed {completed_text} · "
@@ -6899,6 +6947,11 @@ def create_app(
         )
         if rows is None:
             return page("Watchlist", f"{strip}{notices}", active="/watchlist", actions=sign_out_form(request))
+        try:
+            state = load_state()
+        except (SourceError, StoreUnavailable):
+            state = None  # the scope can still be edited
+        silence = _silence_notice(state, rows, excluded) if state is not None else ""
         pending = new_row or {}
         new_cells = "".join(
             f"<td><input type='text' size='{size}' name='new:{name}' value='{esc(pending.get(name, ''))}' "
@@ -6910,13 +6963,14 @@ def create_app(
             )
         )
         body = (
-            f"{strip}{notices}"
+            f"{strip}{notices}{silence}"
             "<h2>Products in scope</h2>"
             "<form method='post' action='/watchlist'>"
             f"{csrf_field(request)}<input type='hidden' name='fingerprint' value='{esc(expected)}'>"
             "<div class='scroll'><table><tr><th scope='col'>Product</th><th scope='col'>Aliases</th>"
-            "<th scope='col'>Domains</th><th scope='col' class='narrow'>Remove</th></tr>"
-            f"{_product_rows(rows)}<tr>{new_cells}<td class='muted small'>new</td></tr></table></div>"
+            "<th scope='col'>Domains</th><th scope='col' class='narrow'>Last match</th>"
+            "<th scope='col' class='narrow'>Remove</th></tr>"
+            f"{_product_rows(rows, state)}<tr>{new_cells}<td></td><td class='muted small'>new</td></tr></table></div>"
             "<div class='fields'>"
             f"{_list_field('debian_packages', 'Debian source packages', packages)}"
             f"{_list_field('excluded_products', 'Excluded products', excluded)}"
@@ -7137,6 +7191,21 @@ def create_app(
         target = watchlist.editable_path(cfg.watchlist_path, cfg.state_path)
         read_at, exists = watchlist.resolve_document(target)
         return target, watchlist.read_watchlist(read_at) if exists else None
+
+    def no_scope_notice() -> str:
+        """Says on the dashboard that nothing narrows the advisories, until there is a product or an inventory."""
+        try:
+            document = saved_scope()[1]
+        except SourceError:
+            return ""  # every pass fails then, and the watchlist page says why
+        if document is None and runtime.cfg.watchlist_path is not None:
+            return ""  # the same: the configured file does not exist
+        if (document and document["products"]) or inventory_view().active:
+            return ""
+        return _notice(
+            "<strong>No products are listed and no inventory is imported.</strong> Every advisory of every source is "
+            "judged. <a href='/watchlist/products'>Choose the products you run</a> to hear only about them."
+        )
 
     def configured_feeds(overlay: dict) -> dict[str, bool]:
         """Each configured source URL and whether a source with that URL is switched on."""
