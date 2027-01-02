@@ -491,6 +491,50 @@ def test_a_suppressed_and_a_backlog_advisory_show_title_link_and_reason(tmp_path
     assert state["unsent"] == [] and len(state["seen"]) == 2
 
 
+def test_alerts_page_shows_and_filters_kept_titles_for_unsent_rows(tmp_path):
+    state = core.new_state()
+    core._unsent(
+        state,
+        ["CVE-2099-1001"],
+        core.Item(
+            "p", "Panel advisory about OpenSSH buffer", "https://vendor.example.com/p", "", NOW, ("CVE-2099-1001",)
+        ),
+        "panel",
+        "warning panel",
+        NOW - 120,
+    )
+    core._unsent(
+        state,
+        ["CVE-2099-1002"],
+        core.Item(
+            "s", "Suppressed advisory about Curl header", "https://vendor.example.com/s", "", NOW, ("CVE-2099-1002",)
+        ),
+        "suppressed",
+        "below CVSS 4",
+        NOW - 60,
+    )
+    # An older unsent row whose unsent note has already expired has no kept title left.
+    state["seen"]["CVE-2099-1003"] = {"at": NOW - 300, "outcome": "suppressed"}
+
+    client, token, _ = make_client(tmp_path, state=state)
+    sign_in(client, token)
+
+    alerts_html = client.get("/alerts").text
+    assert "Panel advisory about OpenSSH buffer" in alerts_html
+    assert "Suppressed advisory about Curl header" in alerts_html
+    assert "unsent note expires" in alerts_html
+    # Unsent rows still have no tag or source id, and the expired row shows a dash for its title.
+    assert (
+        "CVE-2099-1003</a></td><td><span class='muted'>—</span></td><td><span class='muted'>—</span></td><td>—</td>"
+        in alerts_html
+    )
+
+    # Text filter matches both panel and suppressed rows by their kept title.
+    assert page_ids(client.get("/alerts", params={"q": "OpenSSH"}).text) == ["CVE-2099-1001"]
+    assert page_ids(client.get("/alerts", params={"q": "Curl header"}).text) == ["CVE-2099-1002"]
+    assert page_ids(client.get("/alerts", params={"q": "CVE-2099-1003"}).text) == ["CVE-2099-1003"]
+
+
 @pytest.mark.parametrize("outcome", ["suppressed", "backlog"])
 def test_an_advisory_that_was_not_sent_at_first_does_not_deny_a_later_notification(tmp_path, outcome):
     cve, alias = "CVE-2099-0001", "GHSA-aaaa-bbbb-cccc"
