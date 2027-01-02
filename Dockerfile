@@ -8,7 +8,7 @@
 # scripts carry an absolute interpreter path - and the project is installed non-editably so the runtime
 # stage does not need the build tree.
 
-FROM ghcr.io/astral-sh/uv:0.13-python3.15-trixie-slim AS builder
+FROM ghcr.io/astral-sh/uv:0.14-python3.15-trixie-slim AS builder
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/app/.venv
