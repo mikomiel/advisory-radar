@@ -20,6 +20,10 @@ contribution-friendly; the rules below keep it safe for everyone.
 4. Keep PRs small and focused; a reviewer should be able to judge the whole
    diff in one read.
 
+If a pull request receives review feedback or a follow-up question and there is
+no reply within 48 hours, the maintainer may take over the task to finish it in
+a fresh pull request (crediting you) and close the stalled pull request.
+
 ## Required checks
 
 `main` requires these contexts on the pull request's head, all strict:
