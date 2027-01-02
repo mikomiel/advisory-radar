@@ -11,6 +11,66 @@ release decision: the `vX.Y.Z` tag it creates is what builds and publishes
 section by hand -- [CONTRIBUTING.md](CONTRIBUTING.md#releases) owns the release
 boundary.
 
+## [0.9.0](https://github.com/mikomiel/advisory-radar/compare/v0.8.0...v0.9.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **levels:** keep warnings in the panel until they become critical ([#322](https://github.com/mikomiel/advisory-radar/issues/322))
+* **messages:** shorten every advisory message to five lines ([#321](https://github.com/mikomiel/advisory-radar/issues/321))
+* **levels:** make remote takeover the default rule for critical ([#303](https://github.com/mikomiel/advisory-radar/issues/303))
+
+### Added
+
+* **cli:** add --version and check-update release check ([#250](https://github.com/mikomiel/advisory-radar/issues/250)) ([6acfc89](https://github.com/mikomiel/advisory-radar/commit/6acfc8918f847dceed6b0e5cb4359b74ba268fb3))
+* **config,cli,web:** support ADVISORY_RADAR_ROOT_PATH subpath serving ([#257](https://github.com/mikomiel/advisory-radar/issues/257)) ([c80f7e1](https://github.com/mikomiel/advisory-radar/commit/c80f7e1cc429f1537ad71b00a844420d4d58f2c7))
+* **config,cli:** support typed numeric env options and healthcheck env ([#234](https://github.com/mikomiel/advisory-radar/issues/234)) ([4fc8489](https://github.com/mikomiel/advisory-radar/commit/4fc8489da80b1624de100bbccb58c9cdc9866059))
+* **config,web:** support typed boolean env options and form handling ([#235](https://github.com/mikomiel/advisory-radar/issues/235)) ([7421cb3](https://github.com/mikomiel/advisory-radar/commit/7421cb331a6b13089caee6760278e50e7bbfb899))
+* **config:** support ${NAME:-default} expansion and harden URL scan ([#232](https://github.com/mikomiel/advisory-radar/issues/232)) ([9f70ae3](https://github.com/mikomiel/advisory-radar/commit/9f70ae3e975af229f8eb86d2f7d188a3f9b342b5))
+* **examples:** add magento-agency and devops-stack starter presets ([#242](https://github.com/mikomiel/advisory-radar/issues/242)) ([93defe6](https://github.com/mikomiel/advisory-radar/commit/93defe6eb8d3bb14e16645d94579e8d9d5abd752))
+* **feeds:** add opt-in bounded JSON Feed pagination ([#253](https://github.com/mikomiel/advisory-radar/issues/253)) ([bb8f17e](https://github.com/mikomiel/advisory-radar/commit/bb8f17ec23ce33ab65ee75a4ec5478dbe0e13f88))
+* **http,csaf:** decode bounded gzip and use conditional GET for changes.csv ([#223](https://github.com/mikomiel/advisory-radar/issues/223)) ([d2d808b](https://github.com/mikomiel/advisory-radar/commit/d2d808b09f674868035664096fdc1eae332f9d40))
+* **intel:** pace NVD lookups monotonically from Intel start ([#227](https://github.com/mikomiel/advisory-radar/issues/227)) ([efc1466](https://github.com/mikomiel/advisory-radar/commit/efc1466f19461c3f59f1c5ba41d75deb9a440d10))
+* **kev:** report KEV entries for your products and late additions for every CVE on record ([#294](https://github.com/mikomiel/advisory-radar/issues/294)) ([76c3b9a](https://github.com/mikomiel/advisory-radar/commit/76c3b9acab68c1c93df206e30e320484e26339f5))
+* **levels:** keep warnings in the panel until they become critical ([#322](https://github.com/mikomiel/advisory-radar/issues/322)) ([233ddfc](https://github.com/mikomiel/advisory-radar/commit/233ddfc38cb1ba43d611ab13244e67db16174589))
+* **levels:** make remote takeover the default rule for critical ([#303](https://github.com/mikomiel/advisory-radar/issues/303)) ([4cf190a](https://github.com/mikomiel/advisory-radar/commit/4cf190a1c78d499c095dc01c22f1c04a8fa25a2e)), refs [#269](https://github.com/mikomiel/advisory-radar/issues/269)
+* **levels:** raise a CVE that the vendor or its record says is exploited ([#329](https://github.com/mikomiel/advisory-radar/issues/329)) ([3ac31a9](https://github.com/mikomiel/advisory-radar/commit/3ac31a916211fb04d3c9cdd30d82edc6a2e40058))
+* **messages:** shorten every advisory message to five lines ([#321](https://github.com/mikomiel/advisory-radar/issues/321)) ([f0ccc87](https://github.com/mikomiel/advisory-radar/commit/f0ccc87c31c528b27e1225b3dae181e358f2e209))
+* **notifiers:** add a native Matrix notifier ([#299](https://github.com/mikomiel/advisory-radar/issues/299)) ([0993965](https://github.com/mikomiel/advisory-radar/commit/0993965f7edceff8077f0e0a960c9d58ab779244))
+* **notifiers:** add Pushover and Slack and send plain text where Markdown is not rendered ([#290](https://github.com/mikomiel/advisory-radar/issues/290)) ([5591d2c](https://github.com/mikomiel/advisory-radar/commit/5591d2cb352d17172269cc7a110ea45de1f32b5e))
+* **panel:** choose and preview the level rule and warnings on the configuration page ([#327](https://github.com/mikomiel/advisory-radar/issues/327)) ([2b34d07](https://github.com/mikomiel/advisory-radar/commit/2b34d079ce9c86b02024ea575d521d39f970dd61))
+* **panel:** enter and store notifier credentials bound to their destination ([#302](https://github.com/mikomiel/advisory-radar/issues/302)) ([2b3e603](https://github.com/mikomiel/advisory-radar/commit/2b3e603f8ab826f032467e0ae2eebf01ba855174))
+* **panel:** label advisories without a score with an optional decision model ([#331](https://github.com/mikomiel/advisory-radar/issues/331)) ([6646ce5](https://github.com/mikomiel/advisory-radar/commit/6646ce5bae86d52135bcae4806ab4d0c93b93d3a))
+* **panel:** pick the products you run from a catalogue ([#300](https://github.com/mikomiel/advisory-radar/issues/300)) ([423fdcc](https://github.com/mikomiel/advisory-radar/commit/423fdcc5e7955b6c7da28b57c5489c8483329709))
+* **panel:** show the evidence for each CVE and why it was not sent ([#298](https://github.com/mikomiel/advisory-radar/issues/298)) ([a19f317](https://github.com/mikomiel/advisory-radar/commit/a19f317fcc1bfcacfc0ebea514de4c991fa24f1e))
+* populate routing fields on Adobe Commerce bulletins ([#226](https://github.com/mikomiel/advisory-radar/issues/226)) ([51214c5](https://github.com/mikomiel/advisory-radar/commit/51214c5a78767de1fec8b6c460c157fde9348c3c))
+* **routing,web:** add ephemeral match.inventory routing and UI controls ([#244](https://github.com/mikomiel/advisory-radar/issues/244)) ([d6f1219](https://github.com/mikomiel/advisory-radar/commit/d6f121905ad06270eab06703d03e3cfd49d4676d))
+* **sources:** add new NVD records as an optional source ([#307](https://github.com/mikomiel/advisory-radar/issues/307)) ([cf61caf](https://github.com/mikomiel/advisory-radar/commit/cf61caf7c3db5d57926417125bc88a44d849b34e))
+* **storage,web:** cache unchanged state reads with readability metadata ([#243](https://github.com/mikomiel/advisory-radar/issues/243)) ([0213a69](https://github.com/mikomiel/advisory-radar/commit/0213a69f96c81ca0d4879f600e1414aa852b62c3))
+* **warnings:** add an optional daily summary of the panel ([#328](https://github.com/mikomiel/advisory-radar/issues/328)) ([69587e1](https://github.com/mikomiel/advisory-radar/commit/69587e1dfad14b8d740df5d7d2e7120d895a0883))
+
+
+### Fixed
+
+* **config,web:** harden notifier overlay carry-over and webhook auth ([#228](https://github.com/mikomiel/advisory-radar/issues/228)) ([fc88226](https://github.com/mikomiel/advisory-radar/commit/fc882268a2e0525a9f132676f25fe693a3ab3989))
+* **config:** classify percent-encoded URL userinfo as credential position ([#245](https://github.com/mikomiel/advisory-radar/issues/245)) ([8a3035a](https://github.com/mikomiel/advisory-radar/commit/8a3035a5e3b5e010b2866391cf37c7a5df483631))
+* **config:** keep lenient follow_next_url escape and document boolean option ([#254](https://github.com/mikomiel/advisory-radar/issues/254)) ([9d3cab6](https://github.com/mikomiel/advisory-radar/commit/9d3cab607925c6611c3855cf0755b0df47d5f244))
+* **config:** let state commands run when any typed option holds an unset variable ([#342](https://github.com/mikomiel/advisory-radar/issues/342)) ([d66b527](https://github.com/mikomiel/advisory-radar/commit/d66b527d37109ef1b9e2ea76716e3b83ebdd2089))
+* **delivery:** do not let a full parked list block new advisories ([#293](https://github.com/mikomiel/advisory-radar/issues/293)) ([a0b6e3e](https://github.com/mikomiel/advisory-radar/commit/a0b6e3e84be5a76d2b068a671f6e7c0147a4717a))
+* do not repeat old KEV alerts after an upgrade ([#336](https://github.com/mikomiel/advisory-radar/issues/336)) ([c8dc493](https://github.com/mikomiel/advisory-radar/commit/c8dc49382749db959057b60385b7cdd22bcfe887))
+* **enrichment:** treat a rejected NVD key as a failed lookup ([#289](https://github.com/mikomiel/advisory-radar/issues/289)) ([0ee4c94](https://github.com/mikomiel/advisory-radar/commit/0ee4c9470fb41df26dd671c645074d193baaef33))
+* **feeds:** repair the presets and the PHP and Node.js parsing ([#291](https://github.com/mikomiel/advisory-radar/issues/291)) ([50118b7](https://github.com/mikomiel/advisory-radar/commit/50118b7dafcf83188d0996a4877e10f60dd2bad5))
+* find PHP, WordPress, Apache httpd and the kernel under the names of KEV, NVD and Red Hat ([#335](https://github.com/mikomiel/advisory-radar/issues/335)) ([fa717cd](https://github.com/mikomiel/advisory-radar/commit/fa717cd9134397ef38874409849a417a677c6e37))
+* handle a corrected clock, unreadable files and a full disk ([#324](https://github.com/mikomiel/advisory-radar/issues/324)) ([e76cd50](https://github.com/mikomiel/advisory-radar/commit/e76cd50bb843635c51ededbc425f997834f1ce7d))
+* **inventory:** make a merge as old as its least recently changed file ([#304](https://github.com/mikomiel/advisory-radar/issues/304)) ([fda250e](https://github.com/mikomiel/advisory-radar/commit/fda250ee75034bfe245c9a76ba86ca56c351345e)), refs [#265](https://github.com/mikomiel/advisory-radar/issues/265)
+* name the last critical message, end waits after a clock correction, keep the model key off the panel ([#333](https://github.com/mikomiel/advisory-radar/issues/333)) ([f8c76fc](https://github.com/mikomiel/advisory-radar/commit/f8c76fc6514b2336d1afd2ac374c85e474b645bd))
+* **notifiers:** retry unconfigured Apprise gateways ([#266](https://github.com/mikomiel/advisory-radar/issues/266)) ([6e401a9](https://github.com/mikomiel/advisory-radar/commit/6e401a9c1d2e85b540bccbb1aafa75a98c7d275b))
+* **routing:** preserve cached KEV hits when kev_known is False ([#231](https://github.com/mikomiel/advisory-radar/issues/231)) ([bfd4164](https://github.com/mikomiel/advisory-radar/commit/bfd41647841ddcbb6e8d52304db83c1b0db94939))
+* **sources:** let an operator accept a window gap ([#288](https://github.com/mikomiel/advisory-radar/issues/288)) ([8f1c816](https://github.com/mikomiel/advisory-radar/commit/8f1c816c996e0db3788bbe7e6aaf7454ddd5fdfd))
+* use the delivery room that idle sources leave free ([#340](https://github.com/mikomiel/advisory-radar/issues/340)) ([8c9f438](https://github.com/mikomiel/advisory-radar/commit/8c9f4387bf3b2d06067ea4bfa1afdf0342ca2cb1))
+* **web:** guard ntfy auth combinations when saving notifier rows ([#222](https://github.com/mikomiel/advisory-radar/issues/222)) ([442fd89](https://github.com/mikomiel/advisory-radar/commit/442fd8960aa33f4fa76661828a88997a3c9d7938))
+* **web:** keep stored values that the settings forms do not show ([#292](https://github.com/mikomiel/advisory-radar/issues/292)) ([5cc1e53](https://github.com/mikomiel/advisory-radar/commit/5cc1e5362944beb3992d21107e32affb3860590f))
+
 ## [0.8.0](https://github.com/mikomiel/advisory-radar/compare/v0.7.0...v0.8.0) (2026-12-29)
 
 
