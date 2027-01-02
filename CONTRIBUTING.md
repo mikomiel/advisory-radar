@@ -54,8 +54,8 @@ secret scan both fail the build on what they find.
 
 ## Review automation
 
-The merge policy lives in `.github/exactmerge.toml`; the three short workflows
-call the pinned `mikomiel/exactmerge` action. `ci-burst` and `agent-chat` carry
+The merge policy lives in `.github/exactmerge.toml`; `.github/workflows/exactmerge.yml`
+calls the pinned `mikomiel/exactmerge` action. `ci-burst` and `agent-chat` carry
 adapted copies of parts of this policy; they are separate implementations because
 each repository's policy and allowlist differ, not a shared library.
 Consolidation, if ever wanted, is a separate change that must go through the
