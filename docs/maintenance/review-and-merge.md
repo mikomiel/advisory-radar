@@ -5,9 +5,9 @@ is the contributor-facing summary; the README links here instead of repeating
 the policy.
 
 The repository uses the pinned `mikomiel/exactmerge` GitHub action for review and merge automation.
-Three short workflows call it from the default branch: `.github/workflows/exactmerge-review.yml`
-publishes the required `review` status, `.github/workflows/exactmerge-merge.yml` merges at most
-one eligible pull request per run, and `.github/workflows/exactmerge-advance.yml` then updates one
+One short workflow calls it from the default branch: `.github/workflows/exactmerge.yml`
+runs `gate` to publish the required `review` status, `merge` to merge at most
+one eligible pull request per run, `release` when a merge lands, and `advance` to update one
 approved pull request of this repository that is behind `main`, so that its checks run again. The policy lives in [`.github/exactmerge.toml`](../../.github/exactmerge.toml).
 
 - Every approval, also one from a maintainer, must end with the line `Reviewed-Head: <full head SHA>` and must
@@ -25,15 +25,16 @@ approved pull request of this repository that is behind `main`, so that its chec
 `main` is protected by **three required status checks** — `ci`, `review`
 and `dependency-review` — all strict (require the branch to be up to date).
 `review` is not a workflow that runs tests — it is the review itself, published
-as a status by `exactmerge review`:
+as a status by `exactmerge`:
 
-- `exactmerge review` runs only from the default branch, on `workflow_run` completions of `ci`,
-  `e2e` and `review relay`, and on a five-minute schedule as a backstop. `exactmerge merge` runs
-  after `exactmerge review` completes, on its own schedule, and calls `release-please` only when
-  it lands a merge.
+- `exactmerge` runs only from the default branch, on `workflow_run` completions of `ci`,
+  `e2e` and `review relay`, and on an hourly schedule as a backstop. Its `merge` job runs
+  after `gate` completes (even if `gate` exited 1), calls `release-please` only when
+  it lands a merge, and then runs `advance`.
 - `review relay` is a no-op workflow with no permissions that listens for `pull_request_review`
-  events. A workflow triggered directly by that event would run the head's copy, so the relay's
-  completion wakes the default-branch `exactmerge review` instead.
+  events and PR transitions (`ready_for_review`, `converted_to_draft`, `closed`, `edited`). A
+  workflow triggered directly by those events would run the head's copy, so the relay's
+  completion wakes the default-branch `exactmerge` instead.
 - The reviewer is the Gandalf GitHub App, which posts its review through the
   `external_github_review` route; a review is requested, not spawned — the gate enforces a
   review, it does not write one. The policy's `require_app_approval` setting and the

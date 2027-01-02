@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: mikomiel/exactmerge/actions/release-verify@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+      - uses: mikomiel/exactmerge/actions/release-verify@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4  # v0.28.1
 
   image:
     needs: verify
@@ -36,7 +36,7 @@ jobs:
       id-token: write      # sign the provenance attestation
       attestations: write  # publish it to the repository
     steps:
-      - uses: mikomiel/exactmerge/actions/release-image@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+      - uses: mikomiel/exactmerge/actions/release-image@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4  # v0.28.1
         with:
           image: ghcr.io/mikomiel/advisory-radar
 
@@ -47,6 +47,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: mikomiel/exactmerge/actions/release-finalize@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+      - uses: mikomiel/exactmerge/actions/release-finalize@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4  # v0.28.1
         with:
           files: "false"

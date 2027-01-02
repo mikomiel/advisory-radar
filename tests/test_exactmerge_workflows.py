@@ -16,11 +16,9 @@ import yaml
 GITHUB = Path(__file__).resolve().parents[1] / ".github"
 DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 REVIEW = {"contents": "read", "pull-requests": "read", "checks": "read", "statuses": "write"}
-EXACTMERGE = {
-    "exactmerge-review.yml": "gate",
-    "exactmerge-merge.yml": "merge",
-    "exactmerge-advance.yml": "advance",
-}
+EXACTMERGE = "exactmerge.yml"
+EXACTMERGE_JOBS = ("gate", "merge", "advance")
+ADVANCE_PERMISSIONS = {"contents": "read"}
 MERGE = {
     "contents": "write",
     "pull-requests": "write",
@@ -62,56 +60,61 @@ def test_the_legacy_automation_is_removed():
         assert not (GITHUB.parent / "tests" / name).exists(), name
     for path in (GITHUB / "workflows").glob("*.yml"):
         assert "EXACTMERGE_ACTIVE" not in path.read_text(), path.name
-    for name, job_id in EXACTMERGE.items():
-        if job_id == "merge":
-            assert workflow(name)["jobs"][job_id]["if"] == (
-                "github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule'"
-            ), name
-        elif job_id == "gate":
-            assert "if" not in workflow(name)["jobs"][job_id], name
+    document = workflow(EXACTMERGE)
+    assert workflow(EXACTMERGE)["jobs"]["merge"]["if"] == (
+        "!cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'failure')"
+    )
+    assert document["jobs"]["advance"]["if"] == (
+        "!cancelled() && (needs.merge.result == 'success' || needs.merge.result == 'failure')"
+    )
+    assert "if" not in document["jobs"]["gate"]
 
 
-@pytest.mark.parametrize(
-    ("name", "job_id", "mode", "sources", "permissions", "cron"),
-    [
-        ("exactmerge-review.yml", "gate", "review", ["ci", "e2e", "review relay"], REVIEW, "7 * * * *"),
-        ("exactmerge-merge.yml", "merge", "merge", ["exactmerge review"], MERGE, "17,47 * * * *"),
-    ],
-)
-def test_exactmerge_runs_only_from_the_default_branch_and_a_full_pin(name, job_id, mode, sources, permissions, cron):
-    document = workflow(name)
+def test_exactmerge_runs_only_from_the_default_branch_and_a_full_pin():
+    document = workflow(EXACTMERGE)
     assert sorted(triggers(document)) == ["schedule", "workflow_run"]
-    assert triggers(document)["workflow_run"] == {"workflows": sources, "types": ["completed"]}
-    assert triggers(document)["schedule"] == [{"cron": cron}]
+    assert triggers(document)["workflow_run"] == {
+        "workflows": ["ci", "e2e", "review relay"],
+        "types": ["completed"],
+    }
+    assert triggers(document)["schedule"] == [{"cron": "7 * * * *"}]
     assert set(document) - {True, "on"} == {"name", "permissions", "concurrency", "jobs"}
-    assert document["permissions"] == permissions
+    assert document["permissions"] == {}
     assert document["concurrency"]["cancel-in-progress"] is False
-    assert set(document["jobs"]) == {job_id} | ({"release"} if mode == "merge" else set())
-    job = document["jobs"][job_id]
-    assert set(job) == {"runs-on", "timeout-minutes", "steps"} | ({"if", "outputs"} if mode == "merge" else set())
+    assert set(document["jobs"]) == {"gate", "merge", "release", "advance"}
+    for job_id, mode, permissions, needs in (
+        ("gate", "review", REVIEW, None),
+        ("merge", "merge", MERGE, "gate"),
+    ):
+        job = document["jobs"][job_id]
+        expected_keys = {"runs-on", "timeout-minutes", "permissions", "steps"}
+        if mode == "merge":
+            expected_keys |= {"needs", "if", "outputs"}
+        assert set(job) == expected_keys
+        assert job["permissions"] == permissions
+        if needs is not None:
+            assert job["needs"] == needs
+        assert job["runs-on"] == "ubuntu-24.04"
+        assert job["timeout-minutes"] <= 10
+        checkout, execute = job["steps"]
+        assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout["uses"])
+        assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
+        assert re.fullmatch(r"mikomiel/exactmerge@[0-9a-f]{40}", execute["uses"])
+        assert execute["with"] == {"mode": mode, "token": "${{ github.token }}"}
+
+
+def test_the_advance_job_keeps_the_app_key_away_from_pull_requests():
+    job = workflow(EXACTMERGE)["jobs"]["advance"]
+    assert set(job) == {"needs", "if", "runs-on", "timeout-minutes", "permissions", "environment", "steps"}
+    assert job["needs"] == "merge"
+    assert job["if"] == "!cancelled() && (needs.merge.result == 'success' || needs.merge.result == 'failure')"
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["timeout-minutes"] <= 10
-    checkout, execute = job["steps"]
-    assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout["uses"])
-    assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
-    assert re.fullmatch(r"mikomiel/exactmerge@[0-9a-f]{40}", execute["uses"])
-    assert execute["with"] == {"mode": mode, "token": "${{ github.token }}"}
-
-
-def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests():
-    document = workflow("exactmerge-advance.yml")
-    assert triggers(document) == {
-        "workflow_run": {"workflows": ["exactmerge merge"], "types": ["completed"]},
-        "schedule": [{"cron": "37 * * * *"}],
-    }
-    assert document["permissions"] == {"contents": "read"}
-    assert document["concurrency"]["cancel-in-progress"] is False
-    (job,) = document["jobs"].values()
-    assert set(job) == {"if", "runs-on", "timeout-minutes", "environment", "steps"}
-    assert job["if"] == "github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped'"
+    assert job["permissions"] == ADVANCE_PERMISSIONS
     # Only the default branch can use this environment, which holds the key.
     assert job["environment"] == {"name": "exactmerge-advance", "deployment": False}
     checkout, token, execute = job["steps"]
+    assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout["uses"])
     assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
     assert re.fullmatch(r"actions/create-github-app-token@[0-9a-f]{40}", token["uses"])
     assert token["with"] == {
@@ -124,24 +127,26 @@ def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests():
         "permission-issues": "read",
         "permission-statuses": "read",
     }
+    assert re.fullmatch(r"mikomiel/exactmerge@[0-9a-f]{40}", execute["uses"])
     assert execute["with"] == {"mode": "advance", "token": "${{ steps.app-token.outputs.token }}"}
 
 
-def test_the_exactmerge_workflows_run_one_commit():
+def test_the_exactmerge_jobs_run_one_commit():
     """They must apply the same rules. The pin itself is not written here."""
-    pins = {workflow(name)["jobs"][job]["steps"][-1]["uses"] for name, job in EXACTMERGE.items()}
+    jobs = workflow(EXACTMERGE)["jobs"]
+    pins = {jobs[job]["steps"][-1]["uses"] for job in EXACTMERGE_JOBS}
     assert len(pins) == 1
+    assert re.fullmatch(r"mikomiel/exactmerge@[0-9a-f]{40}", next(iter(pins)))
 
 
 def test_every_workflow_that_wakes_exactmerge_exists():
     """GitHub ignores an unknown name in `workflow_run` without an error, so a rename would go unnoticed."""
     names = {yaml.safe_load(path.read_text())["name"] for path in (GITHUB / "workflows").glob("*.yml")}
-    for name in EXACTMERGE:
-        assert set(triggers(workflow(name))["workflow_run"]["workflows"]) <= names
+    assert set(triggers(workflow(EXACTMERGE))["workflow_run"]["workflows"]) <= names
 
 
 def test_the_release_call_needs_a_landed_merge():
-    jobs = workflow("exactmerge-merge.yml")["jobs"]
+    jobs = workflow(EXACTMERGE)["jobs"]
     assert jobs["merge"]["outputs"] == {"merged": "${{ steps.gate.outputs.merged }}"}
     assert jobs["merge"]["steps"][1]["id"] == "gate"
     assert jobs["release"] == {
@@ -160,9 +165,6 @@ def test_the_relay_holds_no_permission_and_wakes_on_a_new_base():
         "pull_request": {
             "branches": ["main"],
             "types": [
-                "opened",
-                "reopened",
-                "synchronize",
                 "ready_for_review",
                 "converted_to_draft",
                 "closed",
@@ -195,8 +197,8 @@ def test_the_exactmerge_policy_is_exactly_the_intended_one():
             "require_app_approval": False,
             "required_checks": ["ci", "dependency-review"],
             "gate_context": "review",
-            "review_workflow": "exactmerge-review.yml",
-            "merge_workflow": "exactmerge-merge.yml",
+            "review_workflow": "exactmerge.yml",
+            "merge_workflow": "exactmerge.yml",
             "carry_unchanged_diff": False,
             "require_reviewed_head": True,
             "allow_clean_refresh": True,
@@ -258,7 +260,7 @@ def test_the_exactmerge_policy_is_exactly_the_intended_one():
             ],
             "dependency_update_exemption": False,
         },
-        "advance": {"enabled": True, "include_sensitive": True},
+        "advance": {"enabled": True, "workflow": "exactmerge.yml", "include_sensitive": True},
     }
 
 

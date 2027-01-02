@@ -60,7 +60,7 @@ def test_the_release_workflow_is_called_only_when_the_merge_landed():
     release run per completion rather than per merge. The merge job reports whether it landed a pull
     request and the release workflow is called from that result.
     """
-    merge = yaml.safe_load((WORKFLOWS / "exactmerge-merge.yml").read_text())
+    merge = yaml.safe_load((WORKFLOWS / "exactmerge.yml").read_text())
     job = merge["jobs"]["merge"]
     assert job["outputs"] == {"merged": "${{ steps.gate.outputs.merged }}"}
     step = next(item for item in job["steps"] if item.get("id") == "gate")
@@ -147,7 +147,7 @@ def test_the_merge_workflow_may_close_the_issues_its_body_names():
     someone notices -- measured on ExactMerge, where human merges closed their issue one second
     after the merge and bot merges did not (mikomiel/exactmerge#62).
     """
-    merge = yaml.safe_load((WORKFLOWS / "exactmerge-merge.yml").read_text())
+    merge = yaml.safe_load((WORKFLOWS / "exactmerge.yml").read_text())
     # A job-level mapping replaces the workflow-level one rather than merging with it, so it is the
     # effective grant; asserting only the workflow mapping would miss an override on the merge job.
     effective = merge["jobs"]["merge"].get("permissions", merge["permissions"])
